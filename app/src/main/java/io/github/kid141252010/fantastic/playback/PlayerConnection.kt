@@ -55,6 +55,7 @@ data class PlayerState(
     val queueRevision: Long = 0L,
     internal val trackOccurrence: Int = -1,
     internal val repeatGeneration: Int = 0,
+    val audioQualityNotice: String? = null,
 )
 
 /** UI-side controller for the single service-owned Media3 session. */
@@ -281,6 +282,7 @@ class PlayerConnection(private val context: Context) {
             queueRevision = queueRevision,
             trackOccurrence = occurrence,
             repeatGeneration = repeatGeneration,
+            audioQualityNotice = if (hasCurrentAudio) sessionExtras.getString(PlaybackService.AUDIO_QUALITY_NOTICE) else null,
         )
     }
 
