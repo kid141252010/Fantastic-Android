@@ -1,8 +1,19 @@
 package io.github.kid141252010.fantastic.ui.library
 
 import io.github.kid141252010.fantastic.data.fillRelationCountriesFrom
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import io.github.kid141252010.fantastic.ui.AmSongMoreButton
+import io.github.kid141252010.fantastic.ui.amLabelColor
+import io.github.kid141252010.fantastic.ui.amPageBackground
+import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -36,7 +45,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -44,8 +52,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -192,8 +198,6 @@ internal fun LibraryHome(
     val floatingActions by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex > 0 } }
     val configuration = LocalConfiguration.current
     val horizontalPadding = if (configuration.screenWidthDp < 360) 16.dp else Dimens.Page
-    val categoryTextPadding = if (configuration.screenWidthDp >= 600) 12.dp else 10.dp
-    val dividerColor = if (isSystemInDarkTheme()) Color(0xA6545458) else Color(0x4A3C3C43)
     Box(modifier.fillMaxSize()) {
         LibraryCoverGrid(Modifier, state = gridState, topPadding = 0.dp, horizontalPadding = horizontalPadding) {
             item(key = "library_title_key", span = { GridItemSpan(maxLineSpan) }) {
@@ -204,26 +208,14 @@ internal fun LibraryHome(
                 }
             }
             item(key = "library-categories", span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth()) {
-                    categories.forEach { category ->
-                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onCategory(category) },
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(category.icon, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurface)
-                            Spacer(Modifier.width(5.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(category.title, Modifier.padding(vertical = categoryTextPadding),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp).withUserFontWeight())
-                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                            }
-                        }
-                    }
+                Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+                    categories.forEach { category -> LibraryCategoryRow(category) { onCategory(category) } }
                 }
             }
             if (notice != null) item(key = "notice", span = { GridItemSpan(maxLineSpan) }) { notice() }
             item(key = "recent-title", span = { GridItemSpan(maxLineSpan) }) {
-                Text("最近添加", Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge)
+                Text("最近添加", Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)
+                    .semantics { heading() }, color = amLabelColor(), style = MaterialTheme.typography.titleLarge)
             }
             if (snapshot.loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LibraryLoading() }
             else if (recent.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -243,6 +235,27 @@ internal fun LibraryHome(
         }
         if (floatingActions) Row(Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = horizontalPadding),
             verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+
+
+}
+@Composable
+internal fun LibraryCategoryRow(category: LibraryCategory, onClick: () -> Unit) {
+    LibraryCategoryRow(category.title, category.icon, onClick)
+}
+
+@Composable
+internal fun LibraryCategoryRow(title: String, icon: ImageVector, onClick: () -> Unit) {
+    val categoryTextPadding = if (LocalConfiguration.current.screenWidthDp >= 600) 12.dp else 10.dp
+    val dividerColor = if (amPageBackground() == Color.Black) Color(0xA6545458) else Color(0x4A3C3C43)
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = amLabelColor())
+        Spacer(Modifier.width(5.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.padding(vertical = categoryTextPadding), color = amLabelColor(),
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp).withUserFontWeight())
+            HorizontalDivider(thickness = .5.dp, color = dividerColor)
+        }
     }
 }
 
@@ -269,7 +282,7 @@ internal fun LibraryAlbumsGrid(
 }
 
 @Composable
-private fun LibraryCoverGrid(
+internal fun LibraryCoverGrid(
     modifier: Modifier,
     state: LazyGridState = rememberLazyGridState(),
     topPadding: Dp = 8.dp,
@@ -278,7 +291,7 @@ private fun LibraryCoverGrid(
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(128.dp),
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().background(amPageBackground()),
         state = state,
         contentPadding = PaddingValues(start = horizontalPadding, end = horizontalPadding, top = topPadding,
             bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp),
@@ -298,32 +311,27 @@ private fun CatalogCoverCard(entry: LibraryEntry, onCatalog: (CatalogHit) -> Uni
 }
 
 @Composable
-private fun LibraryCoverCard(
+internal fun LibraryCoverCard(
     title: String,
     subtitle: String,
     artwork: String?,
     icon: ImageVector,
     onOptions: (() -> Unit)? = null,
+    artworkShape: Shape = RoundedCornerShape(5.dp),
     onClick: () -> Unit,
 ) {
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Md3MediaArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f), icon = icon)
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Md3MediaArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f), shape = artworkShape, icon = icon)
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = if (onOptions == null) 12.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(title, style = MaterialTheme.typography.titleSmall, color = amLabelColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor(),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (onOptions != null) IconButton(onClick = onOptions) {
-                Icon(Icons.Rounded.MoreHoriz, "$title 更多操作")
-            }
+            if (onOptions != null) AmSongMoreButton(onClick = onOptions)
         }
     }
 }

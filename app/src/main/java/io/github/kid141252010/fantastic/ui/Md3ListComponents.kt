@@ -12,13 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.unit.sp
-import io.github.kid141252010.fantastic.playback.DownloadStatus
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -152,26 +145,28 @@ internal fun Md3MediaRow(
     queueSwipeLabel: String? = null,
     onQueueSwipe: (() -> Unit)? = null,
 ) {
-    QueueSwipeRow(queueSwipeLabel, onQueueSwipe, modifier) { rowModifier ->
+    MediaRowInteraction(modifier, playing, onClick, queueSwipeLabel, onQueueSwipe) { rowModifier ->
         Md3MediaRowContent(title, subtitle, playing, leading, trailing,
-            mediaRowModifier(rowModifier, playing, onClick))
+            rowModifier.clip(MaterialTheme.shapes.medium))
     }
 }
 
+/** Input and accessibility only; each row owns its foreground geometry and color. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun QueueSwipeRow(
+internal fun MediaRowInteraction(
+    modifier: Modifier,
+    playing: Boolean,
+    onClick: (() -> Unit)?,
     queueSwipeLabel: String?,
     onQueueSwipe: (() -> Unit)?,
-    modifier: Modifier = Modifier,
     content: @Composable (Modifier) -> Unit,
 ) {
     val swipeLabel = queueSwipeLabel?.takeIf { onQueueSwipe != null }
     if (swipeLabel == null) {
-        content(modifier)
+        content(mediaRowModifier(modifier, playing, onClick))
         return
     }
-
     val latestQueueSwipe = rememberUpdatedState(onQueueSwipe)
     val latestSwipeLabel = rememberUpdatedState(swipeLabel)
     val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
@@ -185,18 +180,16 @@ internal fun QueueSwipeRow(
         enableDismissFromStartToEnd = true,
         enableDismissFromEndToStart = false,
         backgroundContent = {
-            val offset = if (dismiss.dismissDirection == SwipeToDismissBoxValue.Settled) 0f else {
-                try { dismiss.requireOffset() } catch (_: IllegalStateException) { 0f }
-            }
-            val width = with(LocalDensity.current) { kotlin.math.abs(offset).toDp() }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                if (width > 0.dp) Box(
-                    Modifier.width(width).fillMaxHeight().clipToBounds()
+            val revealed = if (dismiss.dismissDirection == SwipeToDismissBoxValue.Settled) 0.dp
+                else with(LocalDensity.current) { kotlin.math.abs(dismiss.requireOffset()).toDp() }
+            Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.CenterStart) {
+                if (revealed > 0.dp) {
+                    Box(Modifier.width(revealed).fillMaxHeight().clipToBounds()
                         .background(accent.primary).padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(latestSwipeLabel.value, color = accent.onPrimary,
-                        style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                        contentAlignment = Alignment.CenterStart) {
+                        Text(latestSwipeLabel.value, color = accent.onPrimary,
+                            style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         },
@@ -205,7 +198,7 @@ internal fun QueueSwipeRow(
             latestQueueSwipe.value?.invoke()
             true
         }
-        content(Modifier.semantics { customActions = listOf(action) })
+        content(mediaRowModifier(Modifier, playing, onClick, listOf(action)))
     }
 }
 
@@ -220,9 +213,13 @@ private fun mediaRowModifier(
     modifier: Modifier,
     playing: Boolean,
     onClick: (() -> Unit)?,
-): Modifier = modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+    accessibilityActions: List<CustomAccessibilityAction> = emptyList(),
+): Modifier = modifier.fillMaxWidth()
     .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
-    .then(if (playing) Modifier.semantics { stateDescription = "当前曲目" } else Modifier)
+    .then(if (playing || accessibilityActions.isNotEmpty()) Modifier.semantics {
+        if (playing) stateDescription = "当前曲目"
+        if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
+    } else Modifier)
 
 @Composable
 private fun Md3MediaRowContent(
@@ -234,6 +231,7 @@ private fun Md3MediaRowContent(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accent = appAccentColors()
     ListItem(
         headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = if (subtitle.isNotBlank()) {
@@ -243,7 +241,7 @@ private fun Md3MediaRowContent(
         trailingContent = trailing,
         colors = ListItemDefaults.colors(
             containerColor = if (playing) colors.surfaceVariant else colors.background,
-            headlineColor = if (playing) colors.primary else colors.onSurface,
+            headlineColor = if (playing) accent.primary else colors.onSurface,
         ),
         modifier = modifier,
     )
@@ -268,47 +266,3 @@ internal fun Md3MediaArtwork(
     }
 }
 
-@Composable
-internal fun SongListRow(
-    title: String,
-    subtitle: String,
-    artwork: String?,
-    favorite: Boolean,
-    playing: Boolean,
-    downloadStatus: DownloadStatus?,
-    collection: Boolean,
-    queueSwipeLabel: String?,
-    onQueueSwipe: (() -> Unit)?,
-    onClick: () -> Unit,
-    trailing: @Composable () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val textGap = if (collection) 12.dp else 16.dp
-    val divider = if (isSystemInDarkTheme()) Color(0xA6545458) else Color(0x4A3C3C43)
-    QueueSwipeRow(queueSwipeLabel, onQueueSwipe) { rowModifier ->
-        Column(rowModifier.fillMaxWidth().background(if (playing) colors.surfaceVariant else colors.background)
-            .clickable(role = Role.Button, onClick = onClick)
-            .then(if (playing) Modifier.semantics { stateDescription = "当前曲目" } else Modifier)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = if (collection) 56.dp else 64.dp)
-                .padding(start = 16.dp, end = 8.dp, top = if (collection) 4.dp else 8.dp,
-                    bottom = if (collection) 4.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                    if (favorite) Icon(Icons.Rounded.Star, "喜爱", Modifier.size(10.dp),
-                        tint = if (collection) colors.onSurfaceVariant else Color(0xFFFFCC00))
-                }
-                Md3MediaArtwork(artwork, Modifier.size(48.dp), shape = RoundedCornerShape(5.dp))
-                Column(Modifier.weight(1f).padding(start = textGap)) {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurface,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp).withUserFontWeight())
-                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp).withUserFontWeight())
-                }
-                Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) { DownloadStatusMark(downloadStatus) }
-                trailing()
-            }
-            HorizontalDivider(Modifier.padding(start = 16.dp + 16.dp + 48.dp + textGap),
-                thickness = 0.5.dp, color = divider)
-        }
-    }
-}

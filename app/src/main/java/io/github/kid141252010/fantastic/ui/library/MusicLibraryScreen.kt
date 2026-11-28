@@ -4,13 +4,20 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -49,7 +56,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -73,9 +79,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.CatalogHit
@@ -96,28 +104,26 @@ import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.playback.DownloadStatus
+import io.github.kid141252010.fantastic.playback.mediaId
+import io.github.kid141252010.fantastic.ui.AmCollectionHeader
+import io.github.kid141252010.fantastic.ui.AmSongMoreButton
+import io.github.kid141252010.fantastic.ui.AmSongRow
+import io.github.kid141252010.fantastic.ui.AmSongRowStyle
+import io.github.kid141252010.fantastic.ui.DownloadStatusMark
+import io.github.kid141252010.fantastic.ui.amLabelColor
+import io.github.kid141252010.fantastic.ui.amPageBackground
+import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
+import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
+import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
+import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontWeight
-import io.github.kid141252010.fantastic.data.normalizedAppleCountry
-import io.github.kid141252010.fantastic.playback.DownloadStatus
-import io.github.kid141252010.fantastic.ui.CollectionActions
-import io.github.kid141252010.fantastic.ui.CollectionHeader
-import io.github.kid141252010.fantastic.ui.SongListRow
-import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
-import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
-import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import kotlinx.coroutines.delay
-import io.github.kid141252010.fantastic.playback.mediaId
+import java.io.ByteArrayOutputStream
+import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import java.text.Collator
 
 /** Offline catalog library, favorites, local playlists and nested playlist folders. */
@@ -178,6 +184,10 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             deletingPlaylist = false
             menuEntry = null
             message = ""
+            query = ""
+            debouncedQuery = ""
+            searchEditing = false
+            focus.clearFocus()
             handledRootNavigationRequest = rootNavigationRequest
             query = ""
             debouncedQuery = ""
@@ -187,7 +197,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     }
     val currentCategory = category
     if (currentCategory == LibraryCategory.Downloads) {
-        DownloadedMusicScreen(app, backEnabled = backEnabled, onBack = { category = null }, onOpenCatalog = onOpen)
+        DownloadedMusicScreen(app, showLibrarySources = showLibrarySources, backEnabled = backEnabled,
+            onBack = { category = null }, onOpenCatalog = onOpen)
         return
     }
     val albums = remember(snapshot.items) { libraryAlbums(snapshot.items) }
@@ -335,8 +346,10 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     }
     val matchedItems = remember(visibleItems, debouncedQuery, songsPage) {
         if (!songsPage || debouncedQuery.isBlank()) visibleItems else visibleItems.filter { entry ->
-            val artist = entry.hit.track?.artist ?: entry.hit.subtitle
-            entry.hit.title.contains(debouncedQuery, ignoreCase = true) || artist.contains(debouncedQuery, ignoreCase = true)
+            val track = entry.hit.track
+            entry.hit.title.contains(debouncedQuery, ignoreCase = true) ||
+                (track?.artist ?: entry.hit.subtitle).contains(debouncedQuery, ignoreCase = true) ||
+                track?.album?.contains(debouncedQuery, ignoreCase = true) == true
         }
     }
     val matchedTracks = remember(matchedItems, songsPage) {
@@ -426,14 +439,16 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         }
     }
     Scaffold(
+        containerColor = amPageBackground(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (!isHome) TopAppBar(title = { if (!songsPage) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { Md3BackButton(::goBack) }, actions = actions, windowInsets = WindowInsets(0, 0, 0, 0))
+                navigationIcon = { Md3BackButton(::goBack) }, actions = actions, windowInsets = WindowInsets(0, 0, 0, 0),
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         },
     ) { innerPadding ->
         pageState.SaveableStateProvider(routeKey) {
-            val body = Modifier.fillMaxSize().padding(top = innerPadding.calculateTopPadding())
+            val body = Modifier.fillMaxSize().background(amPageBackground()).padding(top = innerPadding.calculateTopPadding())
             when {
                 isHome -> LibraryHome(
                     snapshot, albums, body, onCategory = { category = it }, onCatalog = ::openLibraryHit,
@@ -453,7 +468,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                         contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp),
                     ) {
                         if (notice != null) item("notice") {
-                            Box(Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp)) { notice() }
+                            Box(Modifier.padding(horizontal = pagePadding, vertical = 8.dp)) { notice() }
                         }
                         if (songsPage) {
                             item("songs-title") {
@@ -475,15 +490,13 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     )
                                     Button(onClick = { app.player.playQueue(matchedTracks, 0) },
                                         enabled = !snapshot.loading && matchedTracks.isNotEmpty(),
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape,
-                                        colors = colors) {
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape, colors = colors) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(22.dp))
                                         Text("播放", Modifier.padding(start = 8.dp), fontSize = 18.sp)
                                     }
                                     Button(onClick = { app.player.playQueue(matchedTracks, 0, shuffle = true) },
                                         enabled = !snapshot.loading && matchedTracks.isNotEmpty(),
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape,
-                                        colors = colors) {
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape, colors = colors) {
                                         Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(22.dp))
                                         Text("随机播放", Modifier.padding(start = 8.dp), fontSize = 18.sp)
                                     }
@@ -508,32 +521,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                 )
                             }
                         } else if (selectedPlaylist != null) {
-                            val playlistSongs = collectionTracks
+                            if (snapshot.loading) item("loading") { LibraryLoading() }
+                            else {
                             item("playlist-header") {
-                                CollectionHeader(
-                                    title = selectedPlaylist.name,
-                                    artwork = { modifier ->
-                                        Md3MediaArtwork(selectedPlaylist.coverUrl(), modifier,
-                                            shape = RoundedCornerShape(10.dp), icon = Icons.AutoMirrored.Rounded.QueueMusic)
-                                    },
-                                    subtitle = selectedPlaylist.description.takeIf { it.isNotBlank() }?.let { description ->
-                                        { Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                    },
-                                    caption = { Text(selectedPlaylist.caption(), color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                ) {
-                                    CollectionActions(collectionDownloads, complete = true,
-                                        playEnabled = !snapshot.loading && playlistSongs.isNotEmpty(),
-                                        downloadEnabled = !snapshot.loading && collectionDownloads.tracks.isNotEmpty(),
-                                        resolving = false,
-                                        onPlay = { app.player.playQueue(playlistSongs, 0) },
-                                        onShuffle = { app.player.playQueue(playlistSongs, 0, shuffle = true) },
-                                        onDownload = { app.downloads.enqueue(collectionDownloads.tracks) },
-                                    )
-                                }
+                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading)
                             }
                             if (selectedPlaylist.tracks.isEmpty()) item("empty") {
                                 Md3EmptyState("歌单为空", "在歌曲的更多菜单中选择“添加到歌单”。")
-                            } else item("tracks-heading") { Md3MediaSectionHeader("曲目") }
+                            }
                             itemsIndexed(selectedPlaylist.tracks, key = { _, track -> track.uid }) { index, track ->
                                 PlaylistTrackRow(
                                     track = track,
@@ -554,37 +549,13 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     onRemove = { app.library.removeFromPlaylist(selectedPlaylist.id, track.uid) },
                                 )
                             }
-                        } else if (favoriteSongs) {
-                            val favoriteTracks = collectionTracks
-                            item("favorite-header") {
-                                CollectionHeader(
-                                    title = "喜爱的歌曲",
-                                    titleTrailing = { Icon(Icons.Rounded.Star, "喜爱的歌曲", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    artwork = { modifier ->
-                                        Surface(modifier = modifier,
-                                            color = if (isSystemInDarkTheme()) Color(0xFF262629) else Color(0xFFE9E9EB)) {
-                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                Icon(Icons.Rounded.Star, contentDescription = null,
-                                                    modifier = Modifier.fillMaxWidth(.60f).aspectRatio(1f), tint = Color(0xFFFA233B))
-                                            }
-                                        }
-                                    },
-                                    caption = { Text("${favoriteTracks.size} 首歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                ) {
-                                    CollectionActions(collectionDownloads, complete = true,
-                                        playEnabled = !snapshot.loading && favoriteTracks.isNotEmpty(),
-                                        downloadEnabled = !snapshot.loading && collectionDownloads.tracks.isNotEmpty(),
-                                        resolving = false,
-                                        onPlay = { app.player.playQueue(favoriteTracks, 0) },
-                                        onShuffle = { app.player.playQueue(favoriteTracks, 0, shuffle = true) },
-                                        onDownload = { app.downloads.enqueue(collectionDownloads.tracks) },
-                                    )
-                                }
                             }
+                        } else if (favoriteSongs) {
+                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading) }
                             if (snapshot.loading) item("favorite-loading") { LibraryLoading() }
-                            else if (favoriteTracks.isEmpty()) item("empty") {
+                            else if (collectionTracks.isEmpty()) item("empty") {
                                 Md3EmptyState("未添加歌曲", "喜爱的歌曲将在这里显示。", icon = LibraryCategory.Songs.icon)
-                            } else item("tracks-heading") { Md3MediaSectionHeader("曲目") }
+                            }
                             items(visibleItems, key = { it.stableKey }) { entry ->
                                 LibraryItemRow(
                                     entry = entry,
@@ -870,18 +841,22 @@ private fun LibraryItemRow(
 ) {
     val hit = entry.hit
     if (hit.kind == "song") {
-        SongListRow(
+        AmSongRow(
             title = hit.title,
             subtitle = hit.source.librarySubtitle(hit.track?.artist ?: hit.subtitle, showSource = showLibrarySources),
-            artwork = hit.artwork ?: hit.track?.artwork(120),
+            style = if (collection) AmSongRowStyle.Collection else AmSongRowStyle.Library,
+            artworkUrl = hit.artwork ?: hit.track?.artwork(120),
             favorite = entry.isFavorite,
             playing = playing,
-            downloadStatus = downloadStatus,
-            collection = collection,
+            onClick = onClick,
             queueSwipeLabel = queueSwipeLabel,
             onQueueSwipe = onQueueSwipe,
-            onClick = onClick,
-            trailing = { IconButton(onClick = onOptions) { Icon(Icons.Rounded.MoreVert, "${hit.title}更多操作") } },
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DownloadStatusMark(downloadStatus)
+                    AmSongMoreButton(onClick = onOptions)
+                }
+            },
         )
     } else {
         Md3MediaRow(
@@ -929,6 +904,42 @@ private fun FolderRow(folder: LibraryFolder, onClick: () -> Unit) {
     )
 }
 
+@Composable
+private fun LibraryPlaylistHeader(
+    app: FantasticApp,
+    playlist: LibraryPlaylist,
+    tracks: List<Track>,
+    busy: Boolean,
+) {
+    AmCollectionHeader(
+        artworkUrl = playlist.coverUrl(),
+        title = playlist.name,
+        subtitle = "",
+        caption = playlist.caption(),
+        description = playlist.description,
+        busy = busy,
+        onPlay = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0) }) else null,
+        onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
+    )
+}
+
+@Composable
+private fun LibraryFavoriteSongsHeader(
+    app: FantasticApp,
+    tracks: List<Track>,
+    busy: Boolean,
+) {
+    AmCollectionHeader(
+        artworkUrl = "android.resource://${LocalContext.current.packageName}/drawable/am_favorite_songs",
+        title = "喜爱的歌曲",
+        subtitle = "",
+        caption = "${tracks.size} 首歌曲",
+        description = "",
+        busy = busy,
+        onPlay = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0) }) else null,
+        onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
+    )
+}
 
 @Composable
 private fun PlaylistTrackRow(
@@ -950,7 +961,10 @@ private fun PlaylistTrackRow(
     var menuOpen by remember { mutableStateOf(false) }
     val trailing: @Composable () -> Unit = {
         Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "${track.hit.title}更多操作") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (track.hit.kind == "song") DownloadStatusMark(downloadStatus)
+                AmSongMoreButton(onClick = { menuOpen = true })
+            }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text("查看详情") }, onClick = { menuOpen = false; onOpen() })
                 DropdownMenuItem(text = { Text("上移") }, enabled = canMoveUp, onClick = { menuOpen = false; onUp() })
@@ -960,26 +974,23 @@ private fun PlaylistTrackRow(
         }
     }
     if (track.hit.kind == "song") {
-        SongListRow(
+        AmSongRow(
             title = track.hit.title,
             subtitle = track.hit.source.librarySubtitle(track.hit.track?.artist ?: track.hit.subtitle, showLibrarySources),
-            artwork = track.hit.artwork ?: track.hit.track?.artwork(120),
+            style = AmSongRowStyle.Collection,
+            artworkUrl = track.hit.artwork ?: track.hit.track?.artwork(120),
             favorite = favorite,
             playing = playing,
-            downloadStatus = downloadStatus,
-            collection = true,
+            onClick = onPlay,
             queueSwipeLabel = queueSwipeLabel,
             onQueueSwipe = onQueueSwipe,
-            onClick = onPlay,
             trailing = trailing,
         )
     } else {
         Md3MediaRow(
             title = track.hit.title,
-            subtitle = track.hit.source.librarySubtitle(track.hit.subtitle, showLibrarySources),
+            subtitle = track.hit.source.librarySubtitle(track.hit.subtitle, showSource = true),
             playing = playing,
-            queueSwipeLabel = queueSwipeLabel,
-            onQueueSwipe = onQueueSwipe,
             onClick = onOpen,
             leading = { Md3MediaArtwork(track.hit.artwork ?: track.hit.track?.artwork(120), Modifier.size(48.dp), shape = MaterialTheme.shapes.small) },
             trailing = trailing,

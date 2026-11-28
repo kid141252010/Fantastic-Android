@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.compose.foundation.background
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -54,11 +55,10 @@ import io.github.kid141252010.fantastic.data.librarySongHit
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.albumMetadataRevision
 import io.github.kid141252010.fantastic.data.matchesAlbum
+import io.github.kid141252010.fantastic.data.LibraryKey
 import io.github.kid141252010.fantastic.data.libraryAlbumArtists
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.ui.Dimens
-import io.github.kid141252010.fantastic.ui.CollectionActions
-import io.github.kid141252010.fantastic.ui.CollectionHeader
 import io.github.kid141252010.fantastic.ui.DownloadStatusMark
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
 import io.github.kid141252010.fantastic.ui.GlassSheet
@@ -70,6 +70,12 @@ import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
 import io.github.kid141252010.fantastic.ui.MediaActionContent
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
+import io.github.kid141252010.fantastic.ui.AmCollectionHeader
+import io.github.kid141252010.fantastic.ui.AmSongMoreButton
+import io.github.kid141252010.fantastic.ui.AmSongRow
+import io.github.kid141252010.fantastic.ui.AmSongRowStyle
+import io.github.kid141252010.fantastic.ui.CollectionDownloads
+import io.github.kid141252010.fantastic.ui.amPageBackground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -141,6 +147,9 @@ internal fun LibraryAlbumScreen(
     }
     val player by app.player.state.collectAsStateWithLifecycle()
     val downloads = rememberCollectionDownloads(app, displayTracks, selectedStorefront)
+    val favoriteKeys = remember(snapshot.items) {
+        snapshot.items.asSequence().filter { it.hit.kind == "song" && it.isFavorite }.map { it.key }.toSet()
+    }
     val hasMultipleDiscs = remember(displayTracks) { displayTracks.any { it.discNumber > 1 } }
     var menuTrackId by remember(albumEntry.stableKey) { mutableStateOf<String?>(null) }
     val menuTrack = displayTracks.firstOrNull { it.id == menuTrackId }
@@ -182,46 +191,35 @@ internal fun LibraryAlbumScreen(
         }
     }
     BackHandler(enabled = backEnabled && menuTrack == null, onBack = onBack)
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("专辑") }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0))
+    Column(Modifier.fillMaxSize().background(amPageBackground())) {
+        TopAppBar(title = { Text("专辑") }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
+            colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         LazyColumn(
-            Modifier.fillMaxWidth().weight(1f),
+            Modifier.fillMaxWidth().weight(1f).background(amPageBackground()),
             contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp),
         ) {
             item("header") {
                 val artistName = album.subtitle.ifBlank { metadata?.albumArtist.orEmpty() }
                 val subtitle = album.source.librarySubtitle(artistName, showLibrarySources)
-                CollectionHeader(
+                val artistStatus = if (artistOpening) "正在读取艺人信息…" else artistOpenError
+                val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
+                AmCollectionHeader(
+                    artworkUrl = album.artwork,
                     title = album.title,
-                    artwork = { Md3MediaArtwork(album.artwork, it, shape = RoundedCornerShape(10.dp), icon = Icons.Rounded.Album) },
-                    subtitle = if (subtitle.isBlank()) null else {
-                        {
-                            Text(subtitle, textAlign = TextAlign.Center,
-                                modifier = if (artistName.isNotBlank()) Modifier.clickable(
-                                    enabled = backEnabled && menuTrackId == null && !artistOpening,
-                                    role = Role.Button, onClickLabel = "查看艺人",
-                                ) {
-                                    artistOpenError = null
-                                    artistOpenCommit = onOpenArtist
-                                } else Modifier)
-                        }
-                    },
-                    caption = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val artistStatus = if (artistOpening) "正在读取艺人信息…" else artistOpenError
-                            if (artistStatus != null) Text(artistStatus, textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
-                ) {
-                    CollectionActions(downloads, complete = true, playEnabled = displayTracks.isNotEmpty(),
-                        downloadEnabled = downloads.tracks.isNotEmpty(), resolving = false,
-                        onPlay = { app.player.playQueue(displayTracks, 0) },
-                        onShuffle = { app.player.playQueue(displayTracks, 0, shuffle = true) },
-                        onDownload = { app.downloads.enqueue(downloads.tracks) }, downloadLabel = "下载已保存曲目")
-                }
+                    subtitle = subtitle,
+                    caption = "${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载",
+                    description = artistStatus.orEmpty(),
+                    busy = artistOpening,
+                    onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null) ({
+                        artistOpenError = null
+                        artistOpenCommit = onOpenArtist
+                    }) else null,
+                    onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
+                    onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
+                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    actionLabel = "下载已保存曲目",
+                    actionReady = allReady,
+                )
             }
             if (snapshot.persistenceError) item("library_persistence_error") {
                 Text("本地资料库保存失败，重新启动后可能需要再次读取专辑信息。", Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
@@ -232,23 +230,21 @@ internal fun LibraryAlbumScreen(
                 val number = track.trackNumber.takeIf { it > 0 }?.let {
                     if (hasMultipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
                 }
-                Md3MediaRow(
+                AmSongRow(
                     title = track.title,
                     subtitle = track.source.librarySubtitle(track.artist, showLibrarySources),
+                    style = AmSongRowStyle.AlbumNumbered,
+                    artworkUrl = null,
+                    trackNumber = number,
+                    favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                     playing = player.mediaId == track.mediaId,
                     queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
                     onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(track)) },
                     onClick = { app.player.playQueue(displayTracks, index) },
-                    leading = {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            if (number != null) Text(number, style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
                     trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DownloadStatusMark(downloads.status(track))
-                            IconButton(onClick = { menuTrackId = track.id }) { Icon(Icons.Rounded.MoreHoriz, "${track.title}更多操作") }
+                            AmSongMoreButton(onClick = { menuTrackId = track.id })
                         }
                     },
                 )
