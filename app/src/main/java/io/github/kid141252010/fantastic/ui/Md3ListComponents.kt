@@ -26,8 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -46,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
@@ -169,14 +172,16 @@ internal fun MediaRowInteraction(
     }
     val latestQueueSwipe = rememberUpdatedState(onQueueSwipe)
     val latestSwipeLabel = rememberUpdatedState(swipeLabel)
-    val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
-        if (value == SwipeToDismissBoxValue.StartToEnd) latestQueueSwipe.value?.invoke()
-        false
-    })
+    val density = LocalDensity.current
+    val queueSwipe = remember(density) {
+        QueueSwipeState(density) { latestQueueSwipe.value?.invoke() }
+    }
+    val dismiss = queueSwipe.dismissState
     val accent = appAccentColors()
     SwipeToDismissBox(
         state = dismiss,
-        modifier = modifier.fillMaxWidth().clipToBounds(),
+        modifier = modifier.fillMaxWidth().clipToBounds()
+            .onSizeChanged { queueSwipe.widthPx = it.width },
         enableDismissFromStartToEnd = true,
         enableDismissFromEndToStart = false,
         backgroundContent = {
@@ -199,6 +204,33 @@ internal fun MediaRowInteraction(
             true
         }
         content(mediaRowModifier(Modifier, playing, onClick, listOf(action)))
+    }
+}
+
+private const val QueueSwipeThresholdFraction = 0.65f
+
+private class QueueSwipeState(density: Density, private val onQueueSwipe: () -> Unit) {
+    var widthPx: Int = 0
+    private var actionCommitted = false
+    val dismissState = SwipeToDismissBoxState(
+        initialValue = SwipeToDismissBoxValue.Settled,
+        density = density,
+        positionalThreshold = { it * QueueSwipeThresholdFraction },
+        confirmValueChange = ::confirmValueChange,
+    )
+
+    private fun confirmValueChange(value: SwipeToDismissBoxValue): Boolean {
+        val distance = kotlin.math.abs(dismissState.requireOffset())
+        if (value == SwipeToDismissBoxValue.Settled && distance == 0f) {
+            actionCommitted = false
+        } else if (value == SwipeToDismissBoxValue.StartToEnd && !actionCommitted &&
+            widthPx > 0 && distance > widthPx * QueueSwipeThresholdFraction
+        ) {
+            // A fast fling must not bypass the distance gate; full swipes can be confirmed twice.
+            actionCommitted = true
+            onQueueSwipe()
+        }
+        return false
     }
 }
 
