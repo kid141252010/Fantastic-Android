@@ -30,6 +30,7 @@ internal class ParsedVoice(
     var qrcBegin: Long? = null,
     var qrcEnd: Long? = null,
     var qrcReadingClock: QrcReadingClock? = null,
+    var agentName: String = "",
 )
 
 internal data class QrcReadingClock(
@@ -254,6 +255,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
         translation = translation,
         pronunciation = pronunciation.takeUnless { it.isNotEmpty() && it.collapseLyricSpace() ==
             text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() } }.orEmpty(),
+        agentName = agentName,
     )
     val original = text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() }
     val timed = readingText(readings)
@@ -268,6 +270,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
         tokens = (paired ?: normalized).toLyricTokens(),
         translation = translation,
         pronunciation = if (paired == null) plainReading.ifEmpty { timedReading } else "",
+        agentName = agentName,
     )
 }
 

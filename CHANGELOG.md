@@ -154,6 +154,7 @@
 - 优化 Android 8–11 的封面背景软件模糊。
 - Apple Music 在线歌曲使用原生播放链路。仅提供 AAC-LC 的曲目兼容 Apple CDN 的旧版 Widevine 清单。
 - 移除未使用的 ICU 分词字典，缩小安装包。
+- Apple TTML 歌词按主声部与背景声部分别显示 `ttm:name`；背景声部只接受自身指定的 `ttm:agent`。全曲只有一个有效名称时隐藏署名。
 
 ## Fantastic Android 1.0.0
 

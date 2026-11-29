@@ -105,6 +105,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private object AnnotationChange
     private var translation = true
     private var pronunciation = false
+    private var showAgentNames = false
     private var lyricFontWeight = 0
     private var playing = false
     private var followOutput = false
@@ -216,6 +217,25 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         })
     }
 
+    private fun LyricVoice.hasLyricText(): Boolean =
+        text.isNotBlank() || tokens.any { it.text.isNotBlank() }
+
+    private fun hasMultipleAgentNames(value: LyricSong?): Boolean {
+        if (value == null) return false
+        val names = HashSet<String>()
+        for (line in value.lines) {
+            if (line.main.hasLyricText() && line.main.agentName.isNotBlank()) {
+                names.add(line.main.agentName)
+                if (names.size > 1) return true
+            }
+            if (line.background.hasLyricText() && line.background.agentName.isNotBlank()) {
+                names.add(line.background.agentName)
+                if (names.size > 1) return true
+            }
+        }
+        return false
+    }
+
     fun setSong(value: LyricSong?) {
         generation++
         cancelBlurRestore()
@@ -226,6 +246,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         blurGapBeforeOrdinal = NO_POSITION
         blurTargetsDirty = true
         lyricEndMs = value?.lines?.maxOfOrNull { it.end } ?: 0L
+        showAgentNames = hasMultipleAgentNames(value)
         song = value
         updateViewport()
         rows = makeRows(value)
@@ -991,7 +1012,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (payloads.isNotEmpty() && payloads.all { it === AnnotationChange }) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
-                view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots, translation, pronunciation, lyricFontWeight)
+                view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
+                    translation, showAgentNames, pronunciation, lyricFontWeight)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
                 return
             }
@@ -1016,7 +1038,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 topMargin = if (timing == "None" && position == 0) dp(30f) else 0
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)
             }
-            view.bind(row.lyric, timing, row.credits, row.attribution, row.dots, translation, pronunciation, lyricFontWeight)
+            view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
+                translation, showAgentNames, pronunciation, lyricFontWeight)
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {
