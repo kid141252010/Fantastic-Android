@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -311,6 +310,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     }
     val songsPage = currentCategory == LibraryCategory.Songs && selectedPlaylist == null && !favoriteSongs
     LaunchedEffect(category, folderId, playlistId, favoriteSongs) {
+        overflowOpen = false
         searchEditing = false
         focus.clearFocus()
     }
@@ -382,14 +382,12 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                 Icon(Icons.Rounded.Add, contentDescription = "新建歌单")
             }
         }
-        if (selectedPlaylist != null) {
-            val favorite = selectedPlaylist.favoriteAt > 0
-            IconButton(onClick = { app.library.togglePlaylistFavorite(selectedPlaylist.id) }) {
-                Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (favorite) "取消收藏歌单" else "收藏歌单")
+        if (selectedPlaylist != null || favoriteSongs) {
+            IconButton(onClick = { overflowOpen = true },
+                enabled = !snapshot.loading && (selectedPlaylist != null || collectionTracks.isNotEmpty())) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
             }
-        }
-        if (isHome || playlistBrowser || selectedPlaylist != null) Box {
+        } else if (isHome || playlistBrowser) Box {
             IconButton(onClick = { overflowOpen = true }, enabled = !snapshot.loading) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
             }
@@ -411,28 +409,28 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                     onClick = { overflowOpen = false; dialog = "folder" },
                 )
-                if (selectedPlaylist != null || currentFolder != null) {
+                if (currentFolder != null) {
                     DropdownMenuItem(
                         text = { Text("重命名") },
                         onClick = {
                             overflowOpen = false
-                            dialog = if (selectedPlaylist != null) "rename-playlist" else "rename-folder"
-                            nameInput = selectedPlaylist?.name ?: currentFolder?.name.orEmpty()
+                            dialog = "rename-folder"
+                            nameInput = currentFolder.name
                         },
                     )
                     DropdownMenuItem(
                         text = { Text("移动到文件夹") },
                         onClick = {
                             overflowOpen = false
-                            dialog = if (selectedPlaylist != null) "move-playlist" else "move-folder"
+                            dialog = "move-folder"
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (selectedPlaylist != null) "删除歌单" else "删除文件夹") },
+                        text = { Text("删除文件夹") },
                         leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
                         onClick = {
                             overflowOpen = false
-                            if (selectedPlaylist != null) deletingPlaylist = true else deletingFolder = true
+                            deletingFolder = true
                         },
                     )
                 }
@@ -623,6 +621,19 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     }
 
     when {
+        overflowOpen && (selectedPlaylist != null || favoriteSongs) -> {
+            GlassSheet(title, onDismissRequest = ::dismissSheet) {
+                LibraryPlaylistActions(app, selectedPlaylist, collectionTracks,
+                    onRename = {
+                        overflowOpen = false
+                        dialog = "rename-playlist"
+                        nameInput = selectedPlaylist?.name.orEmpty()
+                    },
+                    onMove = { overflowOpen = false; dialog = "move-playlist" },
+                    onDelete = { overflowOpen = false; deletingPlaylist = true },
+                    onDismiss = ::dismissSheet)
+            }
+        }
         importText != null -> AlertDialog(
             onDismissRequest = ::dismissSheet,
             title = { Text("导入资料库") },
