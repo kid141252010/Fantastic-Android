@@ -207,6 +207,14 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         if (job.status == DownloadStatus.Downloading) active?.cancel()
         publish(state.value.filter { it.key != key })
     }
+    fun removeAll(tracks: List<Track>) {
+        val keys = tracks.mapTo(hashSetOf()) { it.mediaId }
+        if (keys.isEmpty()) return
+        val current = state.value
+        if (current.none { it.key in keys }) return
+        if (current.any { it.key in keys && it.status == DownloadStatus.Downloading }) active?.cancel()
+        publish(current.filter { it.key !in keys })
+    }
 
     fun failQueued(reason: String) = publish(state.value.map { job ->
         if (job.status == DownloadStatus.Queued) job.copy(status = DownloadStatus.Failed, error = reason) else job

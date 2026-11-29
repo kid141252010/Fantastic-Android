@@ -79,6 +79,8 @@ import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
 import io.github.kid141252010.fantastic.ui.CollectionDownloads
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemoval
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -157,6 +159,7 @@ internal fun LibraryAlbumScreen(
     val hasMultipleDiscs = remember(displayTracks) { displayTracks.any { it.discNumber > 1 } }
     var menuTrackId by remember(albumEntry.stableKey) { mutableStateOf<String?>(null) }
     var collectionMenuOpen by remember(albumEntry.stableKey) { mutableStateOf(false) }
+    var collectionRemoval by remember(albumEntry.stableKey) { mutableStateOf<CollectionDownloadRemoval?>(null) }
     val menuTrack = displayTracks.firstOrNull { it.id == menuTrackId }
     val latestBackEnabled by rememberUpdatedState(backEnabled)
     val latestAlbum by rememberUpdatedState(album)
@@ -196,7 +199,7 @@ internal fun LibraryAlbumScreen(
             artistOpenError = AppText.get(R.string.library_album_artist_error, error.message.orEmpty())
         }
     }
-    BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen, onBack = onBack)
+    BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen && collectionRemoval == null, onBack = onBack)
     Column(Modifier.fillMaxSize().background(amPageBackground())) {
         TopAppBar(title = { Text(stringResource(R.string.library_category_albums)) }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
             actions = {
@@ -233,6 +236,8 @@ internal fun LibraryAlbumScreen(
                     onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
+                    onActionReady = if (allReady) ({ collectionRemoval = CollectionDownloadRemoval(album.title, downloads.tracks) }) else null,
+                    readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
                 )
             }
             if (snapshot.persistenceError) item("library_persistence_error") {
@@ -299,6 +304,13 @@ internal fun LibraryAlbumScreen(
                 onView = { dismiss(); onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) },
                 onDismiss = dismiss)
         }
+    }
+    if (collectionRemoval != null) {
+        val request = collectionRemoval!!
+        CollectionDownloadRemovalDialog(request, onDismiss = { collectionRemoval = null }, onConfirm = {
+            app.downloads.removeAll(request.tracks)
+            collectionRemoval = null
+        })
     }
     if (menuTrack != null) {
         val hit = SearchCatalog.trackHit(menuTrack)

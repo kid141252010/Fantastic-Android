@@ -111,6 +111,8 @@ import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemoval
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
 import io.github.kid141252010.fantastic.ui.CollectionDownloads
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
@@ -168,6 +170,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     var message by remember { mutableStateOf("") }
     var deletingFolder by remember { mutableStateOf(false) }
     var deletingPlaylist by remember { mutableStateOf(false) }
+    var collectionRemoval by remember { mutableStateOf<CollectionDownloadRemoval?>(null) }
     var menuEntry by remember { mutableStateOf<LibraryEntry?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
@@ -188,6 +191,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             deletingFolder = false
             deletingPlaylist = false
             menuEntry = null
+            collectionRemoval = null
             message = ""
             query = ""
             debouncedQuery = ""
@@ -257,7 +261,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
 
     val currentFolder = snapshot.folders.firstOrNull { it.id == folderId }
     val selectedPlaylist = snapshot.playlists.firstOrNull { it.id == playlistId }
-    val sheetOpen = overflowOpen || dialog.isNotEmpty() || importText != null || menuEntry != null ||
+    val sheetOpen = overflowOpen || dialog.isNotEmpty() || importText != null || menuEntry != null || collectionRemoval != null ||
         (deletingFolder && currentFolder != null) || (deletingPlaylist && selectedPlaylist != null)
     LaunchedEffect(snapshot.loading, folderId, playlistId, snapshot.folders, snapshot.playlists) {
         if (!snapshot.loading && folderId.isNotEmpty() && snapshot.folders.none { it.id == folderId }) folderId = ""
@@ -296,6 +300,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         when {
             overflowOpen -> overflowOpen = false
             importText != null -> importText = null
+            collectionRemoval != null -> collectionRemoval = null
             deletingFolder -> deletingFolder = false
             deletingPlaylist -> deletingPlaylist = false
             dialog.isNotEmpty() -> { dialog = ""; nameInput = "" }
@@ -533,7 +538,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             if (snapshot.loading) item("loading") { LibraryLoading() }
                             else {
                             item("playlist-header") {
-                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading, collectionDownloads)
+                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading, collectionDownloads) { tracks ->
+                                    collectionRemoval = CollectionDownloadRemoval(selectedPlaylist.name, tracks)
+                                }
                             }
                             if (selectedPlaylist.tracks.isEmpty()) item("empty") {
                                 Md3EmptyState(stringResource(R.string.library_empty_playlist), stringResource(R.string.library_empty_playlist_detail))
@@ -560,7 +567,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             }
                             }
                         } else if (favoriteSongs) {
-                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading, collectionDownloads) }
+                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading, collectionDownloads) { tracks ->
+                                collectionRemoval = CollectionDownloadRemoval(title, tracks)
+                            } }
                             if (snapshot.loading) item("favorite-loading") { LibraryLoading() }
                             else if (collectionTracks.isEmpty()) item("empty") {
                                 Md3EmptyState(stringResource(R.string.library_empty_favorite_songs), stringResource(R.string.library_empty_favorite_songs_detail), icon = LibraryCategory.Songs.icon)
@@ -643,6 +652,13 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     onDelete = { overflowOpen = false; deletingPlaylist = true },
                     onDismiss = ::dismissSheet)
             }
+        }
+        collectionRemoval != null -> {
+            val request = collectionRemoval!!
+            CollectionDownloadRemovalDialog(request, onDismiss = ::dismissSheet, onConfirm = {
+                app.downloads.removeAll(request.tracks)
+                collectionRemoval = null
+            })
         }
         importText != null -> AlertDialog(
             onDismissRequest = ::dismissSheet,
@@ -934,6 +950,7 @@ private fun LibraryPlaylistHeader(
     tracks: List<Track>,
     busy: Boolean,
     downloads: CollectionDownloads,
+    onRemoveDownloads: (List<Track>) -> Unit,
 ) {
     val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
     AmCollectionHeader(
@@ -947,6 +964,8 @@ private fun LibraryPlaylistHeader(
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
         onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
         actionReady = allReady,
+        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.tracks) }) else null,
+        readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
     )
 }
 
@@ -956,6 +975,7 @@ private fun LibraryFavoriteSongsHeader(
     tracks: List<Track>,
     busy: Boolean,
     downloads: CollectionDownloads,
+    onRemoveDownloads: (List<Track>) -> Unit,
 ) {
     val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
     AmCollectionHeader(
@@ -969,6 +989,8 @@ private fun LibraryFavoriteSongsHeader(
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
         onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
         actionReady = allReady,
+        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.tracks) }) else null,
+        readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
     )
 }
 
