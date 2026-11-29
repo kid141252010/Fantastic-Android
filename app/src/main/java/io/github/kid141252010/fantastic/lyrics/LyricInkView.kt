@@ -58,7 +58,10 @@ internal class LyricInkView(context: Context) : View(context) {
         var from = start
         var target = end
     }
-    private class SweepRow(val x: Float, val width: Float, val rtl: Boolean, val pronunciation: Boolean = false) {
+    private class SweepRow(
+        val x: Float, val width: Float, val rtl: Boolean, val pronunciation: Boolean = false,
+        val backing: Boolean = false,
+    ) {
         val sweeps = ArrayList<Sweep>()
         var frontier = if (rtl) width else 0f
         var completedAt = Long.MAX_VALUE
@@ -160,6 +163,24 @@ internal class LyricInkView(context: Context) : View(context) {
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
 
+    private var appliedBlurRadius = -1
+
+    internal fun setBlurRadius(radius: Int, effects: LyricBlurEffects) {
+        if (Build.VERSION.SDK_INT < 31 || appliedBlurRadius == radius) return
+        setRenderEffect(effects.effect(radius))
+        appliedBlurRadius = radius
+    }
+
+    internal fun clearBlur() {
+        if (Build.VERSION.SDK_INT >= 31 && appliedBlurRadius > 0) setRenderEffect(null)
+        appliedBlurRadius = -1
+    }
+
+    override fun onDetachedFromWindow() {
+        clearBlur()
+        super.onDetachedFromWindow()
+    }
+
     var position = 0L
     private var emphasized = false
     var reduceMotion = false
@@ -192,7 +213,10 @@ internal class LyricInkView(context: Context) : View(context) {
         val wordModeChanged = isWord != (timing == "Word")
         val layoutChanged = !sameLine || wordModeChanged || isStatic != (timing == "None") ||
             showTranslation != translation || showPronunciation != pronunciation || lyricFontWeight != fontWeight
-        if (!sameLine || wordModeChanged) resetWordLift()
+        if (!sameLine || wordModeChanged) {
+            clearBlur()
+            resetWordLift()
+        }
         if (layoutChanged) builtWidth = -1
         this.line = line
         this.credits = credits
@@ -470,6 +494,74 @@ internal class LyricInkView(context: Context) : View(context) {
         alphaFrom + (alphaTarget - alphaFrom) * LyricMotion.retirement.getInterpolation(
             LyricMotion.fraction(now - alphaAt, alphaDuration))
 
+    internal fun hasActiveTextSweep(now: Long): Boolean {
+        val model = line ?: return false
+        if (!isWord || interlude || visibility != VISIBLE || alpha <= 0f || currentAlpha(now) <= 0f) return false
+        val time = position + LyricMotion.wordLeadMs
+        val backingVisible = backgroundVisible && currentBackingAlpha(now) > 0f
+        if (builtWidth <= 0) {
+            // A rebind/layout invalidation must not inspect the previous line's geometry.
+            return hasUnbuiltTextSweep(model.main, time) ||
+                (backingVisible && hasUnbuiltTextSweep(model.background, time))
+        }
+        for (index in sweepRows.indices) {
+            val row = sweepRows[index]
+            if (row.backing && !backingVisible) continue
+            if (row.pronunciation && !showPronunciation) continue
+            if (hasActiveTextSweep(row, time)) return true
+        }
+        return false
+    }
+
+    private fun hasActiveTextSweep(row: SweepRow, time: Long): Boolean {
+        if (time >= row.completedAt || row.width <= 0f) return false
+        val feather = dp(LyricMotion.featherDp)
+        val exit = if (row.rtl) -feather else row.width + feather
+        var frontier = if (row.rtl) row.width else 0f
+        var active = false
+        for (index in row.sweeps.indices) {
+            val sweep = row.sweeps[index]
+            val elapsed = time - sweep.token.begin
+            if (elapsed < 0L) continue
+            val duration = (sweep.token.end - sweep.token.begin).coerceAtLeast(0L)
+            val target = sweep.target + sweep.geometryOffset
+            val rushing = sweep.rush && elapsed >= duration && sweep.target != sweep.from
+            // Follow the same frontier/handoffs as drawing, without touching cached geometry.
+            val ordinary = if (time >= sweep.nextBegin) target else sweep.geometryOffset +
+                sweep.from + (sweep.target - sweep.from) * LyricMotion.fraction(elapsed, duration)
+            val next = if (rushing) {
+                target + (exit - target) * LyricMotion.fraction(elapsed - duration, LyricMotion.rushMs)
+            } else ordinary
+            val moving = if (rushing) elapsed - duration < LyricMotion.rushMs && target != exit else
+                elapsed < duration && time < sweep.nextBegin && sweep.target != sweep.from
+            val ahead = if (row.rtl) next < frontier else next > frontier
+            if (ahead) {
+                frontier = next
+                active = moving
+            } else if (next == frontier && moving) active = true
+        }
+        return active && if (row.rtl) frontier < row.width && frontier > -feather else
+            frontier > 0f && frontier < row.width + feather
+    }
+
+    private fun hasUnbuiltTextSweep(voice: LyricVoice, time: Long): Boolean {
+        val tokens = voice.tokens
+        var nextBegin = Long.MAX_VALUE
+        for (index in tokens.lastIndex downTo 0) {
+            val token = tokens[index]
+            if (!token.isTimed || token.text.isBlank()) continue
+            val elapsed = time - token.begin
+            if (elapsed >= 0L) {
+                val duration = (token.end - token.begin).coerceAtLeast(0L)
+                if (elapsed < duration && time < nextBegin) return true
+                // Row terminals are unknown until layout; bound the conservative CJK tail.
+                if (containsCjk(token.text) && elapsed >= duration && elapsed - duration < LyricMotion.rushMs) return true
+            }
+            nextBegin = token.begin
+        }
+        return false
+    }
+
     private fun lyricPaint(size: Float, weight: Int, customize: Boolean = true): TextPaint {
         val custom = if (customize) lyricFontWeight else 0
         val actualWeight = if (custom == 0) weight else custom
@@ -684,12 +776,12 @@ internal class LyricInkView(context: Context) : View(context) {
             val mainBaseline = row.maxOf { it.main.getLineBaseline(0) }
             val mainDescent = row.maxOf { it.main.height - it.main.getLineBaseline(0) }
             val readingBaseline = row.maxOf { it.reading?.getLineBaseline(0) ?: 0 }
-            val mainSweep = SweepRow(x, available.toFloat(), bidi.baseLevel == 1)
+            val mainSweep = SweepRow(x, available.toFloat(), bidi.baseLevel == 1, backing = backing)
             sweepRows += mainSweep
             val readingText = if (paired) buildString { for (column in row) append(column.token.pronunciation) } else ""
             val readingRtl = paired && Bidi(readingText, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1
             val readingSweep = if (row.any { it.reading != null }) {
-                SweepRow(x, available.toFloat(), readingRtl, pronunciation = true).also { sweepRows += it }
+                SweepRow(x, available.toFloat(), readingRtl, pronunciation = true, backing = backing).also { sweepRows += it }
             } else null
             val readingDescent = row.maxOf { it.reading?.let { layout -> layout.height - layout.getLineBaseline(0) } ?: 0 }
             val lastOffset = columns[end - 1].offset
@@ -910,7 +1002,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val tokenSize = word.codePointCount(0, word.length).coerceAtLeast(1)
         var index = 0
         for (row in 0 until layout.lineCount) {
-            val bandRow = if (row == 0) sweep else SweepRow(sweep.x, sweep.width, sweep.rtl, sweep.pronunciation)
+            val bandRow = if (row == 0) sweep else SweepRow(sweep.x, sweep.width, sweep.rtl, sweep.pronunciation, sweep.backing)
                 .also { sweepRows += it }
             val band = Band(layout.getLineTop(row).toFloat(), layout.getLineBottom(row).toFloat(),
                 layout.getLineBaseline(row).toFloat(), bandRow)

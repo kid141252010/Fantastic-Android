@@ -26,6 +26,13 @@ internal data class FontWeights(val body: Int = 0, val title: Int = 0, val lyric
     }
 }
 
+internal data class LyricBlurOptions(val enabled: Boolean = true, val radiusOffsetPx: Int = 0) {
+    companion object {
+        const val MIN_OFFSET = -10
+        const val MAX_OFFSET = 10
+    }
+}
+
 /** 简单的键值设置。服务器地址指向用户自己部署的 Fantastic。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
@@ -37,6 +44,12 @@ class Prefs(context: Context) {
         lyrics = savedFontWeight("lyricsFontWeight"),
     ))
     internal val fontWeightsState: StateFlow<FontWeights> = _fontWeightsState.asStateFlow()
+    private val _lyricBlurState = MutableStateFlow(LyricBlurOptions(
+        enabled = sp.getBoolean("lyricBlurEnabled", true),
+        radiusOffsetPx = sp.getInt("lyricBlurRadiusOffsetPx", 0)
+            .coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET),
+    ))
+    internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
 
     private fun savedFontWeight(key: String): Int =
         sp.getInt(key, 0).takeIf { it in FontWeights.MIN..FontWeights.MAX } ?: 0
@@ -51,6 +64,19 @@ class Prefs(context: Context) {
                 putInt("lyricsFontWeight", value.lyrics)
             }
             _fontWeightsState.value = value
+        }
+
+    internal var lyricBlur: LyricBlurOptions
+        get() = _lyricBlurState.value
+        set(value) {
+            val offset = value.radiusOffsetPx.coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET)
+            val normalized = if (offset == value.radiusOffsetPx) value else value.copy(radiusOffsetPx = offset)
+            if (normalized == _lyricBlurState.value) return
+            sp.edit {
+                putBoolean("lyricBlurEnabled", normalized.enabled)
+                putInt("lyricBlurRadiusOffsetPx", normalized.radiusOffsetPx)
+            }
+            _lyricBlurState.value = normalized
         }
 
     var baseUrl: String

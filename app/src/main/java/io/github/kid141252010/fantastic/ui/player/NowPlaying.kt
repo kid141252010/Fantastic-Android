@@ -100,6 +100,7 @@ internal fun NowPlayingContent(
     val app = context.applicationContext as FantasticApp
     val rawTrack = state.currentTrack
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val lyricBlur by app.prefs.lyricBlurState.collectAsStateWithLifecycle()
     val server = app.prefs.baseUrl
     val requestCountry = if (rawTrack?.source == Source.Apple) rawTrack.country.normalizedAppleCountry()
         ?: storefront.normalizedAppleCountry() else null
@@ -279,6 +280,7 @@ internal fun NowPlayingContent(
                                 lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
                                 translation, pronunciation,
                                 annotations.translation, annotations.pronunciation, onTranslationChange, onPronunciationChange,
+                                blur = lyricBlur,
                                 onSheetDragBy = onLyricsDragBy,
                                 onSheetScrollEnd = onLyricsScrollEnd,
                                 header = header, controls = controls,
