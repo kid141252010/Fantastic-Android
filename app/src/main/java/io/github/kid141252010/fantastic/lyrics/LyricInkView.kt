@@ -1,5 +1,7 @@
 package io.github.kid141252010.fantastic.lyrics
 
+import io.github.kid141252010.fantastic.localization.AppText
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -233,12 +235,12 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun updateContentDescription() {
         val value = line
         contentDescription = when {
-            interlude -> "间奏"
+            interlude -> AppText.get(R.string.player_interlude)
             value != null -> listOf(value.main.text, visiblePronunciation(value.main),
                 value.main.translation.takeIf { showTranslation }, value.background.text.takeIf { backgroundVisible },
                 value.background.takeIf { backgroundVisible }?.let(::visiblePronunciation))
-                .filterNot { it.isNullOrBlank() }.joinToString("，")
-            else -> listOf(credits, creditsAttribution).filter(String::isNotBlank).joinToString("，")
+                .filterNot { it.isNullOrBlank() }.joinToString(AppText.get(R.string.player_a11y_separator))
+            else -> listOf(credits, creditsAttribution).filter(String::isNotBlank).joinToString(AppText.get(R.string.player_a11y_separator))
         }
     }
 

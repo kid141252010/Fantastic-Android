@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.Context
 import android.net.Uri
@@ -33,9 +34,9 @@ internal class AppleNativeDataSource(
     override fun open(dataSpec: DataSpec): Long {
         check(uri == null)
         transferInitializing(dataSpec)
-        if (dataSpec.uri.scheme != "apple-native") throw IOException("Apple 媒体地址无效")
+        if (dataSpec.uri.scheme != "apple-native") throw IOException(BackendText.appleMediaUriInvalid)
         val host = dataSpec.uri.host?.toLongOrNull()
-        if (host != requestId) throw IOException("Apple 播放列表请求已过期")
+        if (host != requestId) throw IOException(BackendText.applePlaylistExpired)
         val bytes = when {
             dataSpec.uri.encodedPath == "/playlist.m3u8" -> {
                 contentType = "application/vnd.apple.mpegurl"
@@ -47,15 +48,15 @@ internal class AppleNativeDataSource(
             }
             dataSpec.uri.encodedPath?.startsWith("/segment/") == true -> {
                 contentType = "video/mp4"
-                val index = dataSpec.uri.lastPathSegment?.toIntOrNull() ?: throw IOException("Apple 分片地址无效")
+                val index = dataSpec.uri.lastPathSegment?.toIntOrNull() ?: throw IOException(BackendText.appleSegmentUriInvalid)
                 await { decrypt.fetchSegment(track, index) }
             }
-            else -> throw IOException("Apple 分片地址无效")
+            else -> throw IOException(BackendText.appleSegmentUriInvalid)
         }
-        if (dataSpec.position > bytes.size) throw EOFException("Apple 分片读取越界")
+        if (dataSpec.position > bytes.size) throw EOFException(BackendText.appleSegmentOutOfBounds)
         val available = bytes.size.toLong() - dataSpec.position
         val length = if (dataSpec.length >= 0) minOf(available, dataSpec.length) else available
-        if (dataSpec.length >= 0 && length != dataSpec.length) throw EOFException("Apple 分片长度不符")
+        if (dataSpec.length >= 0 && length != dataSpec.length) throw EOFException(BackendText.appleSegmentLengthMismatch)
         data = bytes
         offset = dataSpec.position.toInt()
         remaining = length

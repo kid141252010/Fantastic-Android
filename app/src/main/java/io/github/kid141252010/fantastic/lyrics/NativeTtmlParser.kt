@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.lyrics
+import io.github.kid141252010.fantastic.data.BackendText
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -12,7 +13,7 @@ import kotlin.math.floor
 private const val APPLE_NS = "http://music.apple.com/lyric-ttml-internal"
 private const val META_NS = "http://www.w3.org/ns/ttml#metadata"
 private const val XML_NS = "http://www.w3.org/XML/1998/namespace"
-private const val INVALID_XML = "无法解析 TTML：XML 格式不正确"
+private val INVALID_XML get() = BackendText.ttmlInvalidXml
 private val timeField = Regex("[0-9]+(?:\\.[0-9]+)?")
 private val script = Regex("[a-z]{4}")
 private val region = Regex("[a-z]{2}|[0-9]{3}")
@@ -125,7 +126,7 @@ private suspend fun readTtml(xml: String): TtmlElement {
 
 private fun parseTime(value: String): Long {
     val fields = value.trimLyricSpace().split(':')
-    require(fields.size <= 3 && fields.all(timeField::matches)) { "无效的时间：$value" }
+    require(fields.size <= 3 && fields.all(timeField::matches)) { BackendText.ttmlInvalidTime(value) }
     var seconds = 0.0
     for (field in fields) seconds = seconds * 60 + field.toDouble()
     val millis = seconds * 1000
@@ -284,7 +285,7 @@ private fun chineseScript(language: String): String {
 internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrcBackgroundTiming: Boolean = false): ParsedSong {
     val context = currentCoroutineContext()
     val root = readTtml(xml)
-    val body = requireNotNull(root.first("body")) { "TTML 缺少 body" }
+    val body = requireNotNull(root.first("body")) { BackendText.ttmlBodyMissing }
     val head = root.first("head")
     val headMetadata = head?.first("metadata")
     val metadata = headMetadata?.first("iTunesMetadata")

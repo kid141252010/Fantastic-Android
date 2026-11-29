@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -227,11 +231,12 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                 withContext(Dispatchers.IO) {
                     val json = app.library.exportJson()
                     context.contentResolver.openOutputStream(uri, "wt")?.use { stream -> stream.write(json.toByteArray(Charsets.UTF_8)) }
-                        ?: error("Cannot open the selected file")
+                        ?: error(AppText.get(R.string.library_open_selected_file_error))
                 }
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            message = if (result.isSuccess) "资料库已导出" else "导出失败：${result.exceptionOrNull()?.message.orEmpty()}"
+            message = if (result.isSuccess) AppText.get(R.string.library_export_success) else
+                AppText.get(R.string.library_export_failure, result.exceptionOrNull()?.message.orEmpty())
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -239,14 +244,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input -> readBounded(input, MAX_IMPORT_BYTES).toString(Charsets.UTF_8) }
-                        ?: error("Cannot open the selected file")
+                        ?: error(AppText.get(R.string.library_open_selected_file_error))
                 }
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             if (result.isSuccess) {
                 importText = result.getOrThrow()
                 message = ""
-            } else message = "读取失败：${result.exceptionOrNull()?.message.orEmpty()}"
+            } else message = AppText.get(R.string.library_read_failure, result.exceptionOrNull()?.message.orEmpty())
         }
     }
 
@@ -275,11 +280,15 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         scope.launch {
             message = try {
                 val report = withContext(Dispatchers.IO) { app.library.importJson(text, replace) }
-                "已提交：${report.items} 个项目、${report.playlists} 个歌单、${report.folders} 个文件夹；跳过 ${report.skipped} 项。"
+                AppText.get(R.string.library_import_report,
+                    AppText.quantity(R.plurals.library_count_items, report.items, report.items),
+                    AppText.quantity(R.plurals.library_count_playlists, report.playlists, report.playlists),
+                    AppText.quantity(R.plurals.library_count_folders, report.folders, report.folders),
+                    AppText.quantity(R.plurals.library_count_skipped_items, report.skipped, report.skipped))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                "导入失败：${error.message.orEmpty()}"
+                AppText.get(R.string.library_import_failure, error.message.orEmpty())
             }
         }
     }
@@ -297,9 +306,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
 
 
     val title = selectedPlaylist?.name ?: currentFolder?.name ?: when {
-        favoriteSongs -> "喜爱的歌曲"
+        favoriteSongs -> stringResource(R.string.library_favorite_songs)
         currentCategory != null -> currentCategory.title
-        else -> "资料库"
+        else -> stringResource(R.string.library_title)
     }
     val playlistBrowser = currentCategory == LibraryCategory.Playlists && selectedPlaylist == null && !favoriteSongs
     val showSort = currentCategory != null && selectedPlaylist == null && !favoriteSongs
@@ -325,7 +334,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     val notice: (@Composable () -> Unit)? = if (snapshot.persistenceError || message.isNotBlank()) {
         {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (snapshot.persistenceError) LibraryNotice("本地资料库读取或保存遇到问题。", isError = true)
+                if (snapshot.persistenceError) LibraryNotice(stringResource(R.string.library_persistence_error), isError = true)
                 if (message.isNotBlank()) LibraryNotice(message)
             }
         }
@@ -379,41 +388,41 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             })
         if (isHome || playlistBrowser) {
             IconButton(onClick = { dialog = "playlist" }, enabled = !snapshot.loading) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建歌单")
+                Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.library_action_create_playlist))
             }
         }
         if (selectedPlaylist != null) {
             val favorite = selectedPlaylist.favoriteAt > 0
             IconButton(onClick = { app.library.togglePlaylistFavorite(selectedPlaylist.id) }) {
                 Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (favorite) "取消收藏歌单" else "收藏歌单")
+                    contentDescription = if (favorite) stringResource(R.string.library_action_unfavorite_playlist) else stringResource(R.string.library_action_favorite_playlist))
             }
         }
         if (isHome || playlistBrowser || selectedPlaylist != null) Box {
             IconButton(onClick = { overflowOpen = true }, enabled = !snapshot.loading) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.library_action_more))
             }
             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                 if (isHome) {
                     DropdownMenuItem(
-                        text = { Text("导入资料库") },
+                        text = { Text(stringResource(R.string.library_menu_import)) },
                         leadingIcon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
                         onClick = { overflowOpen = false; importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
                     )
                     DropdownMenuItem(
-                        text = { Text("导出资料库") },
+                        text = { Text(stringResource(R.string.library_menu_export)) },
                         leadingIcon = { Icon(Icons.Rounded.ImportExport, contentDescription = null) },
                         onClick = { overflowOpen = false; exportLauncher.launch("fantastic-library.json") },
                     )
                 }
                 if (isHome || playlistBrowser) DropdownMenuItem(
-                    text = { Text(if (currentFolder == null) "新建文件夹" else "新建子文件夹") },
+                    text = { Text(stringResource(if (currentFolder == null) R.string.library_menu_new_folder else R.string.library_menu_new_subfolder)) },
                     leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                     onClick = { overflowOpen = false; dialog = "folder" },
                 )
                 if (selectedPlaylist != null || currentFolder != null) {
                     DropdownMenuItem(
-                        text = { Text("重命名") },
+                        text = { Text(stringResource(R.string.library_menu_rename)) },
                         onClick = {
                             overflowOpen = false
                             dialog = if (selectedPlaylist != null) "rename-playlist" else "rename-folder"
@@ -421,14 +430,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("移动到文件夹") },
+                        text = { Text(stringResource(R.string.library_menu_move_to_folder)) },
                         onClick = {
                             overflowOpen = false
                             dialog = if (selectedPlaylist != null) "move-playlist" else "move-folder"
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (selectedPlaylist != null) "删除歌单" else "删除文件夹") },
+                        text = { Text(stringResource(if (selectedPlaylist != null) R.string.library_menu_delete_playlist else R.string.library_menu_delete_folder)) },
                         leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
                         onClick = {
                             overflowOpen = false
@@ -473,7 +482,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                         }
                         if (songsPage) {
                             item("songs-title") {
-                                Text("歌曲", Modifier.fillMaxWidth().padding(horizontal = pagePadding).padding(top = 20.dp, bottom = 8.dp),
+                                Text(stringResource(R.string.library_category_songs), Modifier.fillMaxWidth().padding(horizontal = pagePadding).padding(top = 20.dp, bottom = 8.dp),
                                     style = MaterialTheme.typography.headlineLarge.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold)
                                         .withUserFontWeight(FontWeightRole.Title), maxLines = 1)
                             }
@@ -493,20 +502,20 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                         enabled = !snapshot.loading && matchedTracks.isNotEmpty(),
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape, colors = colors) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(22.dp))
-                                        Text("播放", Modifier.padding(start = 8.dp), fontSize = 18.sp)
+                                        Text(stringResource(R.string.library_button_play), Modifier.padding(start = 8.dp), fontSize = 18.sp)
                                     }
                                     Button(onClick = { app.player.playQueue(matchedTracks, 0, shuffle = true) },
                                         enabled = !snapshot.loading && matchedTracks.isNotEmpty(),
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = CircleShape, colors = colors) {
                                         Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(22.dp))
-                                        Text("随机播放", Modifier.padding(start = 8.dp), fontSize = 18.sp)
+                                        Text(stringResource(R.string.library_button_shuffle_play), Modifier.padding(start = 8.dp), fontSize = 18.sp)
                                     }
                                 }
                             }
                             if (snapshot.loading) item("songs-loading") { LibraryLoading() }
                             else if (matchedItems.isEmpty()) item("songs-empty") {
                                 if (visibleItems.isEmpty()) LibraryEmptyCategory(LibraryCategory.Songs, favoritesOnly, onCreate = { dialog = "playlist" })
-                                else Md3EmptyState("没有匹配的歌曲", "请尝试其他标题或艺人。", icon = LibraryCategory.Songs.icon)
+                                else Md3EmptyState(stringResource(R.string.library_empty_no_matching_songs), stringResource(R.string.library_empty_try_other), icon = LibraryCategory.Songs.icon)
                             }
                             else items(matchedItems, key = { it.stableKey }) { entry ->
                                 LibraryItemRow(
@@ -528,7 +537,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                 LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading)
                             }
                             if (selectedPlaylist.tracks.isEmpty()) item("empty") {
-                                Md3EmptyState("歌单为空", "在歌曲的更多菜单中选择“添加到歌单”。")
+                                Md3EmptyState(stringResource(R.string.library_empty_playlist), stringResource(R.string.library_empty_playlist_detail))
                             }
                             itemsIndexed(selectedPlaylist.tracks, key = { _, track -> track.uid }) { index, track ->
                                 PlaylistTrackRow(
@@ -555,7 +564,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading) }
                             if (snapshot.loading) item("favorite-loading") { LibraryLoading() }
                             else if (collectionTracks.isEmpty()) item("empty") {
-                                Md3EmptyState("未添加歌曲", "喜爱的歌曲将在这里显示。", icon = LibraryCategory.Songs.icon)
+                                Md3EmptyState(stringResource(R.string.library_empty_favorite_songs), stringResource(R.string.library_empty_favorite_songs_detail), icon = LibraryCategory.Songs.icon)
                             }
                             items(visibleItems, key = { it.stableKey }) { entry ->
                                 LibraryItemRow(
@@ -585,7 +594,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             }
                             if (showFavoritePlaylist) item("favorite-songs") {
                                 Md3MediaRow(
-                                    "喜爱的歌曲",
+                                    stringResource(R.string.library_favorite_songs),
                                     onClick = { favoriteSongs = true },
                                     leading = { Icon(Icons.Rounded.Star, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                                     trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
@@ -625,43 +634,43 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     when {
         importText != null -> AlertDialog(
             onDismissRequest = ::dismissSheet,
-            title = { Text("导入资料库") },
-            text = { Text("选择合并现有资料库，或替换当前资料库。替换会删除本机现有项目。") },
-            dismissButton = { TextButton(onClick = ::dismissSheet) { Text("取消") } },
+            title = { Text(stringResource(R.string.library_import_confirm_title)) },
+            text = { Text(stringResource(R.string.library_import_confirm_body)) },
+            dismissButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { applyImport(replace = false) }) { Text("合并") }
+                    TextButton(onClick = { applyImport(replace = false) }) { Text(stringResource(R.string.library_merge)) }
                     TextButton(
                         onClick = { applyImport(replace = true) },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text("替换") }
+                    ) { Text(stringResource(R.string.library_replace)) }
                 }
             },
         )
         deletingFolder && currentFolder != null -> AlertDialog(
             onDismissRequest = ::dismissSheet,
-            title = { Text("删除文件夹？") },
-            text = { Text("将同时移除这个文件夹下的子文件夹、本地歌单和已保存的目录歌单，仅影响本机资料库；不会删除线上歌单或独立保存的歌曲。") },
-            dismissButton = { TextButton(onClick = ::dismissSheet) { Text("取消") } },
+            title = { Text(stringResource(R.string.library_delete_folder_title)) },
+            text = { Text(stringResource(R.string.library_delete_folder_body)) },
+            dismissButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
             confirmButton = {
                 TextButton(onClick = {
                     app.library.deleteFolder(currentFolder.id)
                     folderId = currentFolder.parentId
                     deletingFolder = false
-                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(stringResource(R.string.library_delete)) }
             },
         )
         deletingPlaylist && selectedPlaylist != null -> AlertDialog(
             onDismissRequest = ::dismissSheet,
-            title = { Text("删除歌单？") },
-            text = { Text("歌单中的歌曲快照也会一并移除。") },
-            dismissButton = { TextButton(onClick = ::dismissSheet) { Text("取消") } },
+            title = { Text(stringResource(R.string.library_delete_playlist_title)) },
+            text = { Text(stringResource(R.string.library_delete_playlist_body)) },
+            dismissButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
             confirmButton = {
                 TextButton(onClick = {
                     app.library.deletePlaylist(selectedPlaylist.id)
                     playlistId = ""
                     deletingPlaylist = false
-                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(stringResource(R.string.library_delete)) }
             },
         )
         dialog == "playlist" || dialog == "folder" || dialog == "rename-playlist" || dialog == "rename-folder" -> {
@@ -669,12 +678,12 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             val makingPlaylist = dialog == "playlist"
             AlertDialog(
                 onDismissRequest = ::dismissSheet,
-                title = { Text(if (renaming) "重命名" else if (makingPlaylist) "新建本地歌单" else "新建文件夹") },
+                title = { Text(stringResource(if (renaming) R.string.library_dialog_rename else if (makingPlaylist) R.string.library_dialog_new_playlist else R.string.library_dialog_new_folder)) },
                 text = {
                     OutlinedTextField(value = nameInput, onValueChange = { nameInput = it.take(200) },
-                        label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        label = { Text(stringResource(R.string.library_field_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 },
-                dismissButton = { TextButton(onClick = ::dismissSheet) { Text("取消") } },
+                dismissButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
                 confirmButton = {
                     TextButton(enabled = nameInput.isNotBlank(), onClick = {
                         when (dialog) {
@@ -685,7 +694,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                         }
                         nameInput = ""
                         dialog = ""
-                    }) { Text(if (renaming) "保存" else "创建") }
+                    }) { Text(stringResource(if (renaming) R.string.library_save else R.string.library_create)) }
                 },
             )
         }
@@ -701,16 +710,16 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             }
             AlertDialog(
                 onDismissRequest = ::dismissSheet,
-                title = { Text("移动到文件夹") },
+                title = { Text(stringResource(R.string.library_move_folder_title)) },
                 text = {
                     LazyColumn(Modifier.fillMaxWidth()) {
-                        item(key = "root") { TextButton(onClick = { moveTo("") }) { Text("资料库顶层") } }
+                        item(key = "root") { TextButton(onClick = { moveTo("") }) { Text(stringResource(R.string.library_top_level)) } }
                         items(destinations, key = { it.id }) { folder ->
                             TextButton(onClick = { moveTo(folder.id) }) { Text(folderLabel(foldersById, folder)) }
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = ::dismissSheet) { Text("取消") } },
+                confirmButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
             )
         }
         menuEntry != null -> {
@@ -761,9 +770,9 @@ private fun LibrarySongSearchField(
                 expanded = editing,
                 onExpandedChange = { if (!it) onSearch() },
                 modifier = Modifier.fillMaxSize().onFocusChanged { onEditingChanged(it.isFocused) },
-                placeholder = { Text("在歌曲中搜索", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text(stringResource(R.string.library_search_songs_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = if (query.isNotEmpty()) {
-                    { IconButton(onClick = onClear) { Icon(Icons.Rounded.Close, "清除搜索") } }
+                    { IconButton(onClick = onClear) { Icon(Icons.Rounded.Close, stringResource(R.string.library_clear_search)) } }
                 } else null,
             )
         }
@@ -783,7 +792,7 @@ internal fun LibraryLoading() {
     Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(24.dp))
-        Text("正在读取资料库…", style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.library_loading), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -791,22 +800,22 @@ internal fun LibraryLoading() {
 private fun LibrarySortMenu(favoritesOnly: Boolean, newestFirst: Boolean, onFavorites: () -> Unit, onSort: (Boolean) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { expanded = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, "排序与筛选") }
+        IconButton(onClick = { expanded = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, stringResource(R.string.library_sort_filter)) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text("按标题排序") },
+                text = { Text(stringResource(R.string.library_sort_title)) },
                 modifier = Modifier.semantics { selected = !newestFirst },
                 trailingIcon = if (!newestFirst) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                 onClick = { expanded = false; onSort(false) },
             )
             DropdownMenuItem(
-                text = { Text("按最近添加排序") },
+                text = { Text(stringResource(R.string.library_sort_recent)) },
                 modifier = Modifier.semantics { selected = newestFirst },
                 trailingIcon = if (newestFirst) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                 onClick = { expanded = false; onSort(true) },
             )
             DropdownMenuItem(
-                text = { Text("仅显示收藏") },
+                text = { Text(stringResource(R.string.library_filter_favorites)) },
                 modifier = Modifier.semantics { selected = favoritesOnly },
                 trailingIcon = if (favoritesOnly) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                 onClick = { expanded = false; onFavorites() },
@@ -817,14 +826,15 @@ private fun LibrarySortMenu(favoritesOnly: Boolean, newestFirst: Boolean, onFavo
 
 @Composable
 private fun LibraryEmptyCategory(category: LibraryCategory?, favoritesOnly: Boolean, onCreate: () -> Unit) {
-    val label = category?.title ?: "项目"
+    val label = category?.let { stringResource(it.titleRes) } ?: stringResource(R.string.library_generic_item)
     when {
-        favoritesOnly -> Md3EmptyState("没有收藏的$label", "在更多菜单中可收藏$label。")
-        category == LibraryCategory.Playlists -> Md3EmptyState("还没有歌单", "创建歌单来整理喜欢的歌曲。", icon = category.icon) {
-            FilledTonalButton(onClick = onCreate) { Text("新建歌单") }
+        favoritesOnly -> Md3EmptyState(stringResource(R.string.library_empty_favorites_for_category, label),
+            stringResource(R.string.library_empty_favorites_hint, label))
+        category == LibraryCategory.Playlists -> Md3EmptyState(stringResource(R.string.library_empty_playlists), stringResource(R.string.library_empty_playlists_detail), icon = category.icon) {
+            FilledTonalButton(onClick = onCreate) { Text(stringResource(R.string.library_action_create_playlist)) }
         }
-        else -> Md3EmptyState("还没有$label", "在搜索中打开${label}，再从更多菜单加入资料库。",
-            icon = category?.icon ?: Icons.Rounded.LibraryMusic)
+        else -> Md3EmptyState(stringResource(R.string.library_empty_category, label),
+            stringResource(R.string.library_empty_category_detail, label), icon = category?.icon ?: Icons.Rounded.LibraryMusic)
     }
 }
 
@@ -873,8 +883,8 @@ private fun LibraryItemRow(
             },
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (entry.isFavorite) Icon(Icons.Rounded.Favorite, contentDescription = "已收藏", tint = MaterialTheme.colorScheme.primary)
-                    IconButton(onClick = onOptions) { Icon(Icons.Rounded.MoreVert, "${hit.title}更多操作") }
+                    if (entry.isFavorite) Icon(Icons.Rounded.Favorite, contentDescription = stringResource(R.string.library_favorite_saved_accessibility), tint = MaterialTheme.colorScheme.primary)
+                    IconButton(onClick = onOptions) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.library_playlist_row_more_actions, hit.title)) }
                 }
             },
         )
@@ -932,9 +942,9 @@ private fun LibraryFavoriteSongsHeader(
 ) {
     AmCollectionHeader(
         artworkUrl = "android.resource://${LocalContext.current.packageName}/drawable/am_favorite_songs",
-        title = "喜爱的歌曲",
+        title = stringResource(R.string.library_favorite_songs),
         subtitle = "",
-        caption = "${tracks.size} 首歌曲",
+        caption = pluralStringResource(R.plurals.library_count_songs, tracks.size, tracks.size),
         description = "",
         busy = busy,
         onPlay = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0) }) else null,
@@ -967,10 +977,10 @@ private fun PlaylistTrackRow(
                 AmSongMoreButton(onClick = { menuOpen = true })
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(text = { Text("查看详情") }, onClick = { menuOpen = false; onOpen() })
-                DropdownMenuItem(text = { Text("上移") }, enabled = canMoveUp, onClick = { menuOpen = false; onUp() })
-                DropdownMenuItem(text = { Text("下移") }, enabled = canMoveDown, onClick = { menuOpen = false; onDown() })
-                DropdownMenuItem(text = { Text("从歌单移除") }, onClick = { menuOpen = false; onRemove() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_view_details)) }, onClick = { menuOpen = false; onOpen() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_up)) }, enabled = canMoveUp, onClick = { menuOpen = false; onUp() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_down)) }, enabled = canMoveDown, onClick = { menuOpen = false; onDown() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_remove_from_playlist)) }, onClick = { menuOpen = false; onRemove() })
             }
         }
     }
@@ -1028,14 +1038,14 @@ private fun asTrack(hit: CatalogHit): Track {
 internal fun Source.librarySubtitle(subtitle: String, showSource: Boolean): String = when {
     !showSource -> subtitle
     subtitle.isBlank() -> libraryName()
-    else -> "$subtitle · ${libraryName()}"
+    else -> AppText.get(R.string.library_source_subtitle, subtitle, libraryName())
 }
 
-internal fun Source.libraryName(): String = when (this) {
-    Source.Apple -> "Apple Music"
-    Source.Netease -> "网易云音乐"
-    Source.QQ -> "QQ音乐"
-}
+internal fun Source.libraryName(): String = AppText.get(when (this) {
+    Source.Apple -> R.string.library_source_apple
+    Source.Netease -> R.string.library_source_netease
+    Source.QQ -> R.string.library_source_qq
+})
 
 private fun canMoveFolder(folders: Map<String, LibraryFolder>, id: String, target: String): Boolean {
     val seen = mutableSetOf<String>()
@@ -1064,7 +1074,7 @@ private fun readBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
     while (true) {
         val count = input.read(buffer)
         if (count < 0) break
-        require(output.size() + count <= maxBytes) { "资料库文件过大" }
+        require(output.size() + count <= maxBytes) { AppText.get(R.string.library_file_too_large) }
         output.write(buffer, 0, count)
     }
     return output.toByteArray()

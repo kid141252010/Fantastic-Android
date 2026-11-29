@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import android.content.Intent
 import android.media.MediaRouter2
 import android.os.Build
@@ -156,7 +160,7 @@ internal fun NowPlayingContent(
             throw cancel
         } catch (failure: Exception) {
             ensureActive()
-            if (panelCurrent(epoch)) relationError = failure.message ?: "读取失败"
+            if (panelCurrent(epoch)) relationError = failure.message ?: AppText.get(R.string.player_read_failed)
         }
     }
     LaunchedEffect(identity, panel, panelEpoch, relations, relationSurfaceActive) {
@@ -168,12 +172,12 @@ internal fun NowPlayingContent(
                 Source.Apple -> {
                     val country = artist.country.normalizedAppleCountry() ?: return@LaunchedEffect
                     val resource = app.apple.entity(AppleCatalogApi.Entity.Artist, artist.id, storefront = country)
-                    check(resource.id == artist.id && resource.type == "artists") { "服务器返回了其他艺人。" }
-                    check(resource.catalogCountry(null)?.let { it == country } != false) { "服务器返回了其他国家的艺人。" }
+                    check(resource.id == artist.id && resource.type == "artists") { AppText.get(R.string.player_wrong_artist) }
+                    check(resource.catalogCountry(null)?.let { it == country } != false) { AppText.get(R.string.player_wrong_artist_country) }
                     resource.artworkUrl(500)
                 }
                 Source.Netease -> app.netease.artist(artist.id).artist.let {
-                    check(it.mid == artist.id) { "服务器返回了其他艺人。" }; it.avatar
+                    check(it.mid == artist.id) { AppText.get(R.string.player_wrong_artist) }; it.avatar
                 }
                 Source.QQ -> null
             }?.takeIf { it.isNotBlank() }
@@ -317,13 +321,13 @@ internal fun NowPlayingContent(
                         CatalogActionContent(entities, palette, onOpen = { entity -> commit(entity, epoch) })
                     }
                     relationError != null -> {
-                        Text("无法读取艺人和专辑：$relationError", Modifier.padding(16.dp), color = palette.label)
+                        Text(stringResource(R.string.player_relations_failed, relationError.orEmpty()), Modifier.padding(16.dp), color = palette.label)
                         TextButton(onClick = { if (identityCurrent()) { relationError = null; relationAttempt++ } }) {
-                            Text("重试", color = palette.label)
+                            Text(stringResource(R.string.player_retry), color = palette.label)
                         }
                     }
-                    resolvedRelations == null && validSong -> Text("正在读取艺人和专辑…", Modifier.padding(16.dp), color = palette.label)
-                    else -> Text("暂无可跳转的艺人或专辑", Modifier.padding(16.dp), color = palette.label)
+                    resolvedRelations == null && validSong -> Text(stringResource(R.string.player_relations_loading), Modifier.padding(16.dp), color = palette.label)
+                    else -> Text(stringResource(R.string.player_relations_empty), Modifier.padding(16.dp), color = palette.label)
                 }
             },
             qualityState = state,

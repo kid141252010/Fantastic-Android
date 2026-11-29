@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -106,7 +110,7 @@ internal fun Md3EmptyState(
 @Composable
 internal fun Md3BackButton(onClick: () -> Unit) {
     IconButton(onClick = onClick) {
-        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.player_back))
     }
 }
 
@@ -177,7 +181,7 @@ private fun mediaRowModifier(
 ): Modifier = modifier.fillMaxWidth()
     .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
     .then(if (playing || accessibilityActions.isNotEmpty()) Modifier.semantics {
-        if (playing) stateDescription = "当前曲目"
+        if (playing) stateDescription = AppText.get(R.string.player_current_track)
         if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
     } else Modifier)
 

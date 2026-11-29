@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.os.SystemClock
 import android.util.Log
@@ -41,7 +42,7 @@ internal class AppleSegmentWindow(
             currentCoroutineContext().ensureActive()
             scope.coroutineContext.ensureActive()
             check(!closed) { "Apple segment window is closed" }
-            if (index !in track.media.segments.indices) throw IOException("Apple 分片获取失败：HTTP 416")
+            if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
             decrypt.segmentLookahead(track, legacyLookahead) // Failed resources cannot return even a held fragment.
             if (index == heldIndex) {
                 val bytes = checkNotNull(held)
@@ -132,7 +133,7 @@ internal class AppleSegmentWindow(
 
     private fun declaredLength(index: Int): Long {
         val length = track.media.segments[index].range.length
-        if (length <= 0L) throw IOException("Apple 分片获取失败：HTTP 416")
+        if (length <= 0L) throw IOException(BackendText.appleSegmentFailed(416))
         return length
     }
 

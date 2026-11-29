@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -74,9 +78,9 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
     val route = remember(hit, app.prefs.storefront) { appleMediaRoute(hit, app.prefs.storefront) }
     val server = remember(app.prefs.baseUrl) { configuredServer(app.prefs.baseUrl) }
     val initialError = when {
-        hit.source != Source.Apple -> "Apple media pages require an Apple catalogue item."
-        route == null -> "This Apple video or station link is not valid."
-        server == null -> "The configured Fantastic server URL is invalid."
+        hit.source != Source.Apple -> stringResource(R.string.player_media_requires_apple)
+        route == null -> stringResource(R.string.player_media_invalid_link)
+        server == null -> stringResource(R.string.player_media_invalid_server)
         else -> null
     }
     val ui = remember(route, server, initialError) { AppleMediaUi(initialError) }
@@ -131,8 +135,8 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
     }
 
     val title = when (hit.kind) {
-        "station" -> "Apple Music 电台"
-        else -> "Apple Music 视频"
+        "station" -> stringResource(R.string.player_apple_station)
+        else -> stringResource(R.string.player_apple_video)
     }
     Dialog(
         onDismissRequest = ::handleBack,
@@ -147,7 +151,7 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
                         title = { Text(hit.title.ifBlank { title }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         navigationIcon = { Md3BackButton(::handleBack) },
                         actions = {
-                            IconButton(onClick = { showActions = true }) { Icon(Icons.Rounded.MoreHoriz, "更多操作") }
+                            IconButton(onClick = { showActions = true }) { Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.player_more_actions)) }
                         },
                         windowInsets = WindowInsets(0, 0, 0, 0),
                     )
@@ -167,7 +171,7 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
                                 verticalArrangement = Arrangement.Center,
                             ) {
                                 CircularProgressIndicator()
-                                Text("正在连接 Fantastic 媒体页…", Modifier.padding(top = 12.dp))
+                                Text(stringResource(R.string.player_media_connecting), Modifier.padding(top = 12.dp))
                             }
                         }
                     }
@@ -178,7 +182,7 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                Text("媒体页无法加载", style = MaterialTheme.typography.titleMedium)
+                                Text(stringResource(R.string.player_media_unavailable), style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     message,
                                     Modifier.padding(top = 8.dp),
@@ -190,9 +194,9 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
                                             ui.error = null
                                             ui.loading = true
                                             host.webView.reload()
-                                        }) { Text("重试") }
+                                        }) { Text(stringResource(R.string.player_retry)) }
                                     }
-                                    TextButton(onClick = onClose) { Text("关闭") }
+                                    TextButton(onClick = onClose) { Text(stringResource(R.string.player_close)) }
                                 }
                             }
                         }
@@ -204,18 +208,18 @@ fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "此页面不支持保存到 Android；未保存任何文件。",
+                                    stringResource(R.string.player_media_download_blocked),
                                     Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                TextButton(onClick = { ui.downloadBlocked = false }) { Text("知道了") }
+                                TextButton(onClick = { ui.downloadBlocked = false }) { Text(stringResource(R.string.player_got_it)) }
                             }
                         }
                     }
                     if (ui.downloadBlocked && ui.fullScreen) {
                         Card(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp)) {
                             Text(
-                                "此页面不支持保存到 Android；未保存任何文件。",
+                                stringResource(R.string.player_media_download_blocked),
                                 Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -358,7 +362,7 @@ private fun createAppleMediaHost(
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val allowed = request.isForMainFrame && isAllowedMainFrame(server, request.url, route)
             if (!allowed) {
-                if (request.isForMainFrame) ui.fail("已阻止离开配置的 Fantastic 媒体页面。")
+                if (request.isForMainFrame) ui.fail(AppText.get(R.string.player_media_navigation_blocked))
                 return true
             }
             return false
@@ -367,14 +371,14 @@ private fun createAppleMediaHost(
         @Suppress("DEPRECATION")
         override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
             val allowed = isAllowedMainFrame(server, Uri.parse(url), route)
-            if (!allowed) ui.fail("已阻止离开配置的 Fantastic 媒体页面。")
+            if (!allowed) ui.fail(AppText.get(R.string.player_media_navigation_blocked))
             return !allowed
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
             if (!isAllowedMainFrame(server, Uri.parse(url), route)) {
-                ui.fail("已阻止离开配置的 Fantastic 媒体页面。")
+                ui.fail(AppText.get(R.string.player_media_navigation_blocked))
                 view.stopLoading()
             } else {
                 ui.error = null
@@ -392,17 +396,17 @@ private fun createAppleMediaHost(
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             super.onReceivedError(view, request, error)
-            if (request.isForMainFrame) ui.fail(error.description?.toString() ?: "Fantastic 媒体页加载失败。")
+            if (request.isForMainFrame) ui.fail(error.description?.toString() ?: AppText.get(R.string.player_media_load_failed))
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
             super.onReceivedHttpError(view, request, response)
-            if (request.isForMainFrame) ui.fail("Fantastic 媒体页返回 HTTP ${response.statusCode}。")
+            if (request.isForMainFrame) ui.fail(AppText.get(R.string.player_media_http_error, response.statusCode))
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
             handler.cancel()
-            if (isAllowedMainFrame(server, Uri.parse(error.url), route)) ui.fail("Fantastic 媒体页的安全连接失败。")
+            if (isAllowedMainFrame(server, Uri.parse(error.url), route)) ui.fail(AppText.get(R.string.player_media_secure_connection_failed))
         }
     }
     webView.webChromeClient = object : WebChromeClient() {

@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.Context
 import android.net.Uri
@@ -209,7 +210,7 @@ internal class FantasticSessionPlayer(
         shuffle = saved.shuffle
         repeat = saved.repeat
         ordered = saved.songs.map { song ->
-            if (song.quality != null && song.track.source.qualities.none { it.first == song.quality }) song.copy(quality = null)
+            if (song.quality != null && song.track.source.qualities.none { it.id == song.quality }) song.copy(quality = null)
             else song
         }
         val byUid = ordered.associateBy { it.uid }
@@ -371,7 +372,7 @@ internal class FantasticSessionPlayer(
         val key = stream.key ?: return
         if (stream.offline != null) return
         cache.markPlayed(key)
-        if (stream.cached != null || source.qualities.none { it.first == quality }) return
+        if (stream.cached != null || source.qualities.none { it.id == quality }) return
         cache.enqueue(PlaybackRendition(stream.song.track, stream.song.uid, stream.requestedQuality, quality,
             native.duration, format, stream.requestId, resolvedNetease = resolution,
             neteaseRequestQuality = stream.quality.takeIf { source == Source.Netease }, key = key))
@@ -397,7 +398,7 @@ internal class FantasticSessionPlayer(
 
     fun selectQuality(quality: String) {
         val song = current ?: return
-        if (song.track.source.qualities.none { it.first == quality }) return
+        if (song.track.source.qualities.none { it.id == quality }) return
         when (song.track.source) {
             Source.QQ -> prefs.qqQuality = quality
             Source.Netease -> prefs.neteaseQuality = quality
@@ -731,11 +732,11 @@ internal class FantasticSessionPlayer(
 
     private fun queueSong(item: MediaItem): QueuedSong? {
         val track = item.toTrack() ?: return null
-        val quality = item.mediaMetadata.extras?.getString(KEY_QUALITY)?.takeIf { q -> track.source.qualities.any { it.first == q } }
+        val quality = item.mediaMetadata.extras?.getString(KEY_QUALITY)?.takeIf { q -> track.source.qualities.any { it.id == q } }
         return QueuedSong(nextUid++, track, quality)
     }
 
-    private fun rejectedQueue(): ListenableFuture<*> = Futures.immediateFailedFuture<Any>(IllegalArgumentException("Invalid playback queue"))
+    private fun rejectedQueue(): ListenableFuture<*> = Futures.immediateFailedFuture<Any>(IllegalArgumentException(BackendText.queueInvalid))
 
     private fun indexOfCurrent(): Int = traversal.indexOfFirst { it.uid == current?.uid }
 
@@ -942,8 +943,8 @@ internal class FantasticSessionPlayer(
             else -> null
         } else {
             val choices = Prefs.NETEASE_QUALITIES
-            val index = choices.indexOfFirst { it.first == quality }
-            if (index >= 0) choices.getOrNull(index + 1)?.first else null
+            val index = choices.indexOfFirst { it.id == quality }
+            if (index >= 0) choices.getOrNull(index + 1)?.id else null
         }
         if (next == null) return false
         replaceNativeStream(currentStream.copy(quality = next, cached = null, requestId = null))

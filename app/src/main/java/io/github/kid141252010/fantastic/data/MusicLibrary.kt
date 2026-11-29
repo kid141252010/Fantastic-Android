@@ -148,21 +148,21 @@ class MusicLibrary(context: Context) {
         if (commands.trySend { state ->
             try {
                 require(hit.kind == "album" && hit.id.isNotBlank() && hit.id != "0" && validCatalogId(hit.source, "album", hit.id)) {
-                    "缺少有效专辑 ID"
+                    BackendText.albumIdMissing
                 }
-                val clean = normalizeHit(hit) ?: throw IllegalArgumentException("缺少有效专辑 ID")
-                check(albumTracks.isNotEmpty()) { "没有可添加的专辑歌曲。" }
+                val clean = normalizeHit(hit) ?: throw IllegalArgumentException(BackendText.albumIdMissing)
+                check(albumTracks.isNotEmpty()) { BackendText.albumTracksEmpty }
                 val tracks = deduplicateTracks(albumTracks.map { track ->
-                    check(track.source == clean.source && track.albumId == clean.id) { "专辑曲目与所选专辑不匹配。" }
+                    check(track.source == clean.source && track.albumId == clean.id) { BackendText.albumTracksMismatch }
                     check(track.id.isNotBlank() && track.id != "0" && validCatalogId(track.source, "song", track.id)) {
-                        "专辑包含无效歌曲，未添加。"
+                        BackendText.albumSongInvalid
                     }
                     val song = normalizeHit(SearchCatalog.trackHit(track))
-                        ?: throw IllegalStateException("专辑包含无效歌曲，未添加。")
-                    val normalized = song.track ?: throw IllegalStateException("专辑包含无效歌曲，未添加。")
+                        ?: throw IllegalStateException(BackendText.albumSongInvalid)
+                    val normalized = song.track ?: throw IllegalStateException(BackendText.albumSongInvalid)
                     check(song.kind == "song" && song.source == clean.source && song.id == track.id &&
                         normalized.source == clean.source && normalized.id == track.id && normalized.albumId == clean.id) {
-                        "专辑包含无效歌曲，未添加。"
+                        BackendText.albumSongInvalid
                     }
                     normalized
                 })
@@ -188,7 +188,7 @@ class MusicLibrary(context: Context) {
                         appleAlbumId(old.hit)?.let { affectedAlbums.add(it) }
                     }
                 }
-                check(entries.size <= MAX_ITEMS) { "资料库容量不足，未添加专辑。" }
+                check(entries.size <= MAX_ITEMS) { BackendText.libraryCapacity }
                 val next = invalidateAppleAlbumMetadata(
                     repairSongOrderFromReferences(state.copy(items = entries.values.toList()), references), affectedAlbums)
                 result.complete(Unit)
@@ -198,7 +198,7 @@ class MusicLibrary(context: Context) {
                 if (error is CancellationException) throw error
                 state
             }
-        }.isFailure) throw IllegalStateException("资料库暂时不可用，请重试。")
+        }.isFailure) throw IllegalStateException(BackendText.libraryUnavailable)
         result.await()
     }
 
@@ -647,7 +647,7 @@ class MusicLibrary(context: Context) {
             if (!file.exists() && !File(file.path + ".bak").exists()) MusicLibrarySnapshot(loading = false)
             else {
                 val text = atomicFile.openRead().use { input ->
-                    require(input.channel.size() <= MAX_FILE_BYTES) { "Stored library is too large" }
+                    require(input.channel.size() <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
                     input.bufferedReader(Charsets.UTF_8).readText()
                 }
                 val parsed = parseImport(text)
@@ -662,7 +662,7 @@ class MusicLibrary(context: Context) {
 
     private fun atomicWrite(text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_FILE_BYTES) { "Library exceeds storage limit" }
+        require(bytes.size <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
         val stream = atomicFile.startWrite()
         try {
             stream.write(bytes)
@@ -741,14 +741,14 @@ class MusicLibrary(context: Context) {
     }
 
     private fun parseImport(text: String): Imported {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { "Library file is too large" }
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
         requireBoundedJsonDepth(text)
-        val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrElse { throw IllegalArgumentException("Invalid library JSON") }
-        require(root.string("format") == FORMAT) { "Not a Fantastic library file" }
-        val version = root.int("version") ?: throw IllegalArgumentException("Invalid library version")
-        require(version in 0..FORMAT_VERSION) { "Library file is from a newer version" }
+        val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrElse { throw IllegalArgumentException(BackendText.libraryJsonInvalid) }
+        require(root.string("format") == FORMAT) { BackendText.libraryFileNotFantastic }
+        val version = root.int("version") ?: throw IllegalArgumentException(BackendText.libraryVersionInvalid)
+        require(version in 0..FORMAT_VERSION) { BackendText.libraryNewerVersion }
         for (field in listOf("items", "playlists", "folders")) {
-            require(root[field] == null || root[field] is JsonArray) { "Invalid $field array" }
+            require(root[field] == null || root[field] is JsonArray) { BackendText.libraryArrayInvalid(field) }
         }
         val now = System.currentTimeMillis()
         val rawItems = root.array("items").take(MAX_ITEMS)
@@ -1105,7 +1105,7 @@ class MusicLibrary(context: Context) {
                 else if (character == '"') quoted = false
             } else when (character) {
                 '"' -> quoted = true
-                '{', '[' -> { depth++; require(depth <= 48) { "Library JSON is too deeply nested" } }
+                '{', '[' -> { depth++; require(depth <= 48) { BackendText.libraryDepthInvalid } }
                 '}', ']' -> depth--
             }
         }

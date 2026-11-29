@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 import androidx.compose.foundation.background
 
 import androidx.activity.compose.BackHandler
@@ -182,17 +186,17 @@ internal fun LibraryAlbumScreen(
             val target = artists.firstOrNull()
             val commit = artistOpenCommit
             artistOpenCommit = null
-            if (target == null) artistOpenError = "暂无可跳转的艺人信息" else commit?.invoke(target)
+            if (target == null) artistOpenError = AppText.get(R.string.library_album_artist_missing) else commit?.invoke(target)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             artistOpenCommit = null
-            artistOpenError = "无法读取艺人信息：${error.message.orEmpty()}"
+            artistOpenError = AppText.get(R.string.library_album_artist_error, error.message.orEmpty())
         }
     }
     BackHandler(enabled = backEnabled && menuTrack == null, onBack = onBack)
     Column(Modifier.fillMaxSize().background(amPageBackground())) {
-        TopAppBar(title = { Text("专辑") }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
+        TopAppBar(title = { Text(stringResource(R.string.library_category_albums)) }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
             colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f).background(amPageBackground()),
@@ -200,14 +204,16 @@ internal fun LibraryAlbumScreen(
         ) {
             item("header") {
                 val artistName = album.subtitle.ifBlank { metadata?.albumArtist.orEmpty() }
-                val artistStatus = if (artistOpening) "正在读取艺人信息…" else artistOpenError
+                val artistStatus = if (artistOpening) stringResource(R.string.library_album_artist_loading) else artistOpenError
                 val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
                 AmCollectionHeader(
                     artworkUrl = album.artwork,
                     title = album.title,
                     subtitle = artistName,
                     subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
-                    caption = "${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载",
+                    caption = stringResource(R.string.library_album_caption,
+                        pluralStringResource(R.plurals.library_count_saved_songs, savedTracks.size, savedTracks.size),
+                        pluralStringResource(R.plurals.library_count_downloaded_songs, downloads.readyCount, downloads.readyCount)),
                     description = artistStatus.orEmpty(),
                     busy = artistOpening,
                     onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null) ({
@@ -217,15 +223,15 @@ internal fun LibraryAlbumScreen(
                     onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
                     onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
                     onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
-                    actionLabel = "下载已保存曲目",
+                    actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
                 )
             }
             if (snapshot.persistenceError) item("library_persistence_error") {
-                Text("本地资料库保存失败，重新启动后可能需要再次读取专辑信息。", Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
+                Text(stringResource(R.string.library_album_persistence_error), Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            if (savedTracks.isEmpty()) item("empty") { Md3EmptyState("没有已保存的曲目", "", icon = Icons.Rounded.Album) }
+            if (savedTracks.isEmpty()) item("empty") { Md3EmptyState(stringResource(R.string.library_no_saved_tracks), "", icon = Icons.Rounded.Album) }
             itemsIndexed(displayTracks, key = { _, track -> track.mediaId }) { index, track ->
                 val number = track.trackNumber.takeIf { it > 0 }?.let {
                     if (hasMultipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
@@ -251,25 +257,25 @@ internal fun LibraryAlbumScreen(
             }
             when {
                 loadingMetadata -> item("complete_album_loading") {
-                    Text("正在读取完整专辑信息…", Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
+                    Text(stringResource(R.string.library_loading_complete_album), Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
                         style = MaterialTheme.typography.bodyMedium)
                 }
                 metadataError != null -> item("complete_album_error") {
                     Column(Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp)) {
-                        Text("无法读取完整专辑信息：${metadataError?.message.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { retry++ }) { Text("重试") }
+                        Text(stringResource(R.string.library_complete_album_error, metadataError?.message.orEmpty()), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.library_retry)) }
                     }
                 }
                 metadata?.trackCount == null -> item("complete_album_unknown") {
                     Column(Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp)) {
-                        Text("暂无法确认完整专辑曲目数", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { retry++ }) { Text("重试") }
+                        Text(stringResource(R.string.library_album_track_count_unknown), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.library_retry)) }
                     }
                 }
                 album.id.isNotBlank() && album.id != "0" && metadata!!.trackCount!! > savedTracks.size -> item("show_complete_album") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page)) {
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("显示完整专辑", Modifier.fillMaxWidth().clickable { onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) }.padding(vertical = 12.dp),
+                        Text(stringResource(R.string.library_show_complete_album), Modifier.fillMaxWidth().clickable { onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) }.padding(vertical = 12.dp),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal).withUserFontWeight())
                     }

@@ -1,4 +1,7 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.annotation.StringRes
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.LibraryEntry
@@ -8,7 +11,9 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.validCatalogId
 import java.text.Collator
 
-internal data class LibrarySearchGroup(val kind: String, val title: String, val items: List<CatalogHit>)
+internal data class LibrarySearchGroup(val kind: String, @StringRes val titleRes: Int, val items: List<CatalogHit>) {
+    val title: String get() = AppText.get(titleRes)
+}
 
 /** Builds source-scoped local results without reading playlists, downloads, or reference-only tracks. */
 internal fun searchLibrary(snapshot: MusicLibrarySnapshot, query: String): List<LibrarySearchGroup> {
@@ -39,10 +44,10 @@ internal fun searchLibrary(snapshot: MusicLibrarySnapshot, query: String): List<
     fun CatalogHit.matches(vararg fields: String?): Boolean = fields.any { it?.contains(term, ignoreCase = true) == true }
 
     return listOf(
-        LibrarySearchGroup("artist", "艺人", sorted(artists.values.filter { it.matches(it.title, it.subtitle) })),
-        LibrarySearchGroup("album", "专辑", sorted(albums.asSequence().map { it.hit }
+        LibrarySearchGroup("artist", R.string.library_category_artists, sorted(artists.values.filter { it.matches(it.title, it.subtitle) })),
+        LibrarySearchGroup("album", R.string.library_category_albums, sorted(albums.asSequence().map { it.hit }
             .filter { it.matches(it.title, it.subtitle) }.toList())),
-        LibrarySearchGroup("song", "歌曲", sorted(songs.asSequence().map(::librarySearchSongHit).filter { hit ->
+        LibrarySearchGroup("song", R.string.library_category_songs, sorted(songs.asSequence().map(::librarySearchSongHit).filter { hit ->
             val track: Track? = hit.track
             hit.matches(hit.title, track?.artist, hit.subtitle, track?.album)
         }.toList())),

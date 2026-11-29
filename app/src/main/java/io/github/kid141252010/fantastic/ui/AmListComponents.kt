@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -134,7 +138,7 @@ internal fun AmSongRow(
             Row(Modifier.fillMaxWidth().heightIn(min = if (numbered) 48.dp else artworkSize + verticalPadding * 2)
                 .padding(end = endPadding), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                    if (favorite) Icon(Icons.Rounded.Star, "喜爱", Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
+                    if (favorite) Icon(Icons.Rounded.Star, stringResource(R.string.player_favorite), Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
                 }
                 if (numbered) {
                     Text(trackNumber.orEmpty(), Modifier.widthIn(min = 24.dp), color = secondary,
@@ -182,7 +186,7 @@ internal fun AmSongRow(
 internal fun AmSongMoreButton(onClick: () -> Unit, enabled: Boolean = true) {
     val tint = amSecondaryLabelColor()
     Box(Modifier.size(28.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = "更多" }, contentAlignment = Alignment.Center) {
+        .semantics { contentDescription = AppText.get(R.string.player_more) }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(28.dp)) {
             val scale = size.width / 28f
             for (index in 0..2) {
@@ -255,7 +259,7 @@ internal fun AmCollectionHeader(
                         Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
                             .clickable(enabled = !busy, role = Role.Button, onClick = onShuffle),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Shuffle, "随机播放", tint = label)
+                            Icon(Icons.Rounded.Shuffle, stringResource(R.string.player_shuffle), tint = label)
                         }
                     }
                     Spacer(Modifier.width(16.dp))
@@ -267,7 +271,7 @@ internal fun AmCollectionHeader(
                             if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = onButton, strokeWidth = 2.dp)
                             else {
                                 Icon(Icons.Rounded.PlayArrow, null, tint = onButton)
-                                Text("播放", Modifier.padding(start = 5.dp), color = onButton,
+                                Text(stringResource(R.string.player_play), Modifier.padding(start = 5.dp), color = onButton,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp,
                                         lineHeight = TextUnit.Unspecified).withUserFontWeight())
                             }
@@ -277,11 +281,11 @@ internal fun AmCollectionHeader(
                     when {
                         actionReady -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.DownloadDone, actionLabel ?: "已下载", tint = label)
+                            Icon(Icons.Rounded.DownloadDone, actionLabel ?: stringResource(R.string.player_downloaded), tint = label)
                         }
                         onAction != null -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
                             .clickable(enabled = !busy, role = Role.Button, onClick = onAction), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Download, actionLabel ?: "下载", tint = label)
+                            Icon(Icons.Rounded.Download, actionLabel ?: stringResource(R.string.player_download), tint = label)
                         }
                         else -> Spacer(Modifier.size(48.dp))
                     }

@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -108,13 +112,13 @@ internal fun QueuePane(
         items(entries, key = { it.occurrence }) { entry ->
             val position = rows.indexOf(entry)
             val actions = buildList {
-                if (state.canEditQueue) add(CustomAccessibilityAction("从待播队列移除") {
+                if (state.canEditQueue) add(CustomAccessibilityAction(AppText.get(R.string.player_remove_up_next)) {
                     player.removeQueue(entry.index, state.queueRevision); true
                 })
-                if (canReorder && position > 0) add(CustomAccessibilityAction("上移") {
+                if (canReorder && position > 0) add(CustomAccessibilityAction(AppText.get(R.string.player_move_up)) {
                     player.moveQueue(entry.index, rows[position - 1].index, state.queueRevision); true
                 })
-                if (canReorder && position < rows.lastIndex) add(CustomAccessibilityAction("下移") {
+                if (canReorder && position < rows.lastIndex) add(CustomAccessibilityAction(AppText.get(R.string.player_move_down)) {
                     player.moveQueue(entry.index, rows[position + 1].index, state.queueRevision); true
                 })
             }
@@ -163,17 +167,17 @@ internal fun QueuePane(
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 32.dp).then(contentFade),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QueueModeButton(PlayerSymbol.ModeShuffle, "随机播放", state.shuffle, state.canShuffle,
+            QueueModeButton(PlayerSymbol.ModeShuffle, stringResource(R.string.player_shuffle), state.shuffle, state.canShuffle,
                 Modifier.weight(1f), onClick = player::toggleShuffle)
             val repeatDescription = when (state.repeatMode) {
-                Player.REPEAT_MODE_ALL -> "全部循环"
-                Player.REPEAT_MODE_ONE -> "单曲循环"
-                else -> "循环播放已关闭"
+                Player.REPEAT_MODE_ALL -> stringResource(R.string.player_repeat_all)
+                Player.REPEAT_MODE_ONE -> stringResource(R.string.player_repeat_one)
+                else -> stringResource(R.string.player_repeat_off)
             }
             QueueModeButton(if (state.repeatMode == Player.REPEAT_MODE_ONE) PlayerSymbol.ModeRepeatOne else PlayerSymbol.ModeRepeat,
                 repeatDescription, state.repeatMode != Player.REPEAT_MODE_OFF, state.canRepeat,
                 Modifier.weight(1f), onClick = player::cycleRepeat)
-            QueueModeButton(PlayerSymbol.ModeAutoplay, "自动播放不可用：Fantastic 未提供推荐队列", false, false,
+            QueueModeButton(PlayerSymbol.ModeAutoplay, stringResource(R.string.player_autoplay_unavailable), false, false,
                 Modifier.weight(1f), unavailable = true)
         }
         Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 32.dp, end = 20.dp).then(contentFade),
@@ -181,15 +185,15 @@ internal fun QueuePane(
             Spacer(Modifier.weight(1f))
             if (rows.isNotEmpty() && state.canEditQueue) {
                 TextButton(onClick = { clearRevision = state.queueRevision }) {
-                    Text("清除队列", color = Color.White.copy(alpha = .65f), fontSize = 13.sp)
+                    Text(stringResource(R.string.player_clear_queue), color = Color.White.copy(alpha = .65f), fontSize = 13.sp)
                 }
             }
         }
         clearRevision?.let { revision ->
             AlertDialog(onDismissRequest = { clearRevision = null },
-                title = { Text("清除队列") }, text = { Text("你确定要清除队列吗？") },
-                confirmButton = { TextButton(onClick = { player.clearUpcoming(revision); clearRevision = null }) { Text("清除") } },
-                dismissButton = { TextButton(onClick = { clearRevision = null }) { Text("取消") } })
+                title = { Text(stringResource(R.string.player_clear_queue)) }, text = { Text(stringResource(R.string.player_clear_queue_confirm)) },
+                confirmButton = { TextButton(onClick = { player.clearUpcoming(revision); clearRevision = null }) { Text(stringResource(R.string.player_clear)) } },
+                dismissButton = { TextButton(onClick = { clearRevision = null }) { Text(stringResource(R.string.player_cancel)) } })
         }
         // The active group heading stays in a separate sticky container.
         // No history section is fabricated from playlist indices before the current item.
@@ -199,15 +203,15 @@ internal fun QueuePane(
             contentPadding = PaddingValues(bottom = controlsInset + 16.dp),
         ) {
             if (sectionEnd > 0) {
-                item("queue-section-heading") { QueueGroupHeader("队列") }
+                item("queue-section-heading") { QueueGroupHeader(stringResource(R.string.player_queue)) }
                 addQueueRows(rows.subList(0, sectionEnd))
             }
             if (sectionEnd < rows.size) {
-                item("continuation-section-heading") { QueueGroupHeader("继续播放") }
+                item("continuation-section-heading") { QueueGroupHeader(stringResource(R.string.player_continue_playing)) }
                 addQueueRows(rows.subList(sectionEnd, rows.size))
             }
             if (rows.isEmpty()) item {
-                Text("没有待播歌曲", Modifier.padding(horizontal = 32.dp),
+                Text(stringResource(R.string.player_queue_empty), Modifier.padding(horizontal = 32.dp),
                     color = Color.White.copy(alpha = .45f), fontSize = 17.sp)
             }
         }
@@ -237,7 +241,7 @@ private fun QueueModeButton(
         .clickable(enabled = enabled && onClick != null, role = Role.Button) { onClick?.invoke() }
         .semantics {
             contentDescription = description
-            stateDescription = if (unavailable) "不可用" else if (selected) "已开启" else "已关闭"
+            stateDescription = if (unavailable) AppText.get(R.string.player_unavailable) else if (selected) AppText.get(R.string.player_on) else AppText.get(R.string.player_off)
             this.selected = selected
             if (!enabled || unavailable) disabled()
         }, contentAlignment = Alignment.Center) {
@@ -274,7 +278,7 @@ private fun QueueRow(
                 Box(Modifier.width(width).height(60.dp).clipToBounds()
                     .background(accent.primary).padding(horizontal = 16.dp),
                     contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd) {
-                    Icon(Icons.Default.Delete, "移除", tint = accent.onPrimary)
+                    Icon(Icons.Default.Delete, stringResource(R.string.player_remove), tint = accent.onPrimary)
                 }
             }
         }) {
@@ -291,7 +295,7 @@ private fun QueueRow(
             }
             Box(handle.padding(top = 16.dp, bottom = 16.dp, end = 32.dp)
                 .semantics {
-                    contentDescription = if (reorderEnabled) "拖动以调整顺序" else "不能调整顺序"
+                    contentDescription = if (reorderEnabled) AppText.get(R.string.player_reorder) else AppText.get(R.string.player_reorder_unavailable)
                     if (!reorderEnabled) disabled()
                 }) {
                 Canvas(Modifier.size(28.dp)) {

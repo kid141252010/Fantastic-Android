@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.data.localizedAudioDetails
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,9 +46,9 @@ internal fun PlayerPanels(
     }
     val palette = actionSheetColors()
     val name = when (showing) {
-        PlayerPanel.Track -> "歌曲操作"
-        PlayerPanel.Entities -> "查看艺人和专辑"
-        PlayerPanel.Quality -> "当前码流规格"
+        PlayerPanel.Track -> stringResource(R.string.player_track_actions)
+        PlayerPanel.Entities -> stringResource(R.string.player_view_entities)
+        PlayerPanel.Quality -> stringResource(R.string.player_stream_details)
     }
     io.github.kid141252010.fantastic.ui.GlassSheet(name, onDismiss, showHeader = false) {
         when (showing) {
@@ -65,8 +69,8 @@ internal fun Modifier.panelTouchBoundary() = pointerInput(Unit) {
 internal fun CatalogActionContent(entities: List<CatalogHit>, palette: ActionSheetColors, onOpen: (CatalogHit) -> Unit) {
     entities.forEach { entity ->
         val action = when (entity.kind) {
-            "artist" -> "前往艺人"
-            "album" -> "前往专辑"
+            "artist" -> stringResource(R.string.player_go_artist)
+            "album" -> stringResource(R.string.player_go_album)
             else -> return@forEach
         }
         Row(Modifier.fillMaxWidth().height(72.dp).clickable { onOpen(entity) }.padding(horizontal = 16.dp),
@@ -97,15 +101,15 @@ internal fun QualityDetailsDialog(state: PlayerState, onDismiss: () -> Unit, onO
                 )
             }
         } else null,
-        title = { Text(presentation?.title ?: "当前码流规格") },
-        text = { Text(state.audioDetails ?: "未知") },
+        title = { Text(presentation?.title ?: stringResource(R.string.player_stream_details)) },
+        text = { Text(localizedAudioDetails(state.audioDetails) ?: stringResource(R.string.player_unknown)) },
         dismissButton = {
             TextButton(onClick = {
                 onDismiss()
                 onOpenSettings()
-            }) { Text("设置") }
+            }) { Text(stringResource(R.string.player_settings)) }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("好") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.player_ok)) } },
     )
 }
 

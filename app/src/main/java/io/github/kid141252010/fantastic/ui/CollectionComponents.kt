@@ -1,4 +1,6 @@
 package io.github.kid141252010.fantastic.ui
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
 
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -81,13 +83,17 @@ internal fun rememberCollectionDownloads(
 
 @Composable
 internal fun DownloadStatusMark(status: DownloadStatus?, modifier: Modifier = Modifier) {
+    val description = when (status) {
+        DownloadStatus.Queued -> stringResource(R.string.library_status_queued)
+        DownloadStatus.Downloading -> DownloadStatus.Downloading.label
+        else -> null
+    }
     when (status) {
-        DownloadStatus.Ready -> Icon(Icons.Rounded.DownloadForOffline, "已下载", modifier.size(16.dp),
+        DownloadStatus.Ready -> Icon(Icons.Rounded.DownloadForOffline, DownloadStatus.Ready.label, modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
         DownloadStatus.Queued, DownloadStatus.Downloading -> CircularProgressIndicator(
-            modifier.size(16.dp).semantics {
-                contentDescription = if (status == DownloadStatus.Queued) "等待下载" else "正在下载"
-            }, color = appAccentColors().primary, strokeWidth = 2.dp)
+            modifier.size(16.dp).semantics { contentDescription = description.orEmpty() },
+            color = appAccentColors().primary, strokeWidth = 2.dp)
         else -> Unit
     }
 }
