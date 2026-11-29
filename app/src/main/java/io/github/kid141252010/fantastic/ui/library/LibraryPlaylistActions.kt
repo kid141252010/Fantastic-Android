@@ -1,5 +1,7 @@
 package io.github.kid141252010.fantastic.ui.library
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
@@ -46,9 +48,9 @@ internal fun LibraryPlaylistActions(
     var selectingPlaylist by remember(playlist?.id) { mutableStateOf(false) }
     if (selectingPlaylist) {
         BackHandler { selectingPlaylist = false }
-        SheetAction("返回", onClick = { selectingPlaylist = false })
+        SheetAction(AppText.get(R.string.library_action_back), onClick = { selectingPlaylist = false })
         if (tracks.isNotEmpty()) destinations.forEach { destination ->
-            SheetAction(destination.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = "本地播放列表", onClick = {
+            SheetAction(destination.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = AppText.get(R.string.library_local_playlist_detail), onClick = {
                 tracks.forEach { track -> app.library.addToPlaylist(destination.id, SearchCatalog.trackHit(track)) }
                 onDismiss()
             })
@@ -56,27 +58,29 @@ internal fun LibraryPlaylistActions(
         return
     }
     if (playlist != null) {
-        SheetAction("重命名", Icons.Outlined.Edit, onClick = onRename)
-        SheetAction("移动到文件夹", Icons.Outlined.Folder, onClick = onMove)
+        SheetAction(AppText.get(R.string.library_menu_rename), Icons.Outlined.Edit, onClick = onRename)
+        SheetAction(AppText.get(R.string.library_menu_move_to_folder), Icons.Outlined.Folder, onClick = onMove)
     }
     if (downloads.pendingCount > 0) {
-        SheetAction("下载", Icons.Outlined.Download, detail = "仅下载尚未完成的歌曲", onClick = {
+        SheetAction(AppText.get(R.string.library_action_download), Icons.Outlined.Download, detail = AppText.get(R.string.library_download_incomplete_detail), onClick = {
             app.downloads.enqueue(downloads.tracks)
             onDismiss()
         })
     }
     if (tracks.isNotEmpty() && destinations.isNotEmpty()) {
-        SheetAction("添加到播放列表…", Icons.AutoMirrored.Outlined.PlaylistAdd,
-            detail = "添加此集合中的歌曲", onClick = { selectingPlaylist = true })
+        SheetAction(
+            AppText.get(R.string.library_add_to_playlist), Icons.AutoMirrored.Outlined.PlaylistAdd,
+            detail = AppText.get(R.string.library_add_loaded_songs, AppText.quantity(R.plurals.library_count_songs, tracks.size, tracks.size)),
+            onClick = { selectingPlaylist = true })
     }
     if (tracks.isNotEmpty() && player.canEditQueue) {
         SheetDivider()
-        SheetAction("插播", Icons.AutoMirrored.Outlined.PlaylistPlay, onClick = {
+        SheetAction(AppText.get(R.string.library_action_play_next), Icons.AutoMirrored.Outlined.PlaylistPlay, onClick = {
             app.player.insertQueueItems(tracks, QueueInsertion.PlayNext)
             onDismiss()
         })
         if (player.canAddToQueueSection) {
-            SheetAction("添加到队列", Icons.AutoMirrored.Outlined.PlaylistAdd, onClick = {
+            SheetAction(AppText.get(R.string.library_action_add_to_queue), Icons.AutoMirrored.Outlined.PlaylistAdd, onClick = {
                 app.player.insertQueueItems(tracks, QueueInsertion.AddToQueue)
                 onDismiss()
             })
@@ -84,7 +88,7 @@ internal fun LibraryPlaylistActions(
     }
     if (tracks.isNotEmpty()) {
         SheetDivider()
-        SheetAction("播放", Icons.Outlined.PlayArrow, onClick = {
+        SheetAction(AppText.get(R.string.library_action_play), Icons.Outlined.PlayArrow, onClick = {
             app.player.playQueue(tracks, 0)
             onDismiss()
         })
@@ -92,11 +96,11 @@ internal fun LibraryPlaylistActions(
     if (playlist != null) {
         SheetDivider()
         val favorite = playlist.favoriteAt > 0
-        SheetAction(if (favorite) "取消喜爱" else "喜爱",
+        SheetAction(AppText.get(if (favorite) R.string.library_action_unfavorite else R.string.library_action_favorite),
             if (favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, onClick = {
                 app.library.togglePlaylistFavorite(playlist.id)
                 onDismiss()
             })
-        SheetAction("删除歌单", Icons.Outlined.Delete, destructive = true, onClick = onDelete)
+        SheetAction(AppText.get(R.string.library_menu_delete_playlist), Icons.Outlined.Delete, destructive = true, onClick = onDelete)
     }
 }

@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
+import android.content.Context
+import io.github.kid141252010.fantastic.localization.AppLanguages
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -31,6 +34,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** 后台播放服务：持有 ExoPlayer 和 MediaSession，通知栏、耳机按键、蓝牙控制都走这里。 */
 class PlaybackService : MediaSessionService() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguages.wrap(newBase))
+    }
+
     private var session: MediaSession? = null
 
     @OptIn(UnstableApi::class)
@@ -107,7 +114,7 @@ class PlaybackService : MediaSessionService() {
             mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> {
             // Only source-tagged song metadata crosses into the service. Service owns all audio URIs.
             if (!isLocal(controller) || mediaItems.any { it.toTrack() == null }) {
-                return Futures.immediateFailedFuture(IllegalArgumentException("Invalid playback queue"))
+                return Futures.immediateFailedFuture(IllegalArgumentException(BackendText.queueInvalid))
             }
             return Futures.immediateFuture(mediaItems)
         }
@@ -120,7 +127,7 @@ class PlaybackService : MediaSessionService() {
             val code = when {
                 !isLocal(controller) -> SessionResult.RESULT_ERROR_PERMISSION_DENIED
                 customCommand != SELECT_QUALITY -> SessionResult.RESULT_ERROR_NOT_SUPPORTED
-                item == null || item.mediaId != args.getString("mediaId") || quality == null || options.none { it.first == quality } ->
+                item == null || item.mediaId != args.getString("mediaId") || quality == null || options.none { it.id == quality } ->
                     SessionResult.RESULT_ERROR_BAD_VALUE
                 else -> {
                     (session.player as FantasticSessionPlayer).selectQuality(quality)

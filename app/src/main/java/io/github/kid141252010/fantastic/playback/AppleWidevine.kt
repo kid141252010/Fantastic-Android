@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -28,7 +29,7 @@ internal class AppleWidevineCallback(
     private val client = api.client
     private val endpoint = SourceStatus.normalizeBaseUrl(server)?.toHttpUrlOrNull()
         ?.newBuilder()?.addPathSegment("mv")?.addPathSegment("license")?.build()
-        ?: throw IOException("服务器地址无效")
+        ?: throw IOException(BackendText.serverInvalid)
 
     override fun executeProvisionRequest(uuid: UUID, request: ExoMediaDrm.ProvisionRequest): ByteArray =
         throw IOException(LICENSE_REJECTED)

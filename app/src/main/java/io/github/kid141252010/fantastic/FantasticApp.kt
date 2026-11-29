@@ -1,6 +1,9 @@
 package io.github.kid141252010.fantastic
 
 import android.app.Application
+import android.content.res.Configuration
+import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleRegions
 import io.github.kid141252010.fantastic.data.FantasticApi
@@ -38,8 +41,15 @@ class FantasticApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLanguages.initialize(this)
+        AppText.refresh(this)
         prefs = Prefs(this)
         api = FantasticApi(prefs)
         appleRegions.start(prefs.baseUrl)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AppText.refresh(this)
     }
 }

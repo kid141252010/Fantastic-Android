@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.Context
 import android.media.MediaExtractor
@@ -58,7 +59,7 @@ internal class AudioFileTransfer(
         reserve: (Long) -> Unit,
         progress: (Int?) -> Unit,
     ): AudioFileInfo {
-        require(request.maxBytes > 0) { "缓存上限无效" }
+        require(request.maxBytes > 0) { BackendText.cacheLimitInvalid }
         withContext(Dispatchers.IO) { target.parentFile?.mkdirs() }
         val duration = maxOf(request.track.durationMs, request.expectedDurationMs)
         if (request.track.source == Source.Apple) {
@@ -90,7 +91,7 @@ internal class AudioFileTransfer(
                     resolved = netease.resolveAudio(song.copy(quality = request.requestedNeteaseQuality ?: song.quality))
                 }
                 val audio = resolved
-                if (audio != null && audio.quality != song.quality) throw IOException("网易云未返回所选音质，未保存文件")
+                if (audio != null && audio.quality != song.quality) throw IOException(BackendText.neteaseQualityMismatch)
                 val address = audio?.cdnAddress() ?: song.route(stage)
                 wire.save(address, audio?.sizeBytes?.takeIf { it > 0 }, request.maxBytes, target, reserve, progress, sequentialOnly)
                 return stage == AudioStage.Play
@@ -98,7 +99,7 @@ internal class AudioFileTransfer(
                 when {
                     song.source == Source.QQ && stage == AudioStage.Download && error is AudioHttpFailure &&
                         error.stage == AudioStage.Download && error.status == 502 -> {
-                        if (duration <= 0) throw IOException("QQ 下载入口 HTTP 502，缺少曲目时长，无法确认备用音源为整曲", error)
+                        if (duration <= 0) throw IOException(BackendText.qqFallbackDurationMissing, error)
                         wire.note("download HTTP 502 -> same-quality play")
                         stage = AudioStage.Play
                     }
@@ -120,7 +121,7 @@ internal class AudioFileTransfer(
                         retried = true
                         delay(350L)
                     }
-                    stage == AudioStage.Play -> throw IOException("QQ 下载入口 HTTP 502；${error.message}", error)
+                    stage == AudioStage.Play -> throw IOException(BackendText.qqPlayFallbackFailed(error.message.orEmpty()), error)
                     else -> throw error
                 }
                 progress(0)
@@ -197,13 +198,13 @@ internal class AudioFileTransfer(
                 }
             }
         }.awaitAll()
-        if (reporter.writtenBytes != audio.size) throw IOException("下载分段未写满")
+        if (reporter.writtenBytes != audio.size) throw IOException(BackendText.downloadSegmentsIncomplete)
     }
 
     private suspend fun AudioBody.saveFull(
         expected: Long?, maxBytes: Long, target: File, reserve: (Long) -> Unit, progress: (Int?) -> Unit,
     ) {
-        if (status != 200) throw IOException("音源未返回完整文件（HTTP $status）")
+        if (status != 200) throw IOException(BackendText.audioFileIncompleteHttp(status))
         checkSize(length, maxBytes, expected)
         val exact = expected ?: length.takeIf { it >= 0 }
         val reporter = exact?.takeIf { it > 0 }?.let { ByteProgress(it, progress) }
@@ -233,18 +234,18 @@ internal class AudioFileTransfer(
                 onBytes(count)
             }
             if (written <= 0 || expected != null && written != expected) {
-                throw AudioReadFailure(address.stage, EOFException("下载文件不完整"))
+                throw AudioReadFailure(address.stage, EOFException(BackendText.downloadFileIncomplete))
             }
             owner.ensureActive()
             if (written == limit && input.readAudio(buffer, 0, 1, address.stage) != -1) {
-                throw IOException("下载文件超出预期长度或上限")
+                throw IOException(BackendText.downloadLengthInvalid)
             }
         }
     }
 
     private fun checkSize(length: Long, maxBytes: Long, expected: Long?) {
-        if (length > maxBytes || expected != null && expected > maxBytes) throw IOException("下载文件过大")
-        if (expected != null && length >= 0 && length != expected) throw IOException("下载文件长度不一致")
+        if (length > maxBytes || expected != null && expected > maxBytes) throw IOException(BackendText.downloadFileTooLarge)
+        if (expected != null && length >= 0 && length != expected) throw IOException(BackendText.downloadLengthMismatch)
     }
 
     private class ByteProgress(private val size: Long, private val report: (Int?) -> Unit) {
@@ -273,15 +274,15 @@ internal class AudioFileTransfer(
             extractor.release()
         }
         if (format == null) {
-            if (strict || !looksLikeAudio(file)) throw IOException("下载文件不是可识别的音频")
+            if (strict || !looksLikeAudio(file)) throw IOException(BackendText.downloadAudioUnrecognized)
             return AudioFileInfo(file.length(), null, null, null, quality)
         }
         val durationMs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
             format.getLong(MediaFormat.KEY_DURATION).takeIf { it > 0 }?.div(1_000L)
         } else null
-        if (strict && (durationMs == null || durationMs <= 0)) throw IOException("下载文件没有完整时长")
+        if (strict && (durationMs == null || durationMs <= 0)) throw IOException(BackendText.downloadDurationMissing)
         if (expectedDurationMs > 10_000 && durationMs != null && durationMs + 5_000 < expectedDurationMs) {
-            throw IOException("音源仅返回试听片段，未保存为完整歌曲")
+            throw IOException(BackendText.previewOnly)
         }
         val mime = format.getString(MediaFormat.KEY_MIME)
         val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {

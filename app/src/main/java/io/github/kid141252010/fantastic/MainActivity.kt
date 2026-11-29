@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic
 
 import android.Manifest
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,15 +12,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import io.github.kid141252010.fantastic.ui.AppShell
 import io.github.kid141252010.fantastic.ui.theme.FantasticTheme
+import io.github.kid141252010.fantastic.localization.AppLanguages
+import io.github.kid141252010.fantastic.localization.AppText
 
 class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguages.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as FantasticApp
+        AppText.refresh(app)
         // 播放通知需要这个权限（Android 13+），拒绝了也能播放，只是没有通知栏控件。
         if (Build.VERSION.SDK_INT >= 33) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

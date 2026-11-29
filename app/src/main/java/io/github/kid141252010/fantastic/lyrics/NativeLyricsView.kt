@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.lyrics
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -961,11 +964,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val creditNames = song.credits.filter { it.isNotBlank() }
         val credits = creditNames.takeIf { it.isNotEmpty() }?.joinToString(", ")
-            ?.let { "创作者：$it" }.orEmpty()
+            ?.let { AppText.get(R.string.player_creators, it) }.orEmpty()
         val attribution = if (song.timing == "None") "" else when {
-            song.translationAutomatic && song.pronunciationAutomatic -> "Automatically created translation and pronunciation"
-            song.translationAutomatic -> "Automatically created translation"
-            song.pronunciationAutomatic -> "Automatically created pronunciation"
+            song.translationAutomatic && song.pronunciationAutomatic -> AppText.get(R.string.player_automatic_translation_pronunciation)
+            song.translationAutomatic -> AppText.get(R.string.player_automatic_translation)
+            song.pronunciationAutomatic -> AppText.get(R.string.player_automatic_pronunciation)
             else -> ""
         }
         if (credits.isNotEmpty() || attribution.isNotEmpty()) {

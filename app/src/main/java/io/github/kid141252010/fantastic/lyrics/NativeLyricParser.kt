@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.lyrics
+import io.github.kid141252010.fantastic.data.BackendText
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -112,7 +113,7 @@ internal fun JsonObject.annotationText(key: String): String {
         if (value.isString) return value.content
         if (value.isFalsy()) return ""
     }
-    error("歌词注释不是文本：$key")
+    error(BackendText.lyricsAnnotationNotText(key))
 }
 
 internal suspend fun selectNativeLyrics(kind: String, data: JsonObject, language: String): ParsedSong? {
@@ -120,13 +121,13 @@ internal suspend fun selectNativeLyrics(kind: String, data: JsonObject, language
     val candidates = when (val value = data["candidates"]) {
         null, JsonNull -> return null
         is JsonArray -> value
-        is JsonPrimitive -> if (value.isString || value.isFalsy()) return null else error("歌词候选不是数组")
-        else -> error("歌词候选不是数组")
+        is JsonPrimitive -> if (value.isString || value.isFalsy()) return null else error(BackendText.lyricsCandidateNotArray)
+        else -> error(BackendText.lyricsCandidateNotArray)
     }
     val order = if (kind == "ncm") neteaseSources else qqSources
     for (source in order) for (element in candidates) {
         context.ensureActive()
-        check(element != JsonNull) { "歌词候选为空" }
+        check(element != JsonNull) { BackendText.lyricsCandidateEmpty }
         val candidate = element as? JsonObject ?: continue
         if (candidate.stringValue("source") != source) continue
         val text = candidate.stringValue("text")?.takeUnless { it.isLyricBlank() } ?: continue

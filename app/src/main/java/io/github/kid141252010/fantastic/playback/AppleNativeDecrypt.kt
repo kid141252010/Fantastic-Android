@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.SourceStatus
+import io.github.kid141252010.fantastic.data.BackendText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -274,7 +275,7 @@ internal class AppleNativeDecrypt(
 ) {
     private val appContext = context.applicationContext
     private val server = SourceStatus.normalizeBaseUrl(server)?.toHttpUrlOrNull()
-        ?: throw IOException("服务器地址无效")
+        ?: throw IOException(BackendText.serverInvalid)
     private val client = api.client.newBuilder()
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -311,7 +312,7 @@ internal class AppleNativeDecrypt(
         if (cache.track !== track || namespace.adamId != track.media.adamId || namespace.groupId != track.variant.groupId ||
             namespace.codecs != track.variant.codecs || namespace.sampleRate != track.variant.sampleRate ||
             namespace.bitDepth != track.variant.bitDepth || namespace.resourceUrl != track.media.resourceUrl.toString() ||
-            cache.isInvalid()) throw IOException("Apple 分片获取失败：HTTP 502")
+            cache.isInvalid()) throw IOException(BackendText.appleSegmentFailed(502))
     }
 
     suspend fun prepare(
@@ -320,39 +321,39 @@ internal class AppleNativeDecrypt(
         profile: ApplePlaybackProfile,
         requiredGroup: String? = null,
     ): AppleResolvedTrack {
-        require(adamId.matches(Regex("\\d+"))) { "Apple 曲目 ID 无效" }
+        require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
         val parseUrl = server.newBuilder().addPathSegment("parse").addPathSegment("song").addPathSegment(adamId).build()
-        val parse = getJson(parseUrl, "Apple 播放列表获取失败")
+        val parse = getJson(parseUrl, BackendText::applePlaylistFailed)
         if (parse.optInt("code", -1) != 0) {
-            throw IOException("Apple 播放列表获取失败：HTTP ${parse.optInt("code", 502)}")
+            throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
         }
         val masterUrl = parse.optJSONObject("data")?.optString("masterUrl")?.takeIf(String::isNotBlank)
-            ?: throw IOException("Apple 播放列表获取失败：HTTP ${parse.optInt("code", 502)}")
+            ?: throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
         val variants: List<AppleVariant>
         val masterMediaUrl: HttpUrl?
         if (masterUrl.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", ignoreCase = true) == true) {
             masterMediaUrl = requireHttps(masterUrl)
-            val masterText = getText(masterMediaUrl, "Apple 播放列表获取失败")
+            val masterText = getText(masterMediaUrl, BackendText::applePlaylistFailed)
             variants = parseMaster(masterText, masterMediaUrl)
-            if (variants.isEmpty()) throw IOException("Apple 播放列表获取失败：HTTP 502")
+            if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
         } else {
             masterMediaUrl = null
             val playbackUrl = server.newBuilder().addPathSegment("mv").addPathSegment("webplayback").addPathSegment(adamId).build()
-            val playback = getJson(playbackUrl, "Apple 播放列表获取失败")
-            if (playback.optInt("code", -1) != 0) throw IOException("Apple 播放列表获取失败：HTTP ${playback.optInt("code", 502)}")
+            val playback = getJson(playbackUrl, BackendText::applePlaylistFailed)
+            if (playback.optInt("code", -1) != 0) throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
             val mediaUrl = playback.optJSONObject("data")?.optString("m3u8")?.takeIf(String::isNotBlank)
-                ?: throw IOException("Apple 播放列表获取失败：HTTP ${playback.optInt("code", 502)}")
+                ?: throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
             variants = listOf(AppleVariant(requireHttps(mediaUrl).newBuilder().fragment("adamId=$adamId").build().toString(),
                 "audio-stereo-256", "mp4a.40.2", 256_000L, "2", 0, 0, widevine = true))
         }
         if (variants.singleOrNull()?.widevine == true && !android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-            throw IOException("该设备没有 Widevine，不能播放这首仅 AAC-LC 的歌曲")
+            throw IOException(BackendText.widevineUnavailable)
         }
 
         if (requiredGroup != null) {
             val exact = variants.filter { it.groupId == requiredGroup }
             val candidate = exact.firstOrNull { isPlayable(it) }
-                ?: throw IOException("该曲目没有所选音质")
+                ?: throw IOException(BackendText.alacQualityMissing)
             return prepareCandidate(candidate, adamId)
         }
 
@@ -364,7 +365,7 @@ internal class AppleNativeDecrypt(
         if (explicit != null) {
             val exact = variants.filter { it.groupId == explicit || it.quality == explicit }
             val choices = exact.ifEmpty { variants.filter { matchesWanted(it, explicit) } }.sortedWith(variantComparator(explicit))
-            if (choices.isEmpty()) throw IOException("该曲目没有所选音质")
+            if (choices.isEmpty()) throw IOException(BackendText.alacQualityMissing)
             var unsupportedAtmos = false
             for (candidate in choices) {
                 if (!isPlayable(candidate)) {
@@ -380,9 +381,9 @@ internal class AppleNativeDecrypt(
                 }
             }
             if (unsupportedAtmos || explicit == "atmos" && choices.any { it.groupId.contains("atmos", true) }) {
-                throw IOException("该设备不能解码杜比全景声")
+                throw IOException(BackendText.atmosUnsupported)
             }
-            throw IOException("该曲目没有所选音质")
+            throw IOException(BackendText.alacQualityMissing)
         }
         val ordered = selectOrder(variants, requestedProfile)
         var unsupportedAtmos = false
@@ -400,23 +401,23 @@ internal class AppleNativeDecrypt(
                 throw error
             }
         }
-        if (unsupportedAtmos) throw IOException("该设备不能解码杜比全景声")
-        throw IOException("Apple 播放列表获取失败：HTTP 502")
+        if (unsupportedAtmos) throw IOException(BackendText.atmosUnsupported)
+        throw IOException(BackendText.applePlaylistFailed(502))
     }
 
     private suspend fun prepareCandidate(variant: AppleVariant, adamId: String): AppleResolvedTrack {
         val url = requireHttps(variant.url)
-        val text = getText(url, "Apple 播放列表获取失败")
+        val text = getText(url, BackendText::applePlaylistFailed)
         val media = parseMediaPlaylist(text, url, adamId)
-        val rawInit = fetchRange(media, media.init, "Apple 分片获取失败").bytes
+        val rawInit = fetchRange(media, media.init, BackendText::appleSegmentFailed).bytes
         val widevineUri = media.segments.asSequence().mapNotNull { it.keyUri }.firstOrNull { it.startsWith("data:") }
         val isWidevine = variant.widevine || widevineUri != null
         if (isWidevine) {
             if (!android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-                throw IOException("该设备没有 Widevine，不能播放这首仅 AAC-LC 的歌曲")
+                throw IOException(BackendText.widevineUnavailable)
             }
-            val original = widevineUri ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-            val pssh = appleWidevinePssh(original) ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
+            val original = widevineUri ?: throw IOException(BackendText.applePlaylistFailed(502))
+            val pssh = appleWidevinePssh(original) ?: throw IOException(BackendText.applePlaylistFailed(502))
             return AppleResolvedTrack(variant.copy(widevine = true), media, rawInit, null, null, original, pssh)
         }
         val alacData = if (variant.groupId.contains("alac", true)) findAlacTrackData(rawInit) else null
@@ -424,10 +425,10 @@ internal class AppleNativeDecrypt(
         val alacTiming = alacData?.second
         val alacConfig = alacCookie?.let(::parseAlacConfig)
         if (variant.groupId.contains("alac", true)) {
-            val cookie = alacCookie ?: throw IOException("该曲目没有所选音质")
-            val config = alacConfig ?: throw IOException("该曲目没有所选音质")
+            val cookie = alacCookie ?: throw IOException(BackendText.alacQualityMissing)
+            val config = alacConfig ?: throw IOException(BackendText.alacQualityMissing)
             val decoder = runCatching { AlacDecoder.open(cookie) }.getOrDefault(0L)
-            if (decoder == 0L) throw IOException("该曲目没有所选音质")
+            if (decoder == 0L) throw IOException(BackendText.alacQualityMissing)
             try {
                 val channelMask = when (config.channels) {
                     1 -> AudioFormat.CHANNEL_OUT_MONO
@@ -438,7 +439,7 @@ internal class AppleNativeDecrypt(
                 val sampleRate = variant.sampleRate.takeIf { it > 0 } ?: readU32(cookie, 20).toInt()
                 if (channelMask == AudioFormat.CHANNEL_INVALID || sampleRate <= 0 ||
                     AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT) == AudioTrack.ERROR_BAD_VALUE) {
-                    throw IOException("该曲目没有所选音质")
+                    throw IOException(BackendText.alacQualityMissing)
                 }
             } finally {
                 AlacDecoder.closeSafe(decoder)
@@ -455,7 +456,7 @@ internal class AppleNativeDecrypt(
         index: Int,
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
     ): ByteArray {
-        if (index !in track.media.segments.indices) throw IOException("Apple 分片获取失败：HTTP 416")
+        if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
         ensureSegmentHealthy(track)
         val cache = segmentCache
         if (priority == AppleSegmentPriority.Playback) cache?.touchPlayback(index)
@@ -531,7 +532,7 @@ internal class AppleNativeDecrypt(
     }
 
     private fun segmentKey(track: AppleResolvedTrack, index: Int): AppleSegmentKey {
-        val segment = track.media.segments.getOrNull(index) ?: throw IOException("Apple 分片获取失败：HTTP 416")
+        val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
         return AppleSegmentKey(segmentCache?.namespace?.id ?: preparationId, track.media.resourceUrl,
             track.media.adamId, track.variant.groupId, track.variant.codecs, track.variant.sampleRate,
             track.variant.bitDepth, segment.range, segment.keyKind, segment.keyUri)
@@ -564,7 +565,7 @@ internal class AppleNativeDecrypt(
             when (rangeIdentities[track.media.resourceUrl]?.mode ?: AppleRangeMode.Unknown) {
                 AppleRangeMode.Verified -> AUDIO_LANES
                 AppleRangeMode.Unknown, AppleRangeMode.Serial -> legacyLookahead
-                AppleRangeMode.Failed -> throw IOException("Apple 分片获取失败：HTTP 502")
+                AppleRangeMode.Failed -> throw IOException(BackendText.appleSegmentFailed(502))
             }
         }
     }
@@ -577,17 +578,17 @@ internal class AppleNativeDecrypt(
         val failed = synchronized(rangeLock) { rangeIdentities[resource]?.mode == AppleRangeMode.Failed }
         if (failed) {
             segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
-            throw IOException("Apple 分片获取失败：HTTP 502")
+            throw IOException(BackendText.appleSegmentFailed(502))
         }
     }
 
     private suspend fun fetchSegmentUncached(track: AppleResolvedTrack, index: Int, job: Long): AppleFetchedSegment = supervisorScope {
-        val segment = track.media.segments.getOrNull(index) ?: throw IOException("Apple 分片获取失败：HTTP 416")
+        val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
         val fetched: AppleFetchedRange
         val handle: Long
         if (segment.keyKind == KeyKind.TRACK) {
             val range = async {
-                fetchRange(track.media, segment.range, "Apple 分片获取失败", segment = true, job = job, index = index)
+                fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true, job = job, index = index)
             }
             val template = async { templateHandle(track.media.adamId, checkNotNull(segment.keyUri)) }
             try {
@@ -604,10 +605,10 @@ internal class AppleNativeDecrypt(
                 }
             }
         } else {
-            fetched = fetchRange(track.media, segment.range, "Apple 分片获取失败", segment = true, job = job, index = index)
+            fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true, job = job, index = index)
             if (segment.keyKind == KeyKind.WIDEVINE) {
                 return@supervisorScope AppleFetchedSegment(fetched.bytes,
-                    fetched.cacheIdentity ?: throw IOException("Apple 分片获取失败：HTTP 502"))
+                    fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
             }
             handle = if (segment.keyKind == KeyKind.PREFETCH) prefetchHandle() else 0L
         }
@@ -615,17 +616,17 @@ internal class AppleNativeDecrypt(
         val samples = scanFragment(bytes, handle != 0L, track.alacTiming)
         for (sample in samples) {
             if (sample.start < 0 || sample.end > bytes.size || sample.end < sample.start) {
-                throw IOException("Apple 分片获取失败：HTTP 502")
+                throw IOException(BackendText.appleSegmentFailed(502))
             }
             if (handle != 0L) {
                 val encrypted = bytes.copyOfRange(sample.start, sample.end)
                 val plain = Temari.decryptSafe(handle, encrypted)
-                if (plain.size != encrypted.size) throw IOException("Apple 解密模板获取失败：HTTP 502")
+                if (plain.size != encrypted.size) throw IOException(BackendText.appleDecryptFailed(502))
                 plain.copyInto(bytes, sample.start)
             }
             track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
         }
-        AppleFetchedSegment(bytes, fetched.cacheIdentity ?: throw IOException("Apple 分片获取失败：HTTP 502"))
+        AppleFetchedSegment(bytes, fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
     }
 
     internal fun sampleRanges(fragment: ByteArray, timing: AppleAlacTiming?): List<AppleSampleRange> =
@@ -646,8 +647,8 @@ internal class AppleNativeDecrypt(
         }.toByteArray(Charsets.UTF_8)
     }
     fun generatedWidevinePlaylist(track: AppleResolvedTrack, requestId: Long): ByteArray {
-        val keyUri = track.widevineUri ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-        val pssh = track.widevinePssh ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
+        val keyUri = track.widevineUri ?: throw IOException(BackendText.applePlaylistFailed(502))
+        val pssh = track.widevinePssh ?: throw IOException(BackendText.applePlaylistFailed(502))
         val psshUri = "data:text/plain;base64," + Base64.encodeToString(pssh, Base64.NO_WRAP)
         val base = "apple-native://$requestId"
         val output = StringBuilder(track.media.sourceText.length + psshUri.length)
@@ -666,9 +667,9 @@ internal class AppleNativeDecrypt(
                 }
                 line.startsWith("#EXT-X-MAP:") -> {
                     val attrs = parseAttributes(line.substringAfter(':'))
-                    val uri = attrs["URI"] ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                    val resolved = track.media.playlistUrl.resolve(uri) ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                    if (resolved.scheme != "https") throw IOException("Apple 媒体地址无效")
+                    val uri = attrs["URI"] ?: throw IOException(BackendText.applePlaylistFailed(502))
+                    val resolved = track.media.playlistUrl.resolve(uri) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                    if (resolved.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                     output.append("#EXT-X-MAP:")
                     attrs.forEach { (name, value) ->
                         if (name != "URI" && name != "BYTERANGE") output.append(name).append('=').append(value).append(',')
@@ -677,16 +678,16 @@ internal class AppleNativeDecrypt(
                 }
                 line.startsWith("#EXT-X-BYTERANGE:") -> Unit
                 line.isNotEmpty() && !line.startsWith('#') -> {
-                    val resolved = track.media.playlistUrl.resolve(line) ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
+                    val resolved = track.media.playlistUrl.resolve(line) ?: throw IOException(BackendText.applePlaylistFailed(502))
                     if (resolved.scheme != "https" || segmentIndex !in track.media.segments.indices) {
-                        throw IOException("Apple 媒体地址无效")
+                        throw IOException(BackendText.appleMediaUriInvalid)
                     }
                     output.append(base).append("/segment/").append(segmentIndex++).append('\n')
                 }
                 else -> output.append(raw).append('\n')
             }
         }
-        if (segmentIndex != track.media.segments.size) throw IOException("Apple 播放列表获取失败：HTTP 502")
+        if (segmentIndex != track.media.segments.size) throw IOException(BackendText.applePlaylistFailed(502))
         return output.toString().toByteArray(Charsets.UTF_8)
     }
 
@@ -776,36 +777,36 @@ internal class AppleNativeDecrypt(
             else -> "aac"
         }
     }
-    private suspend fun getJson(url: HttpUrl, errorPrefix: String): JSONObject {
-        val text = getApiText(url, errorPrefix)
-        return try { JSONObject(text) } catch (error: Exception) { throw IOException("$errorPrefix：HTTP 502", error) }
+    private suspend fun getJson(url: HttpUrl, failureMessage: (Int) -> String): JSONObject {
+        val text = getApiText(url, failureMessage)
+        return try { JSONObject(text) } catch (error: Exception) { throw IOException(failureMessage(502), error) }
     }
 
-    private suspend fun getApiText(url: HttpUrl, errorPrefix: String): String {
+    private suspend fun getApiText(url: HttpUrl, failureMessage: (Int) -> String): String {
         val firstRequest = Request.Builder().url(url).get().build()
         val first = apiRequest(firstRequest)
         if (first.first == 403) {
             val retry = apiRequest(firstRequest.newBuilder().header("User-Agent", APPLE_USER_AGENT).build())
-            if (retry.first !in 200..299) throw IOException("$errorPrefix：HTTP ${retry.first}")
+            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
             return retry.second
         }
-        if (first.first !in 200..299) throw IOException("$errorPrefix：HTTP ${first.first}")
+        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
         return first.second
     }
 
-    private suspend fun getText(url: HttpUrl, errorPrefix: String): String {
+    private suspend fun getText(url: HttpUrl, failureMessage: (Int) -> String): String {
         val first = request(url, null)
         if (first.first == 403) {
             val retry = request(url, APPLE_USER_AGENT)
-            if (retry.first !in 200..299) throw IOException("$errorPrefix：HTTP ${retry.first}")
+            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
             return retry.second
         }
-        if (first.first !in 200..299) throw IOException("$errorPrefix：HTTP ${first.first}")
+        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
         return first.second
     }
 
     private suspend fun request(url: HttpUrl, userAgent: String?): Pair<Int, String> {
-        if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException("Apple 媒体地址无效")
+        if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException(BackendText.appleMediaUriInvalid)
         val request = Request.Builder().url(url).get().apply { if (userAgent != null) header("User-Agent", userAgent) }.build()
         return withContext(Dispatchers.IO) {
             apiRequest(request)
@@ -826,7 +827,7 @@ internal class AppleNativeDecrypt(
                             val finalUrl = value.request.url
                             val initialWasHttps = request.url.scheme == "https"
                             if ((initialWasHttps && finalUrl.scheme != "https") || finalUrl.username.isNotEmpty() || finalUrl.password.isNotEmpty()) {
-                                cont.resumeWith(Result.failure(IOException("Apple 媒体地址无效")))
+                                cont.resumeWith(Result.failure(IOException(BackendText.appleMediaUriInvalid)))
                             } else {
                                 try { cont.resumeWith(Result.success(value.code to (value.body?.string().orEmpty()))) }
                                 catch (error: Exception) { cont.resumeWith(Result.failure(error)) }
@@ -841,13 +842,13 @@ internal class AppleNativeDecrypt(
     private suspend fun fetchRange(
         playlist: AppleMediaPlaylist,
         range: AppleByteRange,
-        errorPrefix: String,
+        failureMessage: (Int) -> String,
         segment: Boolean = false,
         job: Long = 0L,
         index: Int = -1,
     ): AppleFetchedRange {
         val length = range.length
-        if (length <= 0 || length > Int.MAX_VALUE || range.start < 0) throw IOException("$errorPrefix：HTTP 416")
+        if (length <= 0 || length > Int.MAX_VALUE || range.start < 0) throw IOException(failureMessage(416))
         var last: IOException? = null
         repeat(4) { attempt ->
             try {
@@ -856,7 +857,7 @@ internal class AppleNativeDecrypt(
                     .header("Range", "bytes=${range.start}-${range.end}").get()
                 if (segment) {
                     val identity = synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl] }
-                    if (identity?.mode == AppleRangeMode.Failed) throw IOException("$errorPrefix：HTTP 502")
+                    if (identity?.mode == AppleRangeMode.Failed) throw IOException(failureMessage(502))
                     if (identity?.mode == AppleRangeMode.Verified) builder.header("If-Range", checkNotNull(identity.etag))
                     if (BuildConfig.DEBUG) builder.tag(AppleSegmentHttpTrace::class.java, AppleSegmentHttpTrace(job, index))
                 }
@@ -865,16 +866,16 @@ internal class AppleNativeDecrypt(
                 val reply = if (first.code == 403) {
                     requestBytes(req.newBuilder().header("User-Agent", APPLE_USER_AGENT).build(), range, segment)
                 } else first
-                if (reply.code != 200 && reply.code != 206) throw IOException("$errorPrefix：HTTP ${reply.code}")
+                if (reply.code != 200 && reply.code != 206) throw IOException(failureMessage(reply.code))
                 val result = when {
                     reply.code == 200 && reply.body.size.toLong() > length -> {
                         val end = range.end + 1
-                        if (end > reply.body.size) throw IOException("$errorPrefix：HTTP 502")
+                        if (end > reply.body.size) throw IOException(failureMessage(502))
                         reply.body.copyOfRange(range.start.toInt(), end.toInt())
                     }
                     else -> reply.body
                 }
-                if (result.size.toLong() != length) throw IOException("$errorPrefix：HTTP 502")
+                if (result.size.toLong() != length) throw IOException(failureMessage(502))
                 val accepted = if (segment) {
                     acceptRangeIdentity(playlist.resourceUrl,
                         rangeIdentity(range, reply.code, reply.contentRange, reply.etag, reply.finalResource))
@@ -890,7 +891,7 @@ internal class AppleNativeDecrypt(
                 if (attempt < 3) kotlinx.coroutines.delay(500L * (1L shl attempt))
             }
         }
-        throw last ?: IOException("$errorPrefix：HTTP 502")
+        throw last ?: IOException(failureMessage(502))
     }
 
     private suspend fun requestBytes(request: Request, range: AppleByteRange, segment: Boolean): AppleRangeReply = withContext(Dispatchers.IO) {
@@ -905,18 +906,18 @@ internal class AppleNativeDecrypt(
                         try {
                             val url = value.request.url
                             if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) {
-                                throw IOException("Apple 媒体地址无效")
+                                throw IOException(BackendText.appleMediaUriInvalid)
                             }
                             val contentRange = value.header("Content-Range")
                             val etag = value.header("ETag")
                             val bytes = if (value.code == 200 || value.code == 206) {
                                 // Reject a changed verified entity before aggregating any response body.
                                 if (segment) validateRangeIdentity(request.url, rangeIdentity(range, value.code, contentRange, etag, url))
-                                val body = value.body ?: throw IOException("Apple 分片获取失败：HTTP 502")
+                                val body = value.body ?: throw IOException(BackendText.appleSegmentFailed(502))
                                 if (value.code == 206) {
                                     val expected = range.length.toInt()
                                     if (body.contentLength() >= 0 && body.contentLength() != range.length) {
-                                        throw IOException("Apple 分片获取失败：HTTP 502")
+                                        throw IOException(BackendText.appleSegmentFailed(502))
                                     }
                                     val bytes = ByteArray(expected)
                                     val input = body.byteStream()
@@ -924,10 +925,10 @@ internal class AppleNativeDecrypt(
                                     while (offset < expected) {
                                         if (!cont.isActive) return@use
                                         val count = input.read(bytes, offset, expected - offset)
-                                        if (count <= 0) throw IOException("Apple 分片获取失败：HTTP 502")
+                                        if (count <= 0) throw IOException(BackendText.appleSegmentFailed(502))
                                         offset += count
                                     }
-                                    if (input.read() != -1) throw IOException("Apple 分片获取失败：HTTP 502")
+                                    if (input.read() != -1) throw IOException(BackendText.appleSegmentFailed(502))
                                     bytes
                                 } else body.bytes() // Preserve the existing whole-object 200 compatibility path.
                             } else ByteArray(0) // In particular, do not buffer 403/error bodies before retrying.
@@ -953,7 +954,7 @@ internal class AppleNativeDecrypt(
         val end = fields?.getOrNull(2)?.toLongOrNull()
         val total = fields?.getOrNull(3)?.toLongOrNull()
         if (code == 206 && (start != range.start || end != range.end || total == null || total <= end)) {
-            throw IOException("Apple 分片获取失败：HTTP 502")
+            throw IOException(BackendText.appleSegmentFailed(502))
         }
         if (code == 206 && etag != null && appleStrongTag.matches(etag) && finalResource.scheme == "https" &&
             finalResource.username.isEmpty() && finalResource.password.isEmpty()) {
@@ -966,7 +967,7 @@ internal class AppleNativeDecrypt(
         AppleRangeMode.Verified -> AppleSegmentRangeIdentity(
             AppleSegmentRangeMode.Verified, total, etag, checkNotNull(finalResource).toString())
         AppleRangeMode.Serial -> AppleSegmentRangeIdentity(AppleSegmentRangeMode.Serial)
-        else -> throw IOException("Apple 分片获取失败：HTTP 502")
+        else -> throw IOException(BackendText.appleSegmentFailed(502))
     }
 
     private fun validateRangeIdentity(resource: HttpUrl, reply: AppleRangeIdentity) {
@@ -976,7 +977,7 @@ internal class AppleNativeDecrypt(
         }
         if (failed) {
             failRangeIdentity(resource)
-            throw IOException("Apple 分片获取失败：HTTP 502")
+            throw IOException(BackendText.appleSegmentFailed(502))
         }
     }
 
@@ -992,7 +993,7 @@ internal class AppleNativeDecrypt(
         }
         if (accepted == null) {
             failRangeIdentity(resource)
-            throw IOException("Apple 分片获取失败：HTTP 502")
+            throw IOException(BackendText.appleSegmentFailed(502))
         }
         return accepted
     }
@@ -1006,10 +1007,10 @@ internal class AppleNativeDecrypt(
         val key = "$adamId\n$uri"
         templateHandles[key]?.let { return@withLock it }
         val endpoint = server.newBuilder().addPathSegment("key").addQueryParameter("adamId", adamId).addQueryParameter("uri", uri).build()
-        val payload = getApiText(endpoint, "Apple 解密模板获取失败")
-        if (payload.isBlank()) throw IOException("Apple 解密模板获取失败：HTTP 200")
+        val payload = getApiText(endpoint, BackendText::appleDecryptFailed)
+        if (payload.isBlank()) throw IOException(BackendText.appleDecryptFailed(200))
         val handle = Temari.openSafe(payload.toByteArray(Charsets.UTF_8))
-        if (handle == 0L) throw IOException("Apple 解密模板获取失败：HTTP 502")
+        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
         templateHandles[key] = handle
         handle
     }
@@ -1018,14 +1019,14 @@ internal class AppleNativeDecrypt(
         prefetchTemplateHandle?.let { return@withLock it }
         val bytes = appContext.assets.open("apple/prefetch-template.json").use { it.readBytes() }
         val handle = Temari.openSafe(bytes)
-        if (handle == 0L) throw IOException("Apple 解密模板获取失败：HTTP 502")
+        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
         prefetchTemplateHandle = handle
         handle
     }
 
     private fun requireHttps(value: String): HttpUrl {
-        val url = value.toHttpUrlOrNull() ?: throw IOException("Apple 媒体地址无效")
-        if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException("Apple 媒体地址无效")
+        val url = value.toHttpUrlOrNull() ?: throw IOException(BackendText.appleMediaUriInvalid)
+        if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException(BackendText.appleMediaUriInvalid)
         return url
     }
 
@@ -1055,8 +1056,8 @@ internal class AppleNativeDecrypt(
                         pending = null
                         val group = attrs["AUDIO"].orEmpty()
                         val audio = groups[group]
-                        val target = base.resolve(line) ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                        if (target.scheme != "https") throw IOException("Apple 媒体地址无效")
+                        val target = base.resolve(line) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        if (target.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                         variants += AppleVariant(target.toString(), group, attrs["CODECS"].orEmpty(),
                             (attrs["AVERAGE-BANDWIDTH"] ?: attrs["BANDWIDTH"])?.toLongOrNull() ?: 0L,
                             audio?.get("CHANNELS"), audio?.get("SAMPLE-RATE")?.toIntOrNull() ?: 0,
@@ -1124,16 +1125,16 @@ internal class AppleNativeDecrypt(
                                 uri == PREFETCH_URI -> KeyKind.PREFETCH
                                 uri.startsWith("data:") -> KeyKind.WIDEVINE
                                 uri.startsWith("skd://") -> KeyKind.TRACK
-                                else -> throw IOException("Apple 播放列表获取失败：HTTP 502")
+                                else -> throw IOException(BackendText.applePlaylistFailed(502))
                             }
                         }
                     }
                     line.startsWith("#EXT-X-MAP:") -> {
                         val attrs = parseAttributes(line.substringAfter(':'))
-                        val uri = attrs["URI"] ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                        val range = attrs["BYTERANGE"] ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                        resourceUrl = playlistUrl.resolve(uri) ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-                        if (resourceUrl?.scheme != "https") throw IOException("Apple 媒体地址无效")
+                        val uri = attrs["URI"] ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        val range = attrs["BYTERANGE"] ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        resourceUrl = playlistUrl.resolve(uri) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        if (resourceUrl?.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                         val parsed = parseRange(range, 0L)
                         init = parsed
                         next = parsed.end + 1
@@ -1151,18 +1152,18 @@ internal class AppleNativeDecrypt(
                     }
                 }
             }
-            val initial = init ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-            val url = resourceUrl ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
-            if (segments.isEmpty()) throw IOException("Apple 播放列表获取失败：HTTP 502")
+            val initial = init ?: throw IOException(BackendText.applePlaylistFailed(502))
+            val url = resourceUrl ?: throw IOException(BackendText.applePlaylistFailed(502))
+            if (segments.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
             return AppleMediaPlaylist(playlistUrl, url, adamId, initial, segments, duration.toLong(),
                 maxOf(totalBytes, initial.end + 1), text)
         }
 
         private fun parseRange(value: String, fallbackOffset: Long): AppleByteRange {
             val parts = value.trim().removeSurrounding("\"").split('@', limit = 2)
-            val length = parts[0].toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("Apple 播放列表获取失败：HTTP 502")
+            val length = parts[0].toLongOrNull()?.takeIf { it > 0 } ?: throw IOException(BackendText.applePlaylistFailed(502))
             val start = if (parts.size > 1) parts[1].toLongOrNull() else fallbackOffset
-            if (start == null || start < 0 || Long.MAX_VALUE - start < length) throw IOException("Apple 播放列表获取失败：HTTP 502")
+            if (start == null || start < 0 || Long.MAX_VALUE - start < length) throw IOException(BackendText.applePlaylistFailed(502))
             return AppleByteRange(start, start + length - 1)
         }
 
@@ -1247,24 +1248,24 @@ internal class AppleNativeDecrypt(
                         }
                     }
                     val tfhd = trafBoxes.firstOrNull { it.type == "tfhd" }
-                    if (tfhd == null && timing != null) throw IOException("Apple 分片获取失败：HTTP 502")
+                    if (tfhd == null && timing != null) throw IOException(BackendText.appleSegmentFailed(502))
                     var trackId = -1L
                     var defaultSize: Long? = null
                     var defaultDuration: Long? = null
                     if (tfhd != null) {
-                        if (tfhd.body + 8 > tfhd.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                        if (tfhd.body + 8 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
                         trackId = readU32(bytes, tfhd.body + 4)
                         val flags = readU24(bytes, tfhd.body + 1)
                         var cursor = tfhd.body + 8
-                        if (flags and 1 != 0) throw IOException("Apple 分片获取失败：HTTP 502")
+                        if (flags and 1 != 0) throw IOException(BackendText.appleSegmentFailed(502))
                         if (flags and 2 != 0) cursor = checkedAdvance(cursor, 4, tfhd.end)
                         if (flags and 8 != 0) {
-                            if (cursor + 4 > tfhd.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                            if (cursor + 4 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
                             defaultDuration = readU32(bytes, cursor)
                             cursor += 4
                         }
                         if (flags and 16 != 0) {
-                            if (cursor + 4 > tfhd.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                            if (cursor + 4 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
                             defaultSize = readU32(bytes, cursor)
                         }
                     }
@@ -1276,32 +1277,32 @@ internal class AppleNativeDecrypt(
                     } else null
                     for (box in trafBoxes) {
                         if (box.type != "trun") continue
-                        if (box.body + 8 > box.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                        if (box.body + 8 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
                         val flags = readU24(bytes, box.body + 1)
                         val count = readU32(bytes, box.body + 4)
-                        if (count > bytes.size) throw IOException("Apple 分片获取失败：HTTP 502")
+                        if (count > bytes.size) throw IOException(BackendText.appleSegmentFailed(502))
                         var cursor = box.body + 8
                         var pos = next
                         if (flags and 1 != 0) {
-                            if (cursor + 4 > box.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                            if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
                             pos = moof.start.toLong() + readU32(bytes, cursor).toInt().toLong()
                             cursor += 4
                         }
                         if (flags and 4 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                         repeat(count.toInt()) {
                             val duration = if (flags and 0x100 != 0) {
-                                if (cursor + 4 > box.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                                if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
                                 readU32(bytes, cursor).also { cursor += 4 }
                             } else trackDefaultDuration
                             val size = if (flags and 0x200 != 0) {
-                                if (cursor + 4 > box.end) throw IOException("Apple 分片获取失败：HTTP 502")
+                                if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
                                 readU32(bytes, cursor).also { cursor += 4 }
-                            } else defaultSize ?: throw IOException("Apple 分片获取失败：HTTP 502")
+                            } else defaultSize ?: throw IOException(BackendText.appleSegmentFailed(502))
                             if (flags and 0x400 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                             if (flags and 0x800 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                             if (cursor > box.end || size <= 0L || size > Int.MAX_VALUE || pos < 0L ||
                                 pos > bytes.size.toLong() || size > bytes.size.toLong() - pos) {
-                                throw IOException("Apple 分片获取失败：HTTP 502")
+                                throw IOException(BackendText.appleSegmentFailed(502))
                             }
                             if (timing == null || selectedTrack) {
                                 val validDuration = duration?.takeIf { it > 0L && it <= Long.MAX_VALUE }
@@ -1321,18 +1322,18 @@ internal class AppleNativeDecrypt(
                 }
             }
             rename.forEach { bytes[it + 4] = 'f'.code.toByte(); bytes[it + 5] = 'r'.code.toByte(); bytes[it + 6] = 'e'.code.toByte(); bytes[it + 7] = 'e'.code.toByte() }
-            if (!foundMoof || timing != null && timedSamples == 0) throw IOException("Apple 分片获取失败：HTTP 502")
+            if (!foundMoof || timing != null && timedSamples == 0) throw IOException(BackendText.appleSegmentFailed(502))
             val sorted = samples.sortedBy { it.start }
             var previous = 0
             for (sample in sorted) {
-                if (sample.start < previous || sample.end > bytes.size) throw IOException("Apple 分片获取失败：HTTP 502")
+                if (sample.start < previous || sample.end > bytes.size) throw IOException(BackendText.appleSegmentFailed(502))
                 previous = sample.end
             }
             return sorted
         }
 
         private fun checkedAdvance(position: Int, amount: Int, end: Int): Int {
-            if (position < 0 || amount < 0 || position > end - amount) throw IOException("Apple 分片获取失败：HTTP 502")
+            if (position < 0 || amount < 0 || position > end - amount) throw IOException(BackendText.appleSegmentFailed(502))
             return position + amount
         }
 

@@ -92,7 +92,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         baseUrl: String,
         checkedWrapper: SourceStatus.Wrapper? = null,
     ): AppleRegionRefresh = withContext(Dispatchers.IO) {
-        val server = SourceStatus.normalizeBaseUrl(baseUrl) ?: throw IOException("服务器地址无效")
+        val server = SourceStatus.normalizeBaseUrl(baseUrl) ?: throw IOException(BackendText.serverInvalid)
         mutex.withLock {
             load()
             val knownWrapper = checkedWrapper?.let { Result.success(it) }
@@ -119,7 +119,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
                 val storefronts = if (fetchStorefronts) async {
                     attempt {
                         cleanStorefronts(apple.storefronts(server))
-                            ?: throw IOException("Apple Music 地区列表为空")
+                            ?: throw IOException(BackendText.appleRegionsEmpty)
                     }
                 } else null
                 val wrapper = if (fetchWrapper) async { attempt { SourceStatus.wrapper(client, server) } } else null
@@ -136,8 +136,8 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
                 wrapperRegions = validWrapper?.regions?.let(::cleanCodes) ?: previous.wrapperRegions,
                 storefrontError = if (storefronts != null) storefronts.exceptionOrNull()?.message else previous.storefrontError,
                 wrapperError = if (wrapper == null) previous.wrapperError else when {
-                    wrapper.isFailure -> wrapper.exceptionOrNull()?.message ?: "wrapper 请求失败"
-                    validWrapper == null -> status?.message ?: "wrapper 状态无效"
+                    wrapper.isFailure -> wrapper.exceptionOrNull()?.message ?: BackendText.wrapperRequestFailed
+                    validWrapper == null -> status?.message ?: BackendText.wrapperStatusInvalid
                     else -> null
                 },
             )
@@ -157,7 +157,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
                 val stored = atomicFile.openRead().use { input ->
                     json.decodeFromString<StoredRegions>(input.bufferedReader(Charsets.UTF_8).readText())
                 }
-                if (stored.version != 1) throw IOException("不支持的地区缓存版本")
+                if (stored.version != 1) throw IOException(BackendText.regionCacheVersionUnsupported)
                 stored.servers.mapNotNull { (key, value) ->
                     val server = SourceStatus.normalizeBaseUrl(key) ?: return@mapNotNull null
                     server to AppleRegionEntry(cleanStorefronts(value.storefronts), value.wrapperRegions?.let(::cleanCodes))
@@ -167,7 +167,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            AppleRegionsState(loading = false, persistenceError = "地区缓存读取失败，按缺失缓存重新获取")
+            AppleRegionsState(loading = false, persistenceError = BackendText.regionCacheReadFailed)
         }
     }
 
@@ -188,7 +188,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            mutableState.value = mutableState.value.copy(persistenceError = "地区缓存保存失败")
+            mutableState.value = mutableState.value.copy(persistenceError = BackendText.regionCacheSaveFailed)
         }
     }
 

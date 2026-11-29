@@ -93,7 +93,7 @@ class AppleCatalogApi(
         storefront: String = prefs.storefront,
         language: String? = null,
     ): AppleSearchResult {
-        require(term.isNotBlank()) { "Search term is empty" }
+        require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
         require(types.isNotEmpty() && limit > 0)
         return searchResult(request("${catalog(storefront)}/search", SEARCH_PAGE_PARAMS + mapOf(
             "term" to term, "types" to types.joinToString(",") { it.route }, "limit" to limit.toString(),
@@ -109,7 +109,7 @@ class AppleCatalogApi(
         storefront: String = prefs.storefront,
         language: String? = null,
     ): List<AppleSearchSuggestion> {
-        require(term.isNotBlank()) { "Search term is empty" }
+        require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
         val response = request("${catalog(storefront)}/search/suggestions", SUGGESTION_PARAMS + ("term" to term), language)
         return (response.results["suggestions"] as? JsonArray).orEmpty().map {
             json.decodeFromJsonElement<AppleSearchSuggestion>(it)
@@ -138,7 +138,7 @@ class AppleCatalogApi(
         val query = if (params.isEmpty()) defaults else defaults + params
         val response = request(proxyUrl(path, query, language, baseUrl))
         return response.data.firstOrNull { it.id == id }
-            ?: throw IOException("Apple Music resource not found")
+            ?: throw IOException(BackendText.appleCatalogResourceNotFound)
     }
 
     internal suspend fun songCredits(id: String, storefront: String): List<SongCreditSection> {
@@ -150,7 +150,7 @@ class AppleCatalogApi(
             request(path)
         }
         val song = response.data.firstOrNull { it.id == id && it.type == Entity.Song.route }
-            ?: throw IOException("Apple Music resource not found")
+            ?: throw IOException(BackendText.appleCatalogResourceNotFound)
         val sections = song.relationships["credits"]?.data.orEmpty().mapNotNull { category ->
             if (category.type != "role-categories") return@mapNotNull null
             val artists = category.relationships["credit-artists"]?.data ?: return@mapNotNull null
@@ -259,7 +259,7 @@ class AppleCatalogApi(
         var next: String? = "/v1/storefronts"
         while (next != null) {
             val path = next
-            if (!seen.add(path)) throw IOException("Repeated Apple storefront page")
+            if (!seen.add(path)) throw IOException(BackendText.appleStorefrontPageRepeated)
             val response = request(proxyUrl(path, emptyMap(), null, baseUrl = baseUrl))
             for (resource in response.data) {
                 val tags = resource.attributes.strings("supportedLanguageTags")
@@ -270,7 +270,7 @@ class AppleCatalogApi(
             }
             next = response.next?.takeIf { it.isNotBlank() }
         }
-        if (result.isEmpty()) throw IOException("Apple storefront response is empty")
+        if (result.isEmpty()) throw IOException(BackendText.appleStorefrontsEmpty)
         return result.values.toList()
     }
 
@@ -283,9 +283,9 @@ class AppleCatalogApi(
 
     /** Raw TTML, null only for the upstream's documented no-lyrics (404) response. */
     suspend fun songTtml(id: String, options: AppleLyricsOptions): String? {
-        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { "Invalid Apple song ID" }
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
         require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
-            "Invalid lyrics language/script tag"
+            BackendText.appleLyricsTagsInvalid
         }
         val url = api.url("/lyrics/$id").toHttpUrl().newBuilder()
             .addQueryParameter("language", options.language)
@@ -294,7 +294,7 @@ class AppleCatalogApi(
         val response = fetch(url, lyricsClient)
         if (response.code == 404) return null
         if (response.code !in 200..299) throw httpFailure(response)
-        if (response.body.isBlank()) throw IOException("Apple lyrics response is empty")
+        if (response.body.isBlank()) throw IOException(BackendText.responseEmpty)
         return response.body
     }
 
@@ -388,16 +388,16 @@ class AppleCatalogApi(
 
     /** AMLL provenance only; the native lyric surface continues to render the returned TTML. */
     suspend fun amllSongTtml(id: String): String? {
-        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { "Invalid Apple song ID" }
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
         val url = amllLyricsEndpoint().newBuilder().addQueryParameter("appleMusicId", id).build()
         val response = fetch(url, lyricsClient)
         if (response.code == 404 || response.code == 204) return null
-        if (response.code !in 200..299) throw IOException("AMLL HTTP ${response.code}")
+        if (response.code !in 200..299) throw IOException(BackendText.amllHttpFailed(response.code))
         val body = try {
             json.parseToJsonElement(response.body) as? JsonObject
         } catch (error: SerializationException) {
-            throw IOException("AMLL lyrics response is not JSON", error)
-        } ?: throw IOException("AMLL lyrics response is not an object")
+            throw IOException(BackendText.amllLyricsJsonInvalid, error)
+        } ?: throw IOException(BackendText.amllLyricsNotObject)
         return (body["data"] as? JsonObject)?.text("lyrics")?.takeIf { it.isNotBlank() }
     }
 
@@ -407,12 +407,12 @@ class AppleCatalogApi(
         val response = fetch(hostUrl.toHttpUrl(), lyricsClient)
         if (response.code !in 200..299) throw httpFailure(response)
         val config = HOST_CONFIG.find(response.body)?.groupValues?.get(1)
-            ?: throw IOException("Fantastic lyrics host configuration is invalid")
+            ?: throw IOException(BackendText.lyricsHostInvalid)
         val host = try {
             json.parseToJsonElement(config) as? JsonObject
         } catch (error: SerializationException) {
-            throw IOException("Fantastic lyrics host configuration is not JSON", error)
-        } ?: throw IOException("Fantastic lyrics host configuration is not an object")
+            throw IOException(BackendText.lyricsHostJsonInvalid, error)
+        } ?: throw IOException(BackendText.lyricsHostNotObject)
         val base = host.text("amllApi")?.takeIf { it.isNotBlank() } ?: "https://api.amll.dev"
         val endpoint = base.toHttpUrl().newBuilder().addPathSegments("v1/lyrics/get").build()
         amllEndpoint = hostUrl to endpoint
@@ -441,7 +441,7 @@ class AppleCatalogApi(
         val relative = if (path.startsWith("/amp/v1/")) path.removePrefix("/amp") else path
         val route = relative.substringBefore('?')
         require(!relative.contains('#') && !route.contains("..") && ROUTE.matches(route)) {
-            "Invalid Apple catalogue path"
+            BackendText.appleCatalogPathInvalid
         }
         val builder = "$baseUrl/amp$relative".toHttpUrl().newBuilder()
         params.forEach { (key, value) -> if (value.isNotEmpty()) builder.setQueryParameter(key, value) }
@@ -481,9 +481,9 @@ class AppleCatalogApi(
             if (response.code !in 200..299) throw httpFailure(response)
             try {
                 return json.parseToJsonElement(response.body) as? JsonObject
-                    ?: throw IOException("Apple catalogue response is not an object")
+                    ?: throw IOException(BackendText.catalogNotObject)
             } catch (error: SerializationException) {
-                if (attempt >= 3) throw IOException("Apple catalogue response is not JSON", error)
+                if (attempt >= 3) throw IOException(BackendText.catalogJsonInvalid, error)
             } catch (error: IOException) {
                 if (attempt >= 3) throw error
             }
@@ -526,14 +526,14 @@ class AppleCatalogApi(
 
     private fun country(value: String): String {
         val cc = value.lowercase(Locale.ROOT)
-        require(cc.length == 2 && cc.all { it in 'a'..'z' }) { "Invalid Apple storefront" }
+        require(cc.length == 2 && cc.all { it in 'a'..'z' }) { BackendText.appleStorefrontInvalid }
         return cc
     }
 
     private fun segment(value: String): String {
         require(value.isNotEmpty() && !value.contains("..") && value.all {
             it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.'
-        }) { "Invalid Apple resource ID" }
+        }) { BackendText.appleResourceIdInvalid }
         return value
     }
     private fun entityParams(type: Entity): Map<String, String> = when (type) {
@@ -806,7 +806,7 @@ internal fun isValidAppleLyricsTag(tag: String): Boolean = tag.length in 1..35 &
     tag.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
 
 class AppleCatalogHttpException(val statusCode: Int, val serverMessage: String? = null) : IOException(
-    if (serverMessage.isNullOrBlank()) "Apple Music HTTP $statusCode" else "Apple Music HTTP $statusCode：$serverMessage",
+    if (serverMessage.isNullOrBlank()) BackendText.appleHttpCode(statusCode) else BackendText.appleHttpMessage(statusCode, serverMessage),
 )
 
 private fun String.expandArtworkUrl(width: Int, height: Int, crop: String, format: String): String =

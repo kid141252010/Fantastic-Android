@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -80,12 +84,14 @@ import androidx.compose.ui.platform.LocalView
 import io.github.kid141252010.fantastic.playback.QueueActionFeedback
 import kotlinx.coroutines.flow.collect
 import kotlin.math.exp
-enum class Tab(val label: String, val icon: ImageVector) {
-    Home("主页", Icons.Rounded.Home),
-    New("新发现", Icons.Rounded.GridView),
-    Radio("广播", Icons.Rounded.Radio),
-    Library("资料库", Icons.Rounded.LibraryMusic),
-    Search("搜索", Icons.Rounded.Search),
+enum class Tab(@androidx.annotation.StringRes private val labelRes: Int, val icon: ImageVector) {
+    Home(R.string.player_home, Icons.Rounded.Home),
+    New(R.string.player_new, Icons.Rounded.GridView),
+    Radio(R.string.player_radio, Icons.Rounded.Radio),
+    Library(R.string.player_library, Icons.Rounded.LibraryMusic),
+    Search(R.string.player_search, Icons.Rounded.Search);
+
+    val label: String get() = AppText.get(labelRes)
 }
 
 /**
@@ -109,8 +115,8 @@ fun AppShell(app: FantasticApp) {
     LaunchedEffect(playerConnection) {
         playerConnection.queueFeedback.collect { feedback ->
             queueSnackbarHostState.showSnackbar(when (feedback) {
-                QueueActionFeedback.PlayNext -> "待播清单"
-                QueueActionFeedback.AddToQueue -> "已添加到队列。"
+                QueueActionFeedback.PlayNext -> AppText.get(R.string.player_playing_next)
+                QueueActionFeedback.AddToQueue -> AppText.get(R.string.player_added_queue)
             })
         }
     }
@@ -340,11 +346,11 @@ private fun Placeholder(tab: Tab, onSettings: () -> Unit) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             LargeTitle(tab.label)
             CircularIconButton(onClick = onSettings, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
-                Icon(Icons.Rounded.AccountCircle, contentDescription = "设置", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.AccountCircle, contentDescription = stringResource(R.string.player_settings), tint = MaterialTheme.colorScheme.primary)
             }
         }
         if (tab == Tab.Home) {
-            Text("在搜索中查找歌曲、专辑、艺人或歌单。", Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
+            Text(stringResource(R.string.player_search_hint), Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

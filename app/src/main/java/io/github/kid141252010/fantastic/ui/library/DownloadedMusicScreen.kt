@@ -1,4 +1,7 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -170,7 +173,7 @@ internal fun DownloadedMusicScreen(
         }
     }
     val hasActiveTasks = tasks.any { it.status == DownloadStatus.Queued || it.status == DownloadStatus.Downloading }
-    val taskTitle = if (hasActiveTasks) "正在下载" else "下载任务"
+    val taskTitle = stringResource(if (hasActiveTasks) R.string.library_download_active else R.string.library_download_tasks)
     fun handleBack() {
         if (menuFileId != null) {
             menuFileId = null
@@ -199,16 +202,16 @@ internal fun DownloadedMusicScreen(
         }
     }
     val pageTitle = when (page) {
-        DownloadPage.Home.name -> "已下载"
-        DownloadPage.Songs.name -> "歌曲"
-        DownloadPage.Albums.name -> "专辑"
-        DownloadPage.Artists.name -> "艺人"
-        DownloadPage.Playlists.name -> "播放列表"
+        DownloadPage.Home.name -> stringResource(R.string.library_category_downloads)
+        DownloadPage.Songs.name -> stringResource(R.string.library_category_songs)
+        DownloadPage.Albums.name -> stringResource(R.string.library_category_albums)
+        DownloadPage.Artists.name -> stringResource(R.string.library_category_artists)
+        DownloadPage.Playlists.name -> stringResource(R.string.library_category_playlists)
         DownloadPage.Tasks.name -> taskTitle
-        DownloadPage.Album.name -> selectedAlbum?.title ?: "专辑"
-        DownloadPage.Artist.name -> selectedArtist?.title ?: "艺人"
-        DownloadPage.Playlist.name -> selectedPlaylist?.playlist?.name ?: "播放列表"
-        else -> "已下载"
+        DownloadPage.Album.name -> selectedAlbum?.title ?: stringResource(R.string.library_category_albums)
+        DownloadPage.Artist.name -> selectedArtist?.title ?: stringResource(R.string.library_category_artists)
+        DownloadPage.Playlist.name -> selectedPlaylist?.playlist?.name ?: stringResource(R.string.library_category_playlists)
+        else -> stringResource(R.string.library_category_downloads)
     }
     val routeKey = when (page) {
         DownloadPage.Album.name -> "download-album:$selectedSource:$selectedId:$selectedCountry"
@@ -249,11 +252,11 @@ internal fun DownloadedMusicScreen(
                         }
                     }
                     if (snapshot.persistenceError) item(key = "library-persistence-error", span = { GridItemSpan(maxLineSpan) }) {
-                        Text("本地资料库读取或保存遇到问题。", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Text(stringResource(R.string.library_persistence_error), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     }
                     if (albums.isNotEmpty()) item(key = "downloaded-albums-title", span = { GridItemSpan(maxLineSpan) }) {
-                        Text("已下载专辑", Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                        Text(stringResource(R.string.library_downloaded_albums), Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
                             color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
                     }
                     items(albums, key = { it.stableKey }) { album ->
@@ -273,7 +276,7 @@ internal fun DownloadedMusicScreen(
                 }
                 DownloadPage.Albums.name -> LibraryCoverGrid(body) {
                     if (albums.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                        Md3EmptyState("没有已下载的专辑", "已下载歌曲中的专辑会显示在这里。", icon = LibraryCategory.Albums.icon)
+                        Md3EmptyState(stringResource(R.string.library_empty_downloaded_albums), stringResource(R.string.library_empty_downloaded_albums_detail), icon = LibraryCategory.Albums.icon)
                     }
                     items(albums, key = { it.stableKey }) { album ->
                         LibraryCoverCard(album.title, album.source.librarySubtitle(album.artist, showLibrarySources),
@@ -288,11 +291,11 @@ internal fun DownloadedMusicScreen(
                 DownloadPage.Artists.name -> LazyColumn(body, contentPadding = PaddingValues(
                     bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp,
                 )) {
-                    if (artists.isEmpty()) item(key = "empty") { Md3EmptyState("没有已下载的艺人", "已下载歌曲中的艺人会显示在这里。", icon = LibraryCategory.Artists.icon) }
+                    if (artists.isEmpty()) item(key = "empty") { Md3EmptyState(stringResource(R.string.library_empty_downloaded_artists), stringResource(R.string.library_empty_downloaded_artists_detail), icon = LibraryCategory.Artists.icon) }
                     items(artists, key = { it.stableKey }) { artist ->
                         Md3MediaRow(
                             title = artist.title,
-                            subtitle = artist.source.librarySubtitle("${artist.records.size} 首已下载", showLibrarySources),
+                            subtitle = artist.source.librarySubtitle(pluralStringResource(R.plurals.library_count_downloaded_songs, artist.records.size, artist.records.size), showLibrarySources),
                             leading = { Md3MediaArtwork(artist.artwork, Modifier.size(48.dp), shape = androidx.compose.foundation.shape.CircleShape) },
                             onClick = {
                                 selectedSource = artist.source.name
@@ -306,11 +309,11 @@ internal fun DownloadedMusicScreen(
                 DownloadPage.Playlists.name -> LazyColumn(body, contentPadding = PaddingValues(
                     bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp,
                 )) {
-                    if (playlists.isEmpty()) item(key = "empty") { Md3EmptyState("没有含已下载歌曲的播放列表", "本地播放列表中的已下载歌曲会显示在这里。", icon = LibraryCategory.Playlists.icon) }
+                    if (playlists.isEmpty()) item(key = "empty") { Md3EmptyState(stringResource(R.string.library_empty_downloaded_playlists), stringResource(R.string.library_empty_downloaded_playlists_detail), icon = LibraryCategory.Playlists.icon) }
                     items(playlists, key = { it.playlist.id }) { downloadedPlaylist ->
                         Md3MediaRow(
                             title = downloadedPlaylist.playlist.name,
-                            subtitle = "${downloadedPlaylist.members.size} 首已下载",
+                            subtitle = pluralStringResource(R.plurals.library_count_downloaded_songs, downloadedPlaylist.members.size, downloadedPlaylist.members.size),
                             leading = { Md3MediaArtwork(downloadedPlaylist.playlist.coverUrl(), Modifier.size(48.dp), icon = LibraryCategory.Playlists.icon) },
                             onClick = {
                                 selectedPlaylistId = downloadedPlaylist.playlist.id
@@ -322,15 +325,15 @@ internal fun DownloadedMusicScreen(
                 DownloadPage.Tasks.name -> LazyColumn(body, contentPadding = PaddingValues(
                     bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp,
                 )) {
-                    if (tasks.isEmpty()) item(key = "empty") { Md3EmptyState("没有下载任务", "等待中的任务或失败、取消的任务会显示在这里。") }
+                    if (tasks.isEmpty()) item(key = "empty") { Md3EmptyState(stringResource(R.string.library_empty_download_tasks), stringResource(R.string.library_empty_download_tasks_detail)) }
                     items(tasks, key = { it.key }) { record ->
                         val source = record.track.source.libraryName()
                         val state = when (record.status) {
-                            DownloadStatus.Queued -> "等待下载"
-                            DownloadStatus.Downloading -> record.percent?.let { "正在下载 $it%" } ?: "正在下载"
-                            DownloadStatus.Ready -> "已下载"
-                            DownloadStatus.Failed -> record.error ?: "下载失败"
-                            DownloadStatus.Cancelled -> "已取消"
+                            DownloadStatus.Queued -> stringResource(R.string.library_status_queued)
+                            DownloadStatus.Downloading -> if (record.percent != null) stringResource(R.string.library_download_percent, record.percent) else record.status.label
+                            DownloadStatus.Ready -> record.status.label
+                            DownloadStatus.Failed -> record.error ?: record.status.label
+                            DownloadStatus.Cancelled -> record.status.label
                         }
                         Md3MediaRow(
                             title = record.track.title,
@@ -340,11 +343,11 @@ internal fun DownloadedMusicScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     when (record.status) {
                                         DownloadStatus.Queued, DownloadStatus.Downloading -> IconButton(onClick = { app.downloads.cancel(record.key) }) {
-                                            Icon(Icons.Rounded.Close, "取消下载")
+                                            Icon(Icons.Rounded.Close, stringResource(R.string.library_a11y_cancel_download))
                                         }
                                         DownloadStatus.Failed, DownloadStatus.Cancelled -> {
-                                            IconButton(onClick = { app.downloads.retry(record.key) }) { Icon(Icons.Rounded.Refresh, "重试下载") }
-                                            IconButton(onClick = { app.downloads.remove(record.key) }) { Icon(Icons.Rounded.Delete, "移除记录") }
+                                            IconButton(onClick = { app.downloads.retry(record.key) }) { Icon(Icons.Rounded.Refresh, stringResource(R.string.library_a11y_retry_download)) }
+                                            IconButton(onClick = { app.downloads.remove(record.key) }) { Icon(Icons.Rounded.Delete, stringResource(R.string.library_a11y_remove_record)) }
                                         }
                                         DownloadStatus.Ready -> Unit
                                     }
@@ -384,7 +387,7 @@ internal fun DownloadedMusicScreen(
                     LazyColumn(body, contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp)) {
                         when (page) {
                             DownloadPage.Songs.name -> if (ready.isEmpty()) item(key = "empty") {
-                                Md3EmptyState("没有下载的歌曲", "在歌曲、专辑或播放列表的更多菜单选择“下载”。", icon = LibraryCategory.Songs.icon)
+                                Md3EmptyState(stringResource(R.string.library_empty_no_downloaded_songs), stringResource(R.string.library_empty_no_downloaded_songs_detail), icon = LibraryCategory.Songs.icon)
                             }
                             DownloadPage.Album.name -> item(key = "collection-header") {
                                 val album = selectedAlbum
@@ -393,7 +396,7 @@ internal fun DownloadedMusicScreen(
                                     title = album.title,
                                     subtitle = album.artist,
                                     subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
-                                    caption = "${album.records.size} 首已下载",
+                                    caption = pluralStringResource(R.plurals.library_count_downloaded_songs, album.records.size, album.records.size),
                                     description = "",
                                     busy = false,
                                     onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
@@ -407,7 +410,7 @@ internal fun DownloadedMusicScreen(
                                     title = artist.title,
                                     subtitle = "",
                                     subtitleSource = if (showLibrarySources) artist.source.libraryName() else "",
-                                    caption = "${artist.records.size} 首已下载",
+                                    caption = pluralStringResource(R.plurals.library_count_downloaded_songs, artist.records.size, artist.records.size),
                                     description = "",
                                     busy = false,
                                     onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
@@ -420,7 +423,7 @@ internal fun DownloadedMusicScreen(
                                     artworkUrl = downloadedPlaylist.playlist.coverUrl(),
                                     title = downloadedPlaylist.playlist.name,
                                     subtitle = "",
-                                    caption = "${downloadedPlaylist.members.size} 首已下载",
+                                    caption = pluralStringResource(R.plurals.library_count_downloaded_songs, downloadedPlaylist.members.size, downloadedPlaylist.members.size),
                                     description = downloadedPlaylist.playlist.description,
                                     busy = false,
                                     onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
@@ -430,7 +433,7 @@ internal fun DownloadedMusicScreen(
                             }
                         }
                         if (collectionTracks.isEmpty() && page != DownloadPage.Songs.name) item(key = "empty") {
-                            Md3EmptyState("没有已下载的歌曲", "此集合中目前没有可用的下载歌曲。")
+                            Md3EmptyState(stringResource(R.string.library_empty_downloaded_songs), stringResource(R.string.library_empty_downloaded_songs_detail))
                         }
                         itemsIndexed(collectionEntries, key = { _, entry -> entry.first }) { index, entry ->
                             val record = entry.second

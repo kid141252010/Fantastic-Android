@@ -53,7 +53,7 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
 
     suspend fun song(id: String): NeteaseSongInfo {
         val data = getJson("/ncm/song/${validId(id)}") as? JsonObject
-            ?: throw IOException("Invalid Netease song response")
+            ?: throw IOException(BackendText.neteaseSongResponseInvalid)
         return NeteaseSongInfo(
             song = json.decodeFromJsonElement(NeteaseSong.serializer(), data),
             meta = data["meta"],
@@ -61,7 +61,7 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
     }
 
     internal suspend fun songCredits(id: String): List<SongCreditSection> {
-        val invalid = "Invalid Netease song credits response"
+        val invalid = BackendText.neteaseCreditsResponseInvalid
         val root = getJson(
             "/api/song/lyric?id=${validId(id)}&lv=1&tv=0",
             server = "https://music.163.com",
@@ -74,7 +74,7 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         val lyric = lrc["lyric"] ?: return emptyList()
         val text = (lyric as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw IOException(invalid)
         val entries = lrcSongCredits(text)
-        return if (entries.isEmpty()) emptyList() else listOf(SongCreditSection("网易云音乐歌词署名", entries))
+        return if (entries.isEmpty()) emptyList() else listOf(SongCreditSection(BackendText.creditNeteaseSection, entries))
     }
 
     suspend fun album(id: String): NeteaseAlbumPage =
@@ -115,13 +115,13 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
 
     /** Resolve just before playback. The returned signed CDN URL is only held in this result. */
     suspend fun resolvePlay(id: String, quality: String = "standard", server: String = prefs.baseUrl): NeteaseAudio {
-        val base = SourceStatus.normalizeBaseUrl(server) ?: throw IOException("服务器地址无效")
+        val base = SourceStatus.normalizeBaseUrl(server) ?: throw IOException(BackendText.serverInvalid)
         val request = Request.Builder().url("$base/ncm/song/${validId(id)}/play?quality=${validQuality(quality)}").build()
         val payload = readPlay(request)
         val audio = try {
             json.decodeFromString(NeteaseAudio.serializer(), payload)
         } catch (error: SerializationException) {
-            throw IOException("网易云播放入口响应格式无效", error)
+            throw IOException(BackendText.neteasePlayResponseInvalid, error)
         }
         validateCdnUrl(audio.url)
         return audio
@@ -139,8 +139,8 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
                 try {
                     val payload = response.use {
                         if (!it.isSuccessful) throw NeteasePlayFailure(it.code)
-                        val body = it.body?.source() ?: throw IOException("网易云播放入口响应为空")
-                        if (body.request(65_537L)) throw IOException("网易云播放入口响应过大")
+                        val body = it.body?.source() ?: throw IOException(BackendText.neteasePlayResponseEmpty)
+                        if (body.request(65_537L)) throw IOException(BackendText.neteasePlayResponseLarge)
                         body.readUtf8()
                     }
                     if (continuation.isActive) continuation.resume(payload)
@@ -193,13 +193,13 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
     ): T = try {
         json.decodeFromString(strategy, request(path, server))
     } catch (e: SerializationException) {
-        throw IOException("Invalid Netease response", e)
+        throw IOException(BackendText.neteaseResponseInvalid, e)
     }
 
     private suspend fun getJson(path: String, server: String = prefs.baseUrl): JsonElement = try {
         json.parseToJsonElement(request(path, server))
     } catch (e: SerializationException) {
-        throw IOException("Invalid Netease response", e)
+        throw IOException(BackendText.neteaseResponseInvalid, e)
     }
 
     private suspend fun request(path: String, server: String = prefs.baseUrl): String = withContext(Dispatchers.IO) {
@@ -214,26 +214,26 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         val uri = try {
             URI(value)
         } catch (e: Exception) {
-            throw IOException("Invalid Netease audio URL")
+            throw IOException(BackendText.neteaseAudioUrlInvalid)
         }
         val host = uri.host?.lowercase().orEmpty()
         val allowedHost = host == "music.126.net" || host == "music.163.com" ||
             host.endsWith(".music.126.net") || host.endsWith(".music.163.com")
         if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null || !allowedHost) {
-            throw IOException("Invalid Netease audio URL")
+            throw IOException(BackendText.neteaseAudioUrlInvalid)
         }
     }
 
     private fun validId(id: String): String {
         if (!ID_PATTERN.matches(id) || id.length > 19 ||
             (id.length == 19 && id > MAX_ID)) {
-            throw IllegalArgumentException("Invalid Netease ID")
+            throw IllegalArgumentException(BackendText.neteaseIdInvalid)
         }
         return id
     }
 
     private fun validQuality(quality: String): String {
-        if (quality !in Prefs.NETEASE_QUALITY_IDS) throw IllegalArgumentException("Invalid Netease quality")
+        if (quality !in Prefs.NETEASE_QUALITY_IDS) throw IllegalArgumentException(BackendText.neteaseQualityInvalid)
         return quality
     }
 
@@ -249,7 +249,7 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
 }
 
 internal class NeteasePlayFailure(val status: Int?, cause: IOException? = null) : IOException(
-    if (status == null) "网易云播放入口连接失败" else "网易云播放入口请求失败（HTTP $status）", cause,
+    if (status == null) BackendText.neteasePlayConnectionFailed else BackendText.neteasePlayHttpFailed(status), cause,
 )
 
 @Serializable
