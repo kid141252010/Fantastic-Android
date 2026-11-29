@@ -200,13 +200,13 @@ internal fun LibraryAlbumScreen(
         ) {
             item("header") {
                 val artistName = album.subtitle.ifBlank { metadata?.albumArtist.orEmpty() }
-                val subtitle = album.source.librarySubtitle(artistName, showLibrarySources)
                 val artistStatus = if (artistOpening) "正在读取艺人信息…" else artistOpenError
                 val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
                 AmCollectionHeader(
                     artworkUrl = album.artwork,
                     title = album.title,
-                    subtitle = subtitle,
+                    subtitle = artistName,
+                    subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
                     caption = "${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载",
                     description = artistStatus.orEmpty(),
                     busy = artistOpening,

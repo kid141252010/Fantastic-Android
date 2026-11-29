@@ -231,7 +231,6 @@ private fun Md3MediaRowContent(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val accent = appAccentColors()
     ListItem(
         headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = if (subtitle.isNotBlank()) {
@@ -241,7 +240,7 @@ private fun Md3MediaRowContent(
         trailingContent = trailing,
         colors = ListItemDefaults.colors(
             containerColor = if (playing) colors.surfaceVariant else colors.background,
-            headlineColor = if (playing) accent.primary else colors.onSurface,
+            headlineColor = colors.onSurface,
         ),
         modifier = modifier,
     )

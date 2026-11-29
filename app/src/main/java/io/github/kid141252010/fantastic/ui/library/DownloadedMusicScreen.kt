@@ -390,7 +390,8 @@ internal fun DownloadedMusicScreen(
                                 if (album != null) AmCollectionHeader(
                                     artworkUrl = album.artwork,
                                     title = album.title,
-                                    subtitle = album.source.librarySubtitle(album.artist, showLibrarySources),
+                                    subtitle = album.artist,
+                                    subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
                                     caption = "${album.records.size} 首已下载",
                                     description = "",
                                     busy = false,
@@ -403,7 +404,8 @@ internal fun DownloadedMusicScreen(
                                 if (artist != null) AmCollectionHeader(
                                     artworkUrl = artist.artwork,
                                     title = artist.title,
-                                    subtitle = if (showLibrarySources) artist.source.libraryName() else "",
+                                    subtitle = "",
+                                    subtitleSource = if (showLibrarySources) artist.source.libraryName() else "",
                                     caption = "${artist.records.size} 首已下载",
                                     description = "",
                                     busy = false,
