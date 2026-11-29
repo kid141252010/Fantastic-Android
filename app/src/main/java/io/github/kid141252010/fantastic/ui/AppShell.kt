@@ -194,6 +194,7 @@ fun AppShell(app: FantasticApp) {
             LocalHaze provides haze,
             LocalBarsPadding provides barsPadding,
             LocalGlassSheetVisibility provides glassSheetVisibility,
+            LocalQueueSwipeCoordinator provides remember { QueueSwipeCoordinator() },
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(

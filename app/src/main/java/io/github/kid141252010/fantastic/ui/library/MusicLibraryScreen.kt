@@ -103,7 +103,8 @@ import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.playback.QueueInsertion
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -514,8 +515,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     downloadStatus = collectionDownloads.status(asTrack(entry.hit)),
                                     showLibrarySources = showLibrarySources,
                                     playing = player.mediaId == "${entry.hit.source.mediaPrefix}:${entry.hit.id}",
-                                    queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
-                                    onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(asTrack(entry.hit))) },
+                                    queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
+                                    onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(asTrack(entry.hit)), insertion) },
                                     onClick = { playLibraryHit(app, entry, matchedItems) },
                                     onOptions = { menuEntry = entry },
                                 )
@@ -536,9 +537,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     downloadStatus = if (track.hit.kind == "song") collectionDownloads.status(asTrack(track.hit)) else null,
                                     showLibrarySources = showLibrarySources,
                                     playing = track.hit.kind == "song" && player.mediaId == "${track.hit.source.mediaPrefix}:${track.hit.id}",
-                                    queueSwipeLabel = if (track.hit.kind == "song") queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection) else null,
-                                    onQueueSwipe = if (track.hit.kind == "song") ({
-                                        app.player.insertQueueItemsFromSwipe(listOf(asTrack(track.hit)))
+                                    queueSwipeActions = if (track.hit.kind == "song") queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
+                                    onQueueSwipe = if (track.hit.kind == "song") ({ insertion ->
+                                        app.player.insertQueueItems(listOf(asTrack(track.hit)), insertion)
                                     }) else null,
                                     canMoveUp = index > 0,
                                     canMoveDown = index < selectedPlaylist.tracks.lastIndex,
@@ -563,8 +564,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     downloadStatus = collectionDownloads.status(asTrack(entry.hit)),
                                     showLibrarySources = showLibrarySources,
                                     playing = player.mediaId == "${entry.hit.source.mediaPrefix}:${entry.hit.id}",
-                                    queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
-                                    onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(asTrack(entry.hit))) },
+                                    queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
+                                    onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(asTrack(entry.hit)), insertion) },
                                     onClick = { playLibraryHit(app, entry, visibleItems) },
                                     onOptions = { menuEntry = entry },
                                 )
@@ -606,9 +607,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     downloadStatus = null,
                                     showLibrarySources = showLibrarySources,
                                     playing = entry.hit.kind == "song" && player.mediaId == "${entry.hit.source.mediaPrefix}:${entry.hit.id}",
-                                    queueSwipeLabel = if (entry.hit.kind == "song") queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection) else null,
-                                    onQueueSwipe = if (entry.hit.kind == "song") ({
-                                        app.player.insertQueueItemsFromSwipe(listOf(asTrack(entry.hit)))
+                                    queueSwipeActions = if (entry.hit.kind == "song") queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
+                                    onQueueSwipe = if (entry.hit.kind == "song") ({ insertion ->
+                                        app.player.insertQueueItems(listOf(asTrack(entry.hit)), insertion)
                                     }) else null,
                                     onClick = { openLibraryHit(entry.hit) },
                                     onOptions = { menuEntry = entry },
@@ -833,8 +834,8 @@ private fun LibraryItemRow(
     collection: Boolean,
     downloadStatus: DownloadStatus?,
     playing: Boolean,
-    queueSwipeLabel: String?,
-    onQueueSwipe: (() -> Unit)?,
+    queueSwipeActions: List<QueueInsertion>,
+    onQueueSwipe: ((QueueInsertion) -> Unit)?,
     showLibrarySources: Boolean,
     onClick: () -> Unit,
     onOptions: () -> Unit,
@@ -849,7 +850,7 @@ private fun LibraryItemRow(
             favorite = entry.isFavorite,
             playing = playing,
             onClick = onClick,
-            queueSwipeLabel = queueSwipeLabel,
+            queueSwipeActions = queueSwipeActions,
             onQueueSwipe = onQueueSwipe,
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -863,7 +864,7 @@ private fun LibraryItemRow(
             title = hit.title,
             subtitle = hit.source.librarySubtitle(hit.subtitle, showSource = true),
             playing = playing,
-            queueSwipeLabel = queueSwipeLabel,
+            queueSwipeActions = queueSwipeActions,
             onQueueSwipe = onQueueSwipe,
             onClick = onClick,
             leading = {
@@ -949,8 +950,8 @@ private fun PlaylistTrackRow(
     showLibrarySources: Boolean,
     playing: Boolean,
     canMoveUp: Boolean,
-    queueSwipeLabel: String?,
-    onQueueSwipe: (() -> Unit)?,
+    queueSwipeActions: List<QueueInsertion>,
+    onQueueSwipe: ((QueueInsertion) -> Unit)?,
     canMoveDown: Boolean,
     onPlay: () -> Unit,
     onOpen: () -> Unit,
@@ -982,7 +983,7 @@ private fun PlaylistTrackRow(
             favorite = favorite,
             playing = playing,
             onClick = onPlay,
-            queueSwipeLabel = queueSwipeLabel,
+            queueSwipeActions = queueSwipeActions,
             onQueueSwipe = onQueueSwipe,
             trailing = trailing,
         )
