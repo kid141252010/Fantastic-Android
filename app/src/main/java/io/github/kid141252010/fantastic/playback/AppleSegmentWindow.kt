@@ -1,9 +1,9 @@
 package io.github.kid141252010.fantastic.playback
-import io.github.kid141252010.fantastic.data.BackendText
 
 import android.os.SystemClock
 import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
+import io.github.kid141252010.fantastic.data.BackendText
 import java.io.IOException
 import java.util.ArrayDeque
 import kotlinx.coroutines.CoroutineScope
@@ -13,7 +13,66 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+
+private object AppleSegmentWindowMemoryBudget {
+    const val DOWNLOAD_LIMIT = APPLE_DOWNLOAD_SEGMENT_BUFFER_BYTES
+    const val PLAYBACK_LIMIT = 2L * APPLE_ALAC_SEGMENT_BUFFER_BYTES
+    const val BACKGROUND_LIMIT = 2L * APPLE_ALAC_SEGMENT_BUFFER_BYTES
+    private val lock = Any()
+    private val changed = MutableStateFlow(0L)
+    private val reserved = LongArray(3)
+
+    suspend fun acquire(priority: AppleSegmentPriority, bytes: Long) {
+        require(bytes > 0L)
+        while (true) {
+            val revision = changed.value
+            if (tryAcquire(priority, bytes)) return
+            changed.first { it != revision }
+        }
+    }
+
+    fun tryAcquire(priority: AppleSegmentPriority, bytes: Long): Boolean {
+        require(bytes > 0L)
+        return synchronized(lock) {
+            val index = priority.budgetIndex
+            val used = reserved[index]
+            val limit = priority.budgetLimit
+            if (used == 0L && bytes > limit || bytes <= limit && used <= limit - bytes) {
+                reserved[index] = Math.addExact(used, bytes)
+                true
+            } else false
+        }
+    }
+
+    fun release(priority: AppleSegmentPriority, bytes: Long) {
+        if (bytes <= 0L) return
+        synchronized(lock) {
+            val index = priority.budgetIndex
+            reserved[index] = Math.subtractExact(reserved[index], bytes)
+            check(reserved[index] >= 0L)
+            changed.value = Math.addExact(changed.value, 1L)
+        }
+    }
+}
+
+private val AppleSegmentPriority.budgetIndex: Int
+    get() = when (this) {
+        AppleSegmentPriority.Playback -> 0
+        AppleSegmentPriority.Download -> 1
+        AppleSegmentPriority.Background -> 2
+    }
+
+private val AppleSegmentPriority.budgetLimit: Long
+    get() = when (this) {
+        AppleSegmentPriority.Playback -> AppleSegmentWindowMemoryBudget.PLAYBACK_LIMIT
+        AppleSegmentPriority.Download -> AppleSegmentWindowMemoryBudget.DOWNLOAD_LIMIT
+        AppleSegmentPriority.Background -> AppleSegmentWindowMemoryBudget.BACKGROUND_LIMIT
+    }
+
+
 
 /** Serial consumer, bounded IO producers; the caller supplies its existing supervisor scope. */
 internal class AppleSegmentWindow(
@@ -21,7 +80,6 @@ internal class AppleSegmentWindow(
     private val track: AppleResolvedTrack,
     private val scope: CoroutineScope,
     private val priority: AppleSegmentPriority,
-    private val legacyLookahead: Int = 1,
 ) {
     private class Pending(val index: Int, val length: Long, val result: Deferred<ByteArray>)
 
@@ -33,8 +91,8 @@ internal class AppleSegmentWindow(
     private var next = 0
     private var urgentIndex = -1
     private var closed = false
-
-    init { require(legacyLookahead in 1..AUDIO_LANES) }
+    private val localBufferLimit = if (priority == AppleSegmentPriority.Download)
+        APPLE_DOWNLOAD_SEGMENT_BUFFER_BYTES else APPLE_ALAC_SEGMENT_BUFFER_BYTES
 
     suspend fun read(index: Int): ByteArray {
         val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
@@ -43,38 +101,42 @@ internal class AppleSegmentWindow(
             scope.coroutineContext.ensureActive()
             check(!closed) { "Apple segment window is closed" }
             if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
-            decrypt.segmentLookahead(track, legacyLookahead) // Failed resources cannot return even a held fragment.
+            decrypt.segmentLookahead(track, priority)
             if (index == heldIndex) {
                 val bytes = checkNotNull(held)
                 decrypt.ensureSegmentHealthy(track)
                 return bytes
             }
             if (heldIndex >= 0 && index != heldIndex + 1 || queued.isNotEmpty() && queued.first.index != index) reset()
-            held = null
-            heldIndex = -1
-            heldBytes = 0L
+            else releaseHeld()
             if (queued.isEmpty() && priority == AppleSegmentPriority.Playback) {
-                // The initial/seek target never waits for the speculative window to fill.
-                val bytes = withContext(Dispatchers.IO) { decrypt.fetchSegment(track, index, AppleSegmentPriority.Playback) }
-                decrypt.ensureSegmentHealthy(track)
-                hold(index, bytes)
-                next = index + 1
-                fill()
-                decrypt.ensureSegmentHealthy(track)
-                return bytes
+                val length = declaredLength(index)
+                AppleSegmentWindowMemoryBudget.acquire(priority, length)
+                var retained = false
+                try {
+                    val bytes = withContext(Dispatchers.IO) { decrypt.fetchSegment(track, index, priority) }
+                    decrypt.ensureSegmentHealthy(track)
+                    hold(index, bytes)
+                    retained = true
+                    next = index + 1
+                    fill()
+                    decrypt.ensureSegmentHealthy(track)
+                    return bytes
+                } finally {
+                    if (!retained) AppleSegmentWindowMemoryBudget.release(priority, length)
+                }
             }
             if (queued.isEmpty()) {
                 next = index
-                fill()
+                fill(waitForFirst = true)
             }
-            val pending = queued.first
+            val pending = queued.firstOrNull() ?: throw IOException(BackendText.appleSegmentFailed(502))
             val bytes = pending.result.await()
             decrypt.ensureSegmentHealthy(track)
             queued.removeFirst()
             queuedBytes -= pending.length
             setUrgentSegment(queued.peekFirst()?.index ?: -1)
             hold(index, bytes)
-            // Replenish before parsing/muxing so that one writer overlaps network work.
             fill()
             decrypt.ensureSegmentHealthy(track)
             return bytes
@@ -96,6 +158,13 @@ internal class AppleSegmentWindow(
         heldBytes = declaredLength(index)
     }
 
+    private fun releaseHeld() {
+        if (heldBytes > 0L) AppleSegmentWindowMemoryBudget.release(priority, heldBytes)
+        held = null
+        heldIndex = -1
+        heldBytes = 0L
+    }
+
     private fun setUrgentSegment(index: Int) {
         if (priority != AppleSegmentPriority.Playback || index == urgentIndex) return
         if (urgentIndex >= 0) decrypt.releaseSegmentPriority(track, urgentIndex)
@@ -103,31 +172,34 @@ internal class AppleSegmentWindow(
         if (index >= 0) decrypt.prioritizeSegment(track, index)
     }
 
-    private suspend fun fill() {
+    private suspend fun fill(waitForFirst: Boolean = false) {
         currentCoroutineContext().ensureActive()
         scope.coroutineContext.ensureActive()
-        // The legacy resolved exporter had three slots INCLUDING the muxed fragment.
-        // Generic serial export keeps one next fragment to overlap its single writer.
-        val legacy = if (priority == AppleSegmentPriority.Background && held != null) {
-            maxOf(1, legacyLookahead - 1)
-        } else legacyLookahead
-        val limit = decrypt.segmentLookahead(track, legacy)
+        val lookahead = decrypt.segmentLookahead(track, priority)
+        val limit = if (priority != AppleSegmentPriority.Playback && held != null) maxOf(1, lookahead - 1) else lookahead
         setUrgentSegment(queued.peekFirst()?.index ?: -1)
         while (next < track.media.segments.size && queued.size < limit) {
             currentCoroutineContext().ensureActive()
             scope.coroutineContext.ensureActive()
             val length = declaredLength(next)
-            val occupied = if (priority == AppleSegmentPriority.Playback) queuedBytes else Math.addExact(heldBytes, queuedBytes)
-            // An oversize fragment may occupy an otherwise empty budget alone.
-            if (occupied > 0L && (length > APPLE_ALAC_SEGMENT_BUFFER_BYTES ||
-                    occupied > APPLE_ALAC_SEGMENT_BUFFER_BYTES - length)) break
-            val index = next++
-            // Register the nearest successor before its producer can reach admission.
+            val occupied = Math.addExact(heldBytes, queuedBytes)
+            if (occupied > 0L && (length > localBufferLimit || occupied > localBufferLimit - length)) break
+            val index = next
             if (queued.isEmpty()) setUrgentSegment(index)
-            queuedBytes = Math.addExact(queuedBytes, length)
-            queued.addLast(Pending(index, length, scope.async(Dispatchers.IO) {
-                decrypt.fetchSegment(track, index, AppleSegmentPriority.Background)
-            }))
+            if (!AppleSegmentWindowMemoryBudget.tryAcquire(priority, length)) {
+                if (!waitForFirst || queued.isNotEmpty()) break
+                AppleSegmentWindowMemoryBudget.acquire(priority, length)
+            }
+            try {
+                val newQueuedBytes = Math.addExact(queuedBytes, length)
+                val result = scope.async(Dispatchers.IO) { decrypt.fetchSegment(track, index, priority) }
+                queuedBytes = newQueuedBytes
+                queued.addLast(Pending(index, length, result))
+                next++
+            } catch (error: Throwable) {
+                AppleSegmentWindowMemoryBudget.release(priority, length)
+                throw error
+            }
         }
     }
 
@@ -144,11 +216,10 @@ internal class AppleSegmentWindow(
             try {
                 for (pending in queued) pending.result.join()
             } finally {
+                for (pending in queued) AppleSegmentWindowMemoryBudget.release(priority, pending.length)
                 queued.clear()
                 queuedBytes = 0L
-                held = null
-                heldIndex = -1
-                heldBytes = 0L
+                releaseHeld()
                 next = 0
             }
         }
