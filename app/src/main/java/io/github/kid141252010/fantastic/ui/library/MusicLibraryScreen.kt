@@ -271,7 +271,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         }
     }
     val isHome = currentCategory == null && selectedPlaylist == null
-    BackHandler(enabled = backEnabled && !sheetOpen && !isHome, onBack = ::goBack)
+    BackHandler(enabled = backEnabled && !sheetOpen && !isHome && selectedPlaylist == null, onBack = ::goBack)
 
     fun applyImport(replace: Boolean) {
         val text = importText ?: return
@@ -754,6 +754,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     onDismiss = ::dismissSheet)
             }
         }
+    }
+    BackHandler(enabled = backEnabled && !sheetOpen && selectedPlaylist != null) {
+        playlistId = ""
     }
 }
 
