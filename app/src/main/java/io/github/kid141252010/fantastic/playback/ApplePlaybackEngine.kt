@@ -25,9 +25,10 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import okhttp3.OkHttpClient
 import io.github.kid141252010.fantastic.BuildConfig
-import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.Track
@@ -103,8 +104,9 @@ internal data class AppleCacheSource(
 @UnstableApi
 internal class ApplePlaybackEngine(
     context: Context,
-    private val prefs: Prefs,
     private val api: FantasticApi,
+    private val prefs: Prefs,
+    private val appleMediaClient: OkHttpClient,
     private val cache: PlaybackCache,
     private val downloads: OfflineDownloads,
 ) {
@@ -319,7 +321,7 @@ internal class ApplePlaybackEngine(
                 if (!playWhenReady) return@onMain
                 requestJob = scope.launch {
                     try {
-                        val decrypt = AppleNativeDecrypt(appContext, api, normalized)
+                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, normalized)
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
                         val source = AppleResolvedSource(resolved, decrypt, key)

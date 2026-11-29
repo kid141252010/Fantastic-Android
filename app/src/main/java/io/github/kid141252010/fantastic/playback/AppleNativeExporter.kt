@@ -28,9 +28,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import okhttp3.OkHttpClient
 
 /** Writes a progressive M4A from Apple's fragmented audio without re-encoding it. */
-internal class AppleNativeExporter(private val context: Context, private val api: FantasticApi) {
+internal class AppleNativeExporter(
+    private val context: Context,
+    private val api: FantasticApi,
+    private val appleMediaClient: OkHttpClient,
+) {
     suspend fun export(
         request: FullAudioRequest,
         target: File,
@@ -45,9 +50,9 @@ internal class AppleNativeExporter(private val context: Context, private val api
         }
         val wanted = normalizeWanted(request.quality)
         val profile = applePlaybackProfile(context.applicationContext, Prefs(context.applicationContext))
-        val decrypt = AppleNativeDecrypt(context.applicationContext, api, request.server)
+        val decrypt = AppleNativeDecrypt(context.applicationContext, appleMediaClient, request.server)
         val track = try {
-            decrypt.prepare(request.track.id, wanted, profile, request.appleGroup)
+            decrypt.prepare(request.track.id, wanted, profile, request.appleGroup, request.appleSegmentPriority)
         } catch (cancelled: CancellationException) {
             throw cancelled
         }
@@ -66,7 +71,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             try {
                 FileOutputStream(payloadFile, false).use { spool ->
                     supervisorScope {
-                        val window = AppleSegmentWindow(decrypt, track, this, AppleSegmentPriority.Background)
+                        val window = AppleSegmentWindow(decrypt, track, this, request.appleSegmentPriority)
                         try {
                             for (index in track.media.segments.indices) {
                                 coroutineContext.ensureActive()
@@ -188,8 +193,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                 file.write(box("ftyp", concat(bytes("M4A "), u32(1), bytes("M4A "), bytes("mp42"), bytes("isom"), bytes("iso5"))))
                 file.write(u32(1)); file.write(bytes("mdat")); file.write(u64(0))
                 supervisorScope {
-                    val window = AppleSegmentWindow(source.decrypt, track, this, AppleSegmentPriority.Background,
-                        legacyLookahead = AUDIO_LANES)
+                    val window = AppleSegmentWindow(source.decrypt, track, this, request.appleSegmentPriority)
                     try {
                         for (index in track.media.segments.indices) {
                             coroutineContext.ensureActive()
