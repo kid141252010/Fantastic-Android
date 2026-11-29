@@ -347,6 +347,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 preferred,
             )
             val main = voice(paragraph, translationNode, pronunciationNode, preferred)
+            main.agentName = agents[paragraph.attr("agent", META_NS)]?.name.orEmpty()
+            background.agentName = backgroundNode?.attr("agent", META_NS)
+                ?.let { agents[it]?.name }.orEmpty()
             if (qrcBackgroundTiming && backgroundNode != null) background.setQrcBounds(backgroundNode, begin, end)
             if (backgroundTranslations.isNotEmpty()) main.translation = translationNode.textWithoutRoles()
             if (allowReplacement) replacement.entries[key]?.let { node ->
