@@ -18,9 +18,9 @@ internal object LyricMotion {
     const val rushMs = 500L
     const val featherDp = 30f
     const val glowDp = 5f
-    const val liftDp = -1.5f
-    const val liftDurationMs = 450L
-    private val liftCurve = PathInterpolator(.15f, 0f, .3f, 1f)
+    const val liftDp = -2f
+    const val liftDurationMs = 800L
+    private val liftCurve = PathInterpolator(.15f, 0f, .85f, 1f)
     const val foreground = 240
     const val background = 89
     const val waiting = 46
