@@ -111,6 +111,7 @@ import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
+import io.github.kid141252010.fantastic.ui.CollectionDownloads
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
@@ -532,7 +533,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             if (snapshot.loading) item("loading") { LibraryLoading() }
                             else {
                             item("playlist-header") {
-                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading)
+                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading, collectionDownloads)
                             }
                             if (selectedPlaylist.tracks.isEmpty()) item("empty") {
                                 Md3EmptyState(stringResource(R.string.library_empty_playlist), stringResource(R.string.library_empty_playlist_detail))
@@ -559,7 +560,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             }
                             }
                         } else if (favoriteSongs) {
-                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading) }
+                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading, collectionDownloads) }
                             if (snapshot.loading) item("favorite-loading") { LibraryLoading() }
                             else if (collectionTracks.isEmpty()) item("empty") {
                                 Md3EmptyState(stringResource(R.string.library_empty_favorite_songs), stringResource(R.string.library_empty_favorite_songs_detail), icon = LibraryCategory.Songs.icon)
@@ -932,7 +933,9 @@ private fun LibraryPlaylistHeader(
     playlist: LibraryPlaylist,
     tracks: List<Track>,
     busy: Boolean,
+    downloads: CollectionDownloads,
 ) {
+    val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
     AmCollectionHeader(
         artworkUrl = playlist.coverUrl(),
         title = playlist.name,
@@ -942,6 +945,8 @@ private fun LibraryPlaylistHeader(
         busy = busy,
         onPlay = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0) }) else null,
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
+        onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+        actionReady = allReady,
     )
 }
 
@@ -950,7 +955,9 @@ private fun LibraryFavoriteSongsHeader(
     app: FantasticApp,
     tracks: List<Track>,
     busy: Boolean,
+    downloads: CollectionDownloads,
 ) {
+    val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
     AmCollectionHeader(
         artworkUrl = "android.resource://${LocalContext.current.packageName}/drawable/am_favorite_songs",
         title = stringResource(R.string.library_favorite_songs),
@@ -960,6 +967,8 @@ private fun LibraryFavoriteSongsHeader(
         busy = busy,
         onPlay = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0) }) else null,
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
+        onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+        actionReady = allReady,
     )
 }
 
