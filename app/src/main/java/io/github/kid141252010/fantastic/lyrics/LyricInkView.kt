@@ -893,13 +893,13 @@ internal class LyricInkView(context: Context) : View(context) {
         ) {
             if (text.isBlank()) return
             val spaced = LyricTextAutospace.apply(text)
-            val paint = lyricPaint(size, weight, customize = !writerCredit && !attribution && !agentName).apply {
+            val paint = lyricPaint(size, weight, customize = !writerCredit && !attribution).apply {
                 if (translation || pronunciation || agentName) letterSpacing = when {
                     (translation || agentName) && isStatic -> LyricMotion.legacyTranslationTrackingEm
                     backing -> LyricMotion.backgroundAnnotationTrackingEm
                     else -> LyricMotion.mainAnnotationTrackingEm
                 }
-                if (translation && isStatic) color = LyricMotion.legacyTranslationColor
+                if ((translation || agentName) && isStatic) color = LyricMotion.legacyTranslationColor
             }
             val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing && !agentName
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
@@ -972,7 +972,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     else -> LyricMotion.karaokeTranslationMarginDp
                 }
                 y += dp(margin)
-                addText(voice.agentName, size, backing, weight = 400, agentName = true, rightAligned = rightAligned)
+                addText(voice.agentName, size, backing, agentName = true, rightAligned = rightAligned)
             }
             sealSweepRows(firstSweepRow)
             if (backing) {
@@ -1249,11 +1249,10 @@ internal class LyricInkView(context: Context) : View(context) {
             if (block.scaleX != 1f) canvas.scale(block.scaleX, 1f)
             if (block.bands.isEmpty()) {
                 val alpha = when {
-                    block.agentName -> LyricMotion.secondaryTextAlpha
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    // Karaoke translation masks stay at rest; sentence-synced translations have no alpha binding.
-                    block.translation -> when {
+                    // Translations and agent names share opacity; karaoke stays at rest, sentence sync is unbound.
+                    block.translation || block.agentName -> when {
                         isStatic -> LyricMotion.legacyTranslationAlpha
                         isWord -> LyricMotion.waiting
                         else -> 255
