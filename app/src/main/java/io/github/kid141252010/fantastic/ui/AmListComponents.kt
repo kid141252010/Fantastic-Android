@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +47,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -196,6 +200,7 @@ internal fun AmCollectionHeader(
     caption: String,
     description: String,
     busy: Boolean,
+    subtitleSource: String = "",
     onSubtitle: (() -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
     onShuffle: (() -> Unit)? = null,
@@ -217,9 +222,23 @@ internal fun AmCollectionHeader(
             .aspectRatio(1f), shape = RoundedCornerShape(10.dp))
         Text(title, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 15.dp),
             style = headingStyle, color = label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (subtitle.isNotBlank()) {
-            Text(subtitle, Modifier.padding(horizontal = 16.dp).then(if (onSubtitle == null) Modifier else
-                Modifier.clickable(enabled = !busy, role = Role.Button, onClick = onSubtitle)),
+        if (subtitle.isNotBlank() || subtitleSource.isNotBlank()) {
+            val subtitleText = remember(subtitle, subtitleSource, busy, onSubtitle) {
+                buildAnnotatedString {
+                    if (subtitle.isNotBlank()) {
+                        if (onSubtitle != null && !busy) {
+                            withLink(LinkAnnotation.Clickable(tag = "artist", linkInteractionListener = { onSubtitle() })) {
+                                append(subtitle)
+                            }
+                        } else append(subtitle)
+                    }
+                    if (subtitleSource.isNotBlank()) {
+                        if (subtitle.isNotBlank()) append(" · ")
+                        append(subtitleSource)
+                    }
+                }
+            }
+            Text(subtitleText, Modifier.padding(horizontal = 16.dp),
                 style = subtitleStyle, color = label,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
