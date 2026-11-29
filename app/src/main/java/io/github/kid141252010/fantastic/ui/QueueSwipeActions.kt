@@ -118,6 +118,8 @@ internal fun QueueSwipeRow(
                 if (logicalX < state.offset) return@awaitEachGesture
                 val wasOpen = state.offset > 0f
                 if (wasOpen) down.consume()
+                // Finish this DOWN's Main pass before the slop helper starts waiting for movement.
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                 tracker.resetTracking()
                 tracker.addPosition(down.uptimeMillis, down.position)
                 var overSlop = 0f
