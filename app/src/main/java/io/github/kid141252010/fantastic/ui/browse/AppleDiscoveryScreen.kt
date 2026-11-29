@@ -96,7 +96,8 @@ import io.github.kid141252010.fantastic.ui.MediaActionContent
 import io.github.kid141252010.fantastic.ui.amLabelColor
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.playback.QueueInsertion
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 
 /** Native Apple editorial catalogue, using only the configured Fantastic server. */
@@ -116,9 +117,9 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     val downloadsByMediaId = remember(downloads) {
         downloads.associateBy { "${it.track.source.mediaPrefix}:${it.track.id}" }
     }
-    val queueLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection)
-    val songRowState = remember(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueLabel) {
-        DiscoverySongRowState(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueLabel)
+    val queueActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection)
+    val songRowState = remember(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueActions) {
+        DiscoverySongRowState(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueActions)
     }
     val carouselColumns = when {
         LocalConfiguration.current.screenWidthDp >= 834 -> 3
@@ -229,8 +230,8 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
     }
 
-    fun queueSong(entry: DiscoveryEntry) {
-        appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItemsFromSwipe(listOf(it)) }
+    fun queueSong(entry: DiscoveryEntry, insertion: QueueInsertion) {
+        appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
     }
 
     fun showSongOptions(entry: DiscoveryEntry) {
@@ -479,7 +480,7 @@ private fun DiscoveryShelf(
     onSelect: (DiscoveryEntry) -> Unit,
     onPlaySong: (DiscoveryEntry) -> Unit,
     onSongOptions: (DiscoveryEntry) -> Unit,
-    onQueueSong: (DiscoveryEntry) -> Unit,
+    onQueueSong: (DiscoveryEntry, QueueInsertion) -> Unit,
     onSeeAll: () -> Unit,
     onChart: (String) -> Unit,
     songRowState: DiscoverySongRowState,
@@ -640,7 +641,7 @@ private fun DiscoverySongRow(
     modifier: Modifier = Modifier,
     onPlaySong: (DiscoveryEntry) -> Unit,
     onSongOptions: (DiscoveryEntry) -> Unit,
-    onQueueSong: (DiscoveryEntry) -> Unit,
+    onQueueSong: (DiscoveryEntry, QueueInsertion) -> Unit,
 ) {
     val hit = remember(entry.resource, entry.country, state.storefront) {
         appleSongHitForCurrentCountry(entry, state.storefront)
@@ -690,8 +691,8 @@ private fun DiscoverySongRow(
                 AmSongMoreButton(onClick = { onSongOptions(entry) }, enabled = canPlay)
             }
         }) else null,
-        queueSwipeLabel = state.queueSwipeLabel.takeIf { canPlay },
-        onQueueSwipe = if (canPlay && state.queueSwipeLabel != null) ({ onQueueSong(entry) }) else null,
+        queueSwipeActions = if (canPlay) state.queueSwipeActions else emptyList(),
+        onQueueSwipe = if (canPlay) ({ insertion -> onQueueSong(entry, insertion) }) else null,
     )
 }
 
@@ -788,7 +789,7 @@ private data class DiscoverySongRowState(
     val downloadsByMediaId: Map<String, OfflineDownload>,
     val playerMediaId: String?,
     val storefront: String,
-    val queueSwipeLabel: String?,
+    val queueSwipeActions: List<QueueInsertion>,
 )
 
 private fun DiscoverySection.hasOnlySongEntries(): Boolean = entries.isNotEmpty() && entries.all(::isSongEntry)

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 
@@ -88,8 +89,8 @@ internal fun AmSongRow(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
-    queueSwipeLabel: String? = null,
-    onQueueSwipe: (() -> Unit)? = null,
+    queueSwipeActions: List<QueueInsertion> = emptyList(),
+    onQueueSwipe: ((QueueInsertion) -> Unit)? = null,
     showDivider: Boolean = true,
 ) {
     val numbered = style == AmSongRowStyle.AlbumNumbered
@@ -128,7 +129,7 @@ internal fun AmSongRow(
         fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified).withUserFontWeight(defaultWeight = 400)
     val subtitleStyle = MaterialTheme.typography.bodySmall.copy(fontSize = if (search) 13.sp else 12.sp,
         fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified).withUserFontWeight(defaultWeight = 400)
-    MediaRowInteraction(modifier, playing, onClick, queueSwipeLabel, onQueueSwipe) { rowModifier ->
+    MediaRowInteraction(modifier, playing, onClick, queueSwipeActions, onQueueSwipe) { rowModifier ->
         Box(rowModifier.background(amPageBackground())) {
             Row(Modifier.fillMaxWidth().heightIn(min = if (numbered) 48.dp else artworkSize + verticalPadding * 2)
                 .padding(end = endPadding), verticalAlignment = Alignment.CenterVertically) {

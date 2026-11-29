@@ -73,7 +73,8 @@ import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.amPageBackground
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.playback.QueueInsertion
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DownloadedMusicScreen(
@@ -446,8 +447,8 @@ internal fun DownloadedMusicScreen(
                                 showLibrarySources = showLibrarySources,
                                 favorite = record.track.mediaId in favoriteMediaIds,
                                 playing = player.mediaId == record.track.mediaId,
-                                queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
-                                onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(record.track)) },
+                                queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
+                                onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(record.track), insertion) },
                                 onClick = { app.player.playQueue(collectionTracks, index) },
                                 onMore = { menuFileId = record.fileId },
                                 trackNumber = number,
@@ -486,8 +487,8 @@ private fun DownloadedTrackRow(
     showLibrarySources: Boolean,
     favorite: Boolean,
     playing: Boolean,
-    queueSwipeLabel: String?,
-    onQueueSwipe: () -> Unit,
+    queueSwipeActions: List<QueueInsertion>,
+    onQueueSwipe: (QueueInsertion) -> Unit,
     onClick: () -> Unit,
     onMore: () -> Unit,
     trackNumber: String?,
@@ -502,7 +503,7 @@ private fun DownloadedTrackRow(
         favorite = favorite,
         playing = playing,
         onClick = onClick,
-        queueSwipeLabel = queueSwipeLabel,
+        queueSwipeActions = queueSwipeActions,
         onQueueSwipe = onQueueSwipe,
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

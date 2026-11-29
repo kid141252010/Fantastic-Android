@@ -615,11 +615,12 @@ internal class FantasticSessionPlayer(
         if (mediaItems.any { it.mediaMetadata.extras?.getString(KEY_QUEUE_INSERTION) != insertionValue }) return rejectedQueue()
         val insertion = QueueInsertion.entries.firstOrNull { it.mediaValue == insertionValue }
         if (insertionValue != null && insertion == null) return rejectedQueue()
+        if (insertion == QueueInsertion.AddToQueue && queueSection.isEmpty()) return Futures.immediateVoidFuture()
         val additions = mediaItems.mapNotNull(::queueSong)
         if (additions.size != mediaItems.size) return rejectedQueue()
         val currentInsertion = (indexOfCurrent() + 1).coerceAtLeast(0)
         val insertionIndex = when (insertion) {
-            QueueInsertion.AddToQueue -> if (queueSection.isEmpty()) currentInsertion else queueSection.endIndex + 1
+            QueueInsertion.AddToQueue -> queueSection.endIndex + 1
             QueueInsertion.PlayNext -> currentInsertion
             null -> index
         }
