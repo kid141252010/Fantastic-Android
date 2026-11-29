@@ -792,7 +792,8 @@ private fun DetailHero(
                         textAlign = TextAlign.Center)
                     if (page.subtitle.isNotBlank()) {
                         if (onArtist != null) TextButton(onClick = onArtist) {
-                            Text(page.subtitle, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(page.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         } else Text(page.subtitle, style = MaterialTheme.typography.bodyLarge,
                             color = if (artist) amSecondaryLabelColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center)
