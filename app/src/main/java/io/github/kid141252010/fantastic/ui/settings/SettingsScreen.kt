@@ -1,5 +1,6 @@
 package io.github.kid141252010.fantastic.ui.settings
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +49,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.NeteaseCapabilities
 import io.github.kid141252010.fantastic.data.FontWeights
+import io.github.kid141252010.fantastic.data.LyricBlurOptions
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.SourceStatus
@@ -74,6 +77,8 @@ fun SettingsScreen(
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
+    val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
+    val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
     var storefrontEdited by remember { mutableStateOf(false) }
@@ -326,6 +331,23 @@ fun SettingsScreen(
                     }
 
                     Md3SectionHeader("歌词")
+                    Md3PreferenceRow(
+                        title = "歌词模糊",
+                        summary = if (lyricBlurSupported) "按与当前行的距离模糊非焦点歌词" else "需要 Android 12 或更高版本；已保存的偏好会保留",
+                        trailing = {
+                            Switch(
+                                checked = lyricBlur.enabled,
+                                onCheckedChange = { prefs.lyricBlur = prefs.lyricBlur.copy(enabled = it) },
+                                enabled = lyricBlurSupported,
+                            )
+                        },
+                    )
+                    LyricBlurOffsetPreference(
+                        value = lyricBlur.radiusOffsetPx,
+                        enabled = lyricBlurSupported && lyricBlur.enabled,
+                    ) {
+                        prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
+                    }
                     OutlinedTextField(
                         value = appleLyricsLanguage,
                         onValueChange = {
@@ -533,6 +555,32 @@ private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, 
             onValueChange = { onChange(it.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX)) },
             valueRange = FontWeights.MIN.toFloat()..FontWeights.MAX.toFloat(),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${title}字重" },
+        )
+    }
+}
+
+@Composable
+private fun LyricBlurOffsetPreference(value: Int, enabled: Boolean, onChange: (Int) -> Unit) {
+    var offset by remember(value, enabled) { mutableIntStateOf(value) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("模糊强度偏移", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text("$offset px", style = MaterialTheme.typography.bodyMedium)
+            TextButton(
+                onClick = { offset = 0; onChange(0) },
+                enabled = enabled && offset != 0,
+            ) { Text("恢复默认") }
+        }
+        Slider(
+            value = offset.toFloat(),
+            onValueChange = {
+                offset = it.roundToInt().coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET)
+            },
+            onValueChangeFinished = { if (enabled) onChange(offset) },
+            enabled = enabled,
+            valueRange = LyricBlurOptions.MIN_OFFSET.toFloat()..LyricBlurOptions.MAX_OFFSET.toFloat(),
+            steps = LyricBlurOptions.MAX_OFFSET - LyricBlurOptions.MIN_OFFSET - 1,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "歌词模糊强度偏移（像素）" },
         )
     }
 }
