@@ -21,13 +21,11 @@ import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.ThumbDownOffAlt
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -103,14 +101,14 @@ internal fun MediaActionContent(
     var resolving by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     val playable = tracks.isNotEmpty() || resolveTracks != null
-    fun runAction(action: suspend () -> Unit) {
+    fun runAction(dismiss: Boolean = true, action: suspend () -> Unit) {
         if (resolving) return
         resolving = true
         actionError = null
         scope.launch {
             try {
                 action()
-                onDismiss()
+                if (dismiss) onDismiss()
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { actionError = error.message ?: "无法载入歌曲" }
             finally { resolving = false }
@@ -137,8 +135,11 @@ internal fun MediaActionContent(
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
     var playlists by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
+    var playlistSongs by remember(hit.source, hit.kind, hit.id) { mutableStateOf<List<Track>>(emptyList()) }
     var showCredits by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val collectionDownloads = if (hit.kind == "album" || hit.kind == "playlist")
+        rememberCollectionDownloads(app, tracks, storefront) else null
     val relationSeed = remember(hit, tracks, onOpenRelated != null) {
         if (onOpenRelated == null || hit.kind != "song") null else
             (hit.track ?: tracks.singleOrNull())?.takeIf { it.source == hit.source && it.id == hit.id }?.let { song ->
@@ -211,7 +212,7 @@ internal fun MediaActionContent(
         snapshot.playlists.forEach { playlist ->
             SheetAction(playlist.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = "本地播放列表", onClick = {
                 if (hit.kind == "song" || hit.kind == "music-video") library.addToPlaylist(playlist.id, hit)
-                else tracks.forEach { track -> library.addToPlaylist(playlist.id, SearchCatalog.trackHit(track)) }
+                else playlistSongs.forEach { track -> library.addToPlaylist(playlist.id, SearchCatalog.trackHit(track)) }
                 onDismiss()
             })
         }
@@ -246,8 +247,6 @@ internal fun MediaActionContent(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
     if (media) {
-        if (saved != null && hit.kind != "song") SheetAction("置顶${catalogKindLabel(hit.kind)}", Icons.Outlined.PushPin,
-            detail = "Fantastic 未提供目录置顶")
         if (saved == null || hit.kind == "album") SheetAction(
             if (saved == null) "添加到资料库" else "更新资料库专辑", Icons.Outlined.LibraryAdd,
             detail = "仅保存到本机，不同步 Apple 账号", onClick = if (resolving) null else ({
@@ -264,13 +263,20 @@ internal fun MediaActionContent(
             SheetAction("从资料库中删除", Icons.Outlined.Delete, detail = "仅移除本机项目", destructive = true,
                 onClick = { library.remove(hit); onDismiss() })
         }
-        val canAdd = snapshot.playlists.isNotEmpty() && (hit.kind in setOf("song", "music-video") || tracks.isNotEmpty())
-        SheetAction("添加到播放列表…", Icons.AutoMirrored.Outlined.PlaylistAdd,
-            detail = when {
-                snapshot.playlists.isEmpty() -> "请先在资料库新建本地播放列表"
-                hit.kind !in setOf("song", "music-video") -> "添加当前已载入的 ${tracks.size} 首歌曲"
-                else -> "本地播放列表，不同步 Apple 账号"
-            }, onClick = if (canAdd) ({ relationPending = null; playlists = true }) else null)
+        val canAdd = !snapshot.loading && snapshot.playlists.isNotEmpty() &&
+            (hit.kind in setOf("song", "music-video") || playable)
+        if (canAdd) SheetAction("添加到播放列表…", Icons.AutoMirrored.Outlined.PlaylistAdd,
+            detail = "本地播放列表，不同步 Apple 账号",
+            onClick = if (resolving) null else ({
+                relationPending = null
+                if (hit.kind == "song" || hit.kind == "music-video") playlists = true
+                else runAction(dismiss = false) {
+                    val songs = resolveTracks?.invoke() ?: tracks
+                    if (songs.isEmpty()) error("没有可用的歌曲")
+                    playlistSongs = songs
+                    playlists = true
+                }
+            }))
     }
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null
@@ -288,8 +294,9 @@ internal fun MediaActionContent(
             DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction("重新下载", Icons.Outlined.Download, onClick = {
                 app.downloads.retry(download.key); onDismiss()
             })
-            null -> SheetAction("下载", Icons.Outlined.Download,
-                onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
+            null -> if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
+                SheetAction("下载", Icons.Outlined.Download,
+                    onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
         }
         if (!nowPlaying && playerState.canEditQueue) {
             SheetDivider()
@@ -336,8 +343,6 @@ internal fun MediaActionContent(
                     else -> { library.toggleFavorite(hit); onDismiss() }
                 }
             }))
-        if (saved?.isFavorite != true) SheetAction("减少推荐", Icons.Outlined.ThumbDownOffAlt,
-            detail = "Fantastic 未提供推荐偏好反馈")
     }
     if (onPlay != null || onView != null || onQuality != null || hit.kind == "artist") {
         SheetDivider()

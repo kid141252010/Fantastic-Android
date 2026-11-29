@@ -152,16 +152,18 @@ internal fun LibraryAlbumScreen(
     }
     val hasMultipleDiscs = remember(displayTracks) { displayTracks.any { it.discNumber > 1 } }
     var menuTrackId by remember(albumEntry.stableKey) { mutableStateOf<String?>(null) }
+    var collectionMenuOpen by remember(albumEntry.stableKey) { mutableStateOf(false) }
     val menuTrack = displayTracks.firstOrNull { it.id == menuTrackId }
     val latestBackEnabled by rememberUpdatedState(backEnabled)
     val latestAlbum by rememberUpdatedState(album)
     val latestMenuTrackId by rememberUpdatedState(menuTrackId)
+    val latestCollectionMenuOpen by rememberUpdatedState(collectionMenuOpen)
     val latestMenuTrack by rememberUpdatedState(menuTrack)
     val latestAlbumKey by rememberUpdatedState(albumEntry.stableKey)
     val latestOnOpenCatalog by rememberUpdatedState(onOpenCatalog)
-    LaunchedEffect(album.source, album.id, server, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId) {
+    LaunchedEffect(album.source, album.id, server, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId, collectionMenuOpen) {
         if (artistOpenCommit == null) return@LaunchedEffect
-        if (!backEnabled || menuTrackId != null) {
+        if (!backEnabled || menuTrackId != null || collectionMenuOpen) {
             artistOpenCommit = null
             return@LaunchedEffect
         }
@@ -172,7 +174,7 @@ internal fun LibraryAlbumScreen(
             val currentAlbum = latestAlbum
             val currentCountry = if (currentAlbum.source == Source.Apple)
                 currentAlbum.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null
-            if (!latestBackEnabled || latestMenuTrackId != null || currentAlbum.source != album.source || currentAlbum.id != album.id ||
+            if (!latestBackEnabled || latestMenuTrackId != null || latestCollectionMenuOpen || currentAlbum.source != album.source || currentAlbum.id != album.id ||
                 app.prefs.baseUrl != server || currentCountry != storefront ||
                 app.library.snapshot.value.albumMetadataRevision(album.source, album.id) != revision) {
                 artistOpenCommit = null
@@ -190,9 +192,15 @@ internal fun LibraryAlbumScreen(
             artistOpenError = "无法读取艺人信息：${error.message.orEmpty()}"
         }
     }
-    BackHandler(enabled = backEnabled && menuTrack == null, onBack = onBack)
+    BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen, onBack = onBack)
     Column(Modifier.fillMaxSize().background(amPageBackground())) {
         TopAppBar(title = { Text("专辑") }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
+            actions = {
+                IconButton(enabled = backEnabled && !snapshot.loading, onClick = {
+                    artistOpenCommit = null
+                    collectionMenuOpen = true
+                }) { Icon(Icons.Rounded.MoreHoriz, "专辑更多操作") }
+            },
             colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f).background(amPageBackground()),
@@ -210,7 +218,7 @@ internal fun LibraryAlbumScreen(
                     caption = "${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载",
                     description = artistStatus.orEmpty(),
                     busy = artistOpening,
-                    onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null) ({
+                    onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null && !collectionMenuOpen) ({
                         artistOpenError = null
                         artistOpenCommit = onOpenArtist
                     }) else null,
@@ -275,6 +283,15 @@ internal fun LibraryAlbumScreen(
                     }
                 }
             }
+        }
+    }
+    if (collectionMenuOpen) {
+        val dismiss = { collectionMenuOpen = false }
+        GlassSheet(album.title, onDismissRequest = dismiss, showHeader = false) {
+            MediaActionContent(album, app.library, displayTracks,
+                onPlay = if (displayTracks.isNotEmpty()) ({ dismiss(); app.player.playQueue(displayTracks, 0) }) else null,
+                onView = { dismiss(); onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) },
+                onDismiss = dismiss)
         }
     }
     if (menuTrack != null) {
