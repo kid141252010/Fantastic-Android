@@ -85,7 +85,7 @@ import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.ui.MediaActionContent
 import kotlinx.coroutines.CancellationException
@@ -463,7 +463,7 @@ private fun SearchHitRow(
     var actionsOpen by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val latestHit by rememberUpdatedState(hit)
     val latestStorefront by rememberUpdatedState(storefront)
-    val queueLabel = if (track != null) queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection) else null
+    val queueActions = if (track != null) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList()
     val latestOnOpen by rememberUpdatedState(onOpen)
     val subtitle = if (track != null) {
         if (librarySelected) track.source.librarySubtitle(track.artist, showLibrarySources) else track.artist
@@ -507,11 +507,11 @@ private fun SearchHitRow(
                     }, enabled = librarySelected || hit.source != Source.Apple || storefront == app.prefs.storefront)
                 }
             },
-            queueSwipeLabel = queueLabel,
-            onQueueSwipe = {
+            queueSwipeActions = queueActions,
+            onQueueSwipe = { insertion ->
                 val latest = latestHit
                 if (librarySelected || latest.source != Source.Apple || latestStorefront == app.prefs.storefront) {
-                    latest.track?.let { app.player.insertQueueItemsFromSwipe(listOf(it)) }
+                    latest.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
                 }
             },
         )

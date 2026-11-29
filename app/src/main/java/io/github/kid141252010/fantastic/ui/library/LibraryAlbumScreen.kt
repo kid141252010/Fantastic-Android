@@ -67,7 +67,7 @@ import io.github.kid141252010.fantastic.ui.Md3BackButton
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.ui.MediaActionContent
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -238,8 +238,8 @@ internal fun LibraryAlbumScreen(
                     trackNumber = number,
                     favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                     playing = player.mediaId == track.mediaId,
-                    queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
-                    onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(track)) },
+                    queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
+                    onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(track), insertion) },
                     onClick = { app.player.playQueue(displayTracks, index) },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

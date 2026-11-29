@@ -112,7 +112,7 @@ import io.github.kid141252010.fantastic.ui.Md3BackButton
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.formatTime
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -631,8 +631,8 @@ private fun DetailBody(
                         favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                         playing = player.mediaId == track.mediaId,
                         onClick = { if (interactive) playCollection(section, index, false) },
-                        queueSwipeLabel = if (interactive) queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection) else null,
-                        onQueueSwipe = { if (interactive) app.player.insertQueueItemsFromSwipe(listOf(track)) },
+                        queueSwipeActions = if (interactive) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
+                        onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 DownloadStatusMark(collectionDownloads.status(track))
