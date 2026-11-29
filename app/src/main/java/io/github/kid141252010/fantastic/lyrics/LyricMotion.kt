@@ -19,8 +19,6 @@ internal object LyricMotion {
     const val featherDp = 30f
     const val glowDp = 5f
     const val liftDp = -2f
-    const val liftDurationMs = 800L
-    private val liftCurve = PathInterpolator(.15f, 0f, .85f, 1f)
     const val foreground = 240
     const val background = 89
     const val waiting = 46
@@ -92,7 +90,14 @@ internal object LyricMotion {
         consume(remaining, velocity)
     }
 
-    fun lift(elapsed: Long): Float = liftDp * liftCurve.getInterpolation(fraction(elapsed, liftDurationMs))
+    fun lift(elapsed: Long): Float {
+        if (elapsed <= 0) return 0f
+        var result = 0f
+        sampleLiftSpring(elapsed, withVelocity = false) { remaining, _ ->
+            result = liftDp * (1.0 - remaining).toFloat()
+        }
+        return result
+    }
 
     fun attackDelay(duration: Long, index: Int, count: Int): Long =
         (minOf(.4f * duration / count, 400f) * index).roundToInt().toLong()
