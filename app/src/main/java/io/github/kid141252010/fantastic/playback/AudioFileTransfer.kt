@@ -21,6 +21,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 
 internal data class FullAudioRequest(
     val track: Track,
@@ -35,6 +36,7 @@ internal data class FullAudioRequest(
     val expectedDurationMs: Long = 0,
     val requestedNeteaseQuality: String? = null,
     val resolvedApple: AppleResolvedSource? = null,
+    val appleSegmentPriority: AppleSegmentPriority = AppleSegmentPriority.Background,
 )
 
 internal data class AudioFileInfo(
@@ -49,6 +51,7 @@ internal data class AudioFileInfo(
 internal class AudioFileTransfer(
     private val context: Context,
     private val api: FantasticApi,
+    private val appleMediaClient: OkHttpClient,
     private val http: NativeAudioHttp,
     private val netease: NeteaseApi,
 ) {
@@ -63,7 +66,7 @@ internal class AudioFileTransfer(
         withContext(Dispatchers.IO) { target.parentFile?.mkdirs() }
         val duration = maxOf(request.track.durationMs, request.expectedDurationMs)
         if (request.track.source == Source.Apple) {
-            return AppleNativeExporter(context, api).export(request, target, reserve, progress)
+            return AppleNativeExporter(context, api, appleMediaClient).export(request, target, reserve, progress)
         }
         val qqPlayFallback = transferNative(request, target, reserve, progress, duration)
         return withContext(Dispatchers.IO) { verifyAudio(target, duration, request.strict || qqPlayFallback, request.quality) }

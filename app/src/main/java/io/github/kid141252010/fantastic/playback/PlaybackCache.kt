@@ -659,13 +659,14 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         val request = FullAudioRequest(rendition.track, key.server, key.storefront, rendition.actualQuality,
             prefs.playbackCacheLimit.bytes, appleGroup = rendition.appleGroup, appleCodecs = rendition.appleCodecs,
             resolvedNetease = rendition.resolvedNetease, strict = true, expectedDurationMs = rendition.durationMs,
-            requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple)
+            requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple,
+            appleSegmentPriority = AppleSegmentPriority.Background)
         val started = SystemClock.elapsedRealtime()
         if (rendition.resolvedApple != null) {
             Log.i(TAG, "apple-cache-start id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
                 "request=${rendition.requestId?.appleLogToken()} group=${rendition.appleGroup?.appleLogToken()} " +
-                "segments=${rendition.resolvedApple.track.media.segments.size} parallelCap=$AUDIO_LANES " +
-                "bufferBytes=$APPLE_ALAC_SEGMENT_BUFFER_BYTES reused=resolved")
+                "segments=${rendition.resolvedApple.track.media.segments.size} rangeCap=$APPLE_RANGE_REQUESTS_MAX " +
+                "nonPlaybackRangeCap=$APPLE_RANGE_REQUESTS_BACKGROUND_MAX bufferBytes=$APPLE_ALAC_SEGMENT_BUFFER_BYTES reused=resolved")
         }
         val saved = write(entry) { part, reserve -> transfer.transfer(request, part, reserve) {} }
         val resolved = rendition.resolvedApple

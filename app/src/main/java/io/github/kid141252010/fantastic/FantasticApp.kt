@@ -18,6 +18,7 @@ import io.github.kid141252010.fantastic.playback.OfflineDownloads
 import io.github.kid141252010.fantastic.playback.PlaybackCache
 import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.createMotionArtworkDataSource
+import okhttp3.Dispatcher
 import java.io.File
 
 /** 手动依赖注入：整个进程共用一份设置、API 客户端和播放器连接。 */
@@ -27,8 +28,14 @@ class FantasticApp : Application() {
     lateinit var api: FantasticApi
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
+    internal val appleMediaClient by lazy {
+        api.client.newBuilder().dispatcher(Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 16
+        }).build()
+    }
     internal val audioHttp by lazy { NativeAudioHttp(api.client) }
-    private val audioTransfer by lazy { AudioFileTransfer(this, api, audioHttp, netease) }
+    private val audioTransfer by lazy { AudioFileTransfer(this, api, appleMediaClient, audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
     val apple by lazy { AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json")) }

@@ -81,7 +81,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lifetimeLock = Any()
     private val lifetimes = mutableMapOf<String, FileLifetime>()
-    private var active: Job? = null
+    private val active = mutableMapOf<String, Job>()
     private var workerRunning = false
 
     private class FileLifetime(val audio: OfflineAudio) {
@@ -199,12 +199,12 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val job = find(key) ?: return
         if (job.status !in setOf(DownloadStatus.Queued, DownloadStatus.Downloading)) return
         update(job.copy(status = DownloadStatus.Cancelled, percent = null))
-        if (job.status == DownloadStatus.Downloading) active?.cancel()
+        if (job.status == DownloadStatus.Downloading) synchronized(lifetimeLock) { active[job.fileId]?.cancel() }
     }
 
     fun remove(key: String) {
         val job = find(key) ?: return
-        if (job.status == DownloadStatus.Downloading) active?.cancel()
+        if (job.status == DownloadStatus.Downloading) synchronized(lifetimeLock) { active[job.fileId]?.cancel() }
         publish(state.value.filter { it.key != key })
     }
 
@@ -213,17 +213,39 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     })
 
     suspend fun runPending() = coroutineScope {
-        if (workerRunning) return@coroutineScope
-        workerRunning = true
+        val started = synchronized(lifetimeLock) {
+            if (workerRunning) false else { workerRunning = true; true }
+        }
+        if (!started) return@coroutineScope
+        val workers = linkedMapOf<String, Pair<OfflineDownload, Job>>()
         try {
             while (true) {
-                val job = state.value.firstOrNull { it.status == DownloadStatus.Queued } ?: break
-                val worker = launch { transfer(job) }
-                active = worker
-                worker.join()
-                active = null
+                val activeApple = workers.values.any { it.first.track.source == Source.Apple }
+                val queued = state.value.filter { it.status == DownloadStatus.Queued && it.fileId !in workers }
+                val next = if (workers.size == 1 && activeApple) queued.firstOrNull { it.track.source == Source.Apple }
+                    else queued.firstOrNull()
+                val mayStart = next != null && (workers.isEmpty() ||
+                    workers.size == 1 && activeApple && next.track.source == Source.Apple)
+                if (mayStart) {
+                    val job = checkNotNull(next)
+                    val worker = launch { transfer(job) }
+                    workers[job.fileId] = job to worker
+                    synchronized(lifetimeLock) { active[job.fileId] = worker }
+                    continue
+                }
+                val first = workers.entries.firstOrNull() ?: break
+                first.value.second.join()
+                workers.remove(first.key)
+                synchronized(lifetimeLock) {
+                    if (active[first.key] === first.value.second) active.remove(first.key)
+                }
             }
-        } finally { workerRunning = false; active = null }
+        } finally {
+            synchronized(lifetimeLock) {
+                for ((fileId, pair) in workers) if (active[fileId] === pair.second) active.remove(fileId)
+                workerRunning = false
+            }
+        }
     }
 
     private suspend fun transfer(job: OfflineDownload) {
@@ -240,7 +262,8 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 }
             }
             transfer.transfer(
-                FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES),
+                FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES,
+                    appleSegmentPriority = AppleSegmentPriority.Download),
                 partial,
                 reserve = {},
                 progress = report,
