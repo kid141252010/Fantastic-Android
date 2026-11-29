@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.lyrics
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.Context
 import android.util.Log
@@ -27,7 +28,7 @@ internal class LyricsCache(context: Context) {
             val snapshot = disk.openSnapshot(key) ?: return@withContext null
             val cached = snapshot.use {
                 val size = disk.fileSystem.metadata(it.data).size ?: 0L
-                if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException("歌词缓存长度无效")
+                if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
                 disk.fileSystem.read(it.data) { Json.decodeFromString<CachedLyrics>(readUtf8(size)) }
             }
             if (cached.song.lines.isNotEmpty()) return@withContext cached

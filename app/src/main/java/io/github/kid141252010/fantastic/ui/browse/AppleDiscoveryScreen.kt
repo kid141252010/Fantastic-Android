@@ -27,6 +27,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,10 +49,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.annotation.StringRes
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.AppleCatalogResource
 import io.github.kid141252010.fantastic.data.AppleCatalogResponse
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
@@ -99,7 +102,7 @@ import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
-
+import io.github.kid141252010.fantastic.localization.AppText
 /** Native Apple editorial catalogue, using only the configured Fantastic server. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -184,7 +187,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message?.takeIf { it.isNotBlank() } ?: "无法加载 Apple Music 内容"
+            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
         } finally {
             loading = false
         }
@@ -240,11 +243,11 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
 
     val title = when {
         target != null -> target.title
-        radio -> "广播"
+        radio -> stringResource(R.string.catalog_discovery_radio)
         area == AREA_CHARTS && chartKind != null -> chartLabel(chartKind!!)
-        area == AREA_CHARTS -> "排行榜"
-        area == AREA_CATEGORIES -> "类别浏览"
-        else -> "新发现"
+        area == AREA_CHARTS -> stringResource(R.string.catalog_discovery_charts)
+        area == AREA_CATEGORIES -> stringResource(R.string.catalog_discovery_categories)
+        else -> stringResource(R.string.catalog_discovery_new)
     }
     val showBricks = searchLanding && area == AREA_CATEGORIES && target == null
     val bricks = remember(model, showBricks) {
@@ -272,13 +275,13 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DiscoveryTab("新发现", area == AREA_NEW) {
+                        DiscoveryTab(R.string.catalog_discovery_tab_new, area == AREA_NEW) {
                             area = AREA_NEW; chartKind = null; chartCountry = null; genreId = ALL_GENRES
                         }
-                        DiscoveryTab("排行榜", area == AREA_CHARTS) {
+                        DiscoveryTab(R.string.catalog_discovery_tab_charts, area == AREA_CHARTS) {
                             area = AREA_CHARTS; chartKind = null; chartCountry = null; genreId = ALL_GENRES
                         }
-                        DiscoveryTab("类别", area == AREA_CATEGORIES) {
+                        DiscoveryTab(R.string.catalog_discovery_tab_categories, area == AREA_CATEGORIES) {
                             area = AREA_CATEGORIES; chartKind = null; chartCountry = null; genreId = ALL_GENRES
                         }
                     }
@@ -296,10 +299,10 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
             item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("暂时无法加载", style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Text(stringResource(R.string.catalog_discovery_unable_load), style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                         .withUserFontWeight(FontWeightRole.Title))
                     Text(error.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { retry++ }) { Text("重试") }
+                    TextButton(onClick = { retry++ }) { Text(stringResource(R.string.catalog_retry)) }
                 }
             }
         } else {
@@ -307,13 +310,13 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
             if (current == null || current.sections.isEmpty() || (showBricks && bricks.isEmpty())) {
                 item(key = "empty") {
                     Text(
-                        if (radio) "此地区暂时没有广播内容。" else "此地区暂时没有可展示的内容。",
+                        if (radio) stringResource(R.string.catalog_discovery_empty_radio) else stringResource(R.string.catalog_discovery_empty),
                         Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 32.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else if (showBricks) {
-                item(key = "category-heading") { Md3MediaSectionHeader("浏览类别") }
+                item(key = "category-heading") { Md3MediaSectionHeader(stringResource(R.string.catalog_discovery_category_heading)) }
                 items((bricks.size + 1) / 2, key = { "category-row:$it" }) { row ->
                     Row(Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page, bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -418,7 +421,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
-                                            error = failure.message?.takeIf { it.isNotBlank() } ?: "无法加载下一页"
+                                            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
                                         } finally {
                                             loadingMore = false
                                         }
@@ -426,7 +429,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        ) { Text(if (loadingMore) "正在加载…" else "加载更多") }
+                        ) { Text(if (loadingMore) stringResource(R.string.catalog_discovery_loading_more) else stringResource(R.string.catalog_load_more)) }
                     }
                 }
             }
@@ -470,8 +473,8 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
 }
 
 @Composable
-private fun DiscoveryTab(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(selected = selected, onClick = onClick, label = { Text(label) })
+private fun DiscoveryTab(@StringRes labelRes: Int, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(selected = selected, onClick = onClick, label = { Text(stringResource(labelRes)) })
 }
 
 @Composable
@@ -520,9 +523,9 @@ private fun DiscoveryShelf(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!isFourRowSongShelf) section.seeAll?.let { TextButton(onClick = onSeeAll) { Text("查看全部") } }
+                if (!isFourRowSongShelf) section.seeAll?.let { TextButton(onClick = onSeeAll) { Text(stringResource(R.string.catalog_see_all)) } }
             }
-            section.chartKind?.let { TextButton(onClick = { onChart(it) }) { Text("查看全部") } }
+            section.chartKind?.let { TextButton(onClick = { onChart(it) }) { Text(stringResource(R.string.catalog_see_all)) } }
         }
         section.description?.let {
             Text(it, Modifier.padding(horizontal = Dimens.Page, vertical = 6.dp), color = amSecondaryLabelColor())
@@ -669,7 +672,7 @@ private fun DiscoverySongRow(
                 when (download?.status) {
                     DownloadStatus.Ready -> Icon(
                         Icons.Rounded.DownloadDone,
-                        contentDescription = "已下载",
+                        contentDescription = stringResource(R.string.catalog_download_status_ready),
                         modifier = Modifier.size(16.dp),
                         tint = amSecondaryLabelColor(),
                     )
@@ -827,7 +830,7 @@ private suspend fun loadDiscovery(
     genreId: String,
 ): DiscoveryModel {
     if (target != null) return loadEditorialTarget(api, storefront, target)
-    if (radio) return loadGrouping(api.radio(storefront), "广播", storefront)
+    if (radio) return loadGrouping(api.radio(storefront), AppText.get(R.string.catalog_discovery_radio), storefront)
     return when (area) {
         AREA_CHARTS -> {
             if (chartKind == null) loadChartShelves(api.charts(storefront = storefront), storefront)
@@ -845,7 +848,7 @@ private suspend fun loadDiscovery(
                     } catch (_: Exception) {
                         emptyList()
                     }
-                    listOf(DiscoveryGenre(ALL_GENRES, "所有类型")) + available.filterNot { it.id == ALL_GENRES }
+                    listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) + available.filterNot { it.id == ALL_GENRES }
                 } else emptyList()
                 DiscoveryModel(
                     sections = listOf(DiscoverySection(
@@ -857,7 +860,7 @@ private suspend fun loadDiscovery(
             }
         }
         AREA_CATEGORIES -> loadCategories(api.categories(storefront), storefront)
-        else -> loadGrouping(api.browse(storefront), "新发现", storefront)
+        else -> loadGrouping(api.browse(storefront), AppText.get(R.string.catalog_discovery_new), storefront)
     }
 }
 
@@ -905,7 +908,7 @@ private fun editorialSection(element: AppleCatalogResource, index: Int, fallback
     if (allEntries.isEmpty() && description.isNullOrBlank()) return null
     return DiscoverySection(
         key = sectionKey,
-        title = sectionTitle.ifBlank { if (kind == "488") "直播电台" else "" },
+        title = sectionTitle.ifBlank { if (kind == "488") AppText.get(R.string.catalog_discovery_live_radio) else "" },
         entries = allEntries,
         description = description,
         seeAll = room,
@@ -924,7 +927,7 @@ private suspend fun loadCategories(response: AppleCatalogResponse, requestCountr
             if (!seen.add("${resource.type}:${resource.id}")) return@mapNotNull null
             resource.toEntry(0, recommendation.catalogCountry(country))
         }
-        if (entries.isEmpty()) null else DiscoverySection("category-$index-${recommendation.id}", title.ifBlank { "为你推荐" }, entries)
+        if (entries.isEmpty()) null else DiscoverySection("category-$index-${recommendation.id}", title.ifBlank { AppText.get(R.string.catalog_discovery_recommended) }, entries)
     }
     return DiscoveryModel(sections, country = country)
 }
@@ -1052,11 +1055,10 @@ private fun String.toDiscoveryTarget(): BrowseTarget? {
     val validId = id.orEmpty()
     if (kind != "charts" && !validId.matches(Regex("[A-Za-z0-9._-]+"))) return null
     return BrowseTarget(kind, validId, when (kind) {
-        "charts" -> "排行榜"
-        "room" -> "专题"
-        "grouping" -> "浏览"
-        "multi-room" -> "专题"
-        else -> "策展人"
+        "charts" -> AppText.get(R.string.catalog_discovery_target_charts)
+        "room", "multi-room" -> AppText.get(R.string.catalog_discovery_target_room)
+        "grouping" -> AppText.get(R.string.catalog_discovery_target_grouping)
+        else -> AppText.get(R.string.catalog_discovery_target_curator)
     }, cc)
 }
 
@@ -1067,12 +1069,12 @@ private fun JsonObject.artUrl(width: Int, height: Int): String? = text("url").ta
 private fun String.plainText(): String = replace(Regex("<[^>]*>"), " ").replace("&amp;", "&").replace("&quot;", "\"").trim()
 
 private fun chartLabel(kind: String): String = when (kind) {
-    "songs" -> "歌曲榜"
-    "cityCharts" -> "城市榜"
-    "dailyGlobalTopCharts" -> "每日全球热门"
-    "playlists" -> "热门歌单"
-    "albums" -> "热门专辑"
-    "music-videos" -> "热门音乐视频"
+    "songs" -> AppText.get(R.string.catalog_chart_songs)
+    "cityCharts" -> AppText.get(R.string.catalog_chart_city)
+    "dailyGlobalTopCharts" -> AppText.get(R.string.catalog_chart_global)
+    "playlists" -> AppText.get(R.string.catalog_chart_playlists)
+    "albums" -> AppText.get(R.string.catalog_chart_albums)
+    "music-videos" -> AppText.get(R.string.catalog_chart_videos)
     else -> kind
 }
 

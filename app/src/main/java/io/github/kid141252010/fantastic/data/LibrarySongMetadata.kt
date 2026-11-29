@@ -31,7 +31,7 @@ internal fun LibraryAlbumMetadata.matchesAlbum(source: Source, albumId: String, 
 
 private fun FantasticApp.albumRequestCountry(source: Source, country: String?): String? = if (source == Source.Apple) {
     country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry()
-        ?: throw IllegalArgumentException("缺少有效 Apple Music 国家")
+        ?: throw IllegalArgumentException(BackendText.appleCountryMissing)
 } else null
 
 private fun validAlbumArtistId(source: Source, id: String): Boolean =
@@ -62,17 +62,17 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
     Source.Apple -> {
         val album = apple.entity(AppleCatalogApi.Entity.Album, albumId, storefront = requestCountry!!,
             params = mapOf("include" to "tracks,artists,record-labels"))
-        require(album.id == albumId && album.type == "albums") { "服务器返回了其他专辑" }
+        require(album.id == albumId && album.type == "albums") { BackendText.albumWrong }
         val albumCountry = album.catalogCountry(requestCountry)
-        require(albumCountry == requestCountry) { "服务器返回了其他国家的专辑" }
+        require(albumCountry == requestCountry) { BackendText.albumCountryWrong }
         val resources = album.relationships["tracks"]?.data.orEmpty().toMutableList()
         var next = album.relationships["tracks"]?.next?.takeIf { it.isNotBlank() }
         val visited = mutableSetOf<String>()
         while (next != null) {
-            check(visited.add(next)) { "服务器重复返回同一分页链接，无法继续加载。" }
+            check(visited.add(next)) { BackendText.albumPageRepeated }
             val page = apple.trackPage(next)
             val following = page.next?.takeIf { it.isNotBlank() }
-            check(following !in visited) { "服务器分页没有前进，请稍后重试。" }
+            check(following !in visited) { BackendText.albumPageStalled }
             resources += page.data
             next = following
         }
@@ -90,7 +90,7 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
     Source.QQ -> {
         val response = qq.album(albumId)
         val album = libraryAlbumJson.decodeFromJsonElement<NeteaseAlbum>(response.getValue("album"))
-        require(album.mid == albumId) { "服务器返回了其他专辑" }
+        require(album.mid == albumId) { BackendText.albumWrong }
         val artist = album.artists.joinToString(" / ") { it.name }
         val songs = (response["songs"] as? JsonArray).orEmpty().map { libraryAlbumJson.decodeFromJsonElement<QqSong>(it).toTrack() }
         val tracks = songs.filter { it.albumId.isBlank() || it.albumId == albumId }.map { song ->
@@ -103,7 +103,7 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
     }
     Source.Netease -> {
         val response = netease.album(albumId)
-        require(response.album.mid == albumId) { "服务器返回了其他专辑" }
+        require(response.album.mid == albumId) { BackendText.albumWrong }
         val tracks = response.toLibraryTracks(albumId).filter { it.albumId == albumId }
         LibraryAlbumMetadata(source, albumId, response.album.artists.joinToString(" / ") { it.name }, tracks,
             response.album.size.libraryTrackCount(response.songs.size), artists = albumArtistHits(source, response.album.artists))
@@ -113,7 +113,7 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
 /** Explicit whole-album saves must not use the member-filtered reference cache. */
 internal suspend fun FantasticApp.libraryAlbumForSave(hit: CatalogHit): LibraryAlbumMetadata {
     require(hit.kind == "album" && hit.id.isNotBlank() && hit.id != "0" && validCatalogId(hit.source, "album", hit.id)) {
-        "缺少有效专辑 ID"
+        BackendText.albumIdMissing
     }
     val requestCountry = albumRequestCountry(hit.source, hit.country)
     return withContext(Dispatchers.IO) { loadLibraryAlbumMetadata(hit.source, hit.id, requestCountry) }
@@ -121,7 +121,7 @@ internal suspend fun FantasticApp.libraryAlbumForSave(hit: CatalogHit): LibraryA
 
 /** A complete provider response is reference metadata, never a request to add its members. */
 internal suspend fun FantasticApp.libraryAlbumMetadata(source: Source, albumId: String, country: String?): LibraryAlbumMetadata = withContext(Dispatchers.IO) {
-    require(albumId.isNotBlank() && albumId != "0") { "缺少有效专辑 ID" }
+    require(albumId.isNotBlank() && albumId != "0") { BackendText.albumIdMissing }
     val requestCountry = albumRequestCountry(source, country)
     library.albumMetadataMutex.withLock {
         var expectedRevision: Long
@@ -145,7 +145,7 @@ internal suspend fun FantasticApp.libraryAlbumMetadata(source: Source, albumId: 
 
 /** Older reference records acquire identities only when the album artist is requested. */
 internal suspend fun FantasticApp.libraryAlbumArtists(source: Source, albumId: String, country: String?): List<CatalogHit> = withContext(Dispatchers.IO) {
-    require(albumId.isNotBlank() && albumId != "0" && validCatalogId(source, "album", albumId)) { "缺少有效专辑 ID" }
+    require(albumId.isNotBlank() && albumId != "0" && validCatalogId(source, "album", albumId)) { BackendText.albumIdMissing }
     val requestCountry = albumRequestCountry(source, country)
     library.albumMetadataMutex.withLock {
         val state = library.snapshot.first { !it.loading }
@@ -155,19 +155,19 @@ internal suspend fun FantasticApp.libraryAlbumArtists(source: Source, albumId: S
             Source.Apple -> {
                 val album = apple.entity(AppleCatalogApi.Entity.Album, albumId, storefront = requestCountry!!,
                     params = mapOf("include" to "artists"))
-                require(album.id == albumId && album.type == "albums") { "服务器返回了其他专辑" }
-                require(album.catalogCountry(requestCountry) == requestCountry) { "服务器返回了其他国家的专辑" }
+                require(album.id == albumId && album.type == "albums") { BackendText.albumWrong }
+                require(album.catalogCountry(requestCountry) == requestCountry) { BackendText.albumCountryWrong }
                 album.albumArtistHits(requestCountry)
             }
             Source.QQ -> {
                 val response = qq.album(albumId)
                 val album = libraryAlbumJson.decodeFromJsonElement<NeteaseAlbum>(response.getValue("album"))
-                require(album.mid == albumId) { "服务器返回了其他专辑" }
+                require(album.mid == albumId) { BackendText.albumWrong }
                 albumArtistHits(source, album.artists)
             }
             Source.Netease -> {
                 val album = netease.album(albumId).album
-                require(album.mid == albumId) { "服务器返回了其他专辑" }
+                require(album.mid == albumId) { BackendText.albumWrong }
                 albumArtistHits(source, album.artists)
             }
         }
@@ -186,7 +186,7 @@ internal suspend fun FantasticApp.libraryAlbumArtists(source: Source, albumId: S
 
 /** The server preserves whole-album array order; it does not expose Netease disc numbers. */
 internal fun NeteaseAlbumPage.toLibraryTracks(expectedAlbumId: String): List<Track> {
-    require(expectedAlbumId.isNotBlank() && expectedAlbumId != "0" && album.mid == expectedAlbumId) { "服务器返回了其他专辑" }
+    require(expectedAlbumId.isNotBlank() && expectedAlbumId != "0" && album.mid == expectedAlbumId) { BackendText.albumWrong }
     val complete = album.size == songs.size.toLong()
     val occurrences = songs.groupingBy { it.id }.eachCount()
     val artist = album.artists.joinToString(" / ") { it.name }

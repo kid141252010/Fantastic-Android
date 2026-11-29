@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.ComponentName
 import android.content.Context
@@ -133,7 +134,7 @@ class PlayerConnection(private val context: Context) {
                 pending?.invoke()
                 pending = null
             }.onFailure { error ->
-                _state.value = _state.value.copy(error = error.message ?: "播放器连接失败")
+                _state.value = _state.value.copy(error = error.message ?: BackendText.playerConnectionFailed)
             }
         }, ContextCompat.getMainExecutor(context))
     }

@@ -34,21 +34,21 @@ internal fun Track.fillRelationCountriesFrom(reference: Track): Track {
 }
 
 internal suspend fun FantasticApp.resolveSongRelations(seed: Track, requestStorefront: String?): SongRelations = withContext(Dispatchers.IO) {
-    require(seed.id.isNotBlank() && seed.id != "0" && validCatalogId(seed.source, "song", seed.id)) { "缺少有效歌曲 ID" }
+    require(seed.id.isNotBlank() && seed.id != "0" && validCatalogId(seed.source, "song", seed.id)) { BackendText.songIdInvalid }
     val captured = if (seed.source == Source.Apple)
         seed.country.normalizedAppleCountry() ?: requestStorefront.normalizedAppleCountry()
-            ?: throw IllegalArgumentException("缺少有效 Apple Music 国家") else null
+            ?: throw IllegalArgumentException(BackendText.appleCountryMissing) else null
     val details = when (seed.source) {
         Source.Apple -> {
             val resource = apple.entity(AppleCatalogApi.Entity.Song, seed.id, storefront = captured!!)
-            check(resource.id == seed.id && resource.type == "songs") { "服务器返回了其他歌曲。" }
-            check(resource.catalogCountry(null)?.let { it == captured } != false) { "服务器返回了其他国家的歌曲。" }
-            resource.toTrack(captured) ?: error("服务器返回了其他歌曲。")
+            check(resource.id == seed.id && resource.type == "songs") { BackendText.songWrong }
+            check(resource.catalogCountry(null)?.let { it == captured } != false) { BackendText.songCountryWrong }
+            resource.toTrack(captured) ?: error(BackendText.songWrong)
         }
         Source.QQ -> qq.songTrack(seed.id)
         Source.Netease -> netease.song(seed.id).song.toTrack()
     }
-    check(details.source == seed.source && details.id == seed.id) { "服务器返回了其他歌曲。" }
+    check(details.source == seed.source && details.id == seed.id) { BackendText.songWrong }
     val known = seed.fillRelationCountriesFrom(details).songRelations(captured)
     val loaded = details.songRelations(captured)
     fun choose(original: CatalogHit?, fresh: CatalogHit?): CatalogHit? {

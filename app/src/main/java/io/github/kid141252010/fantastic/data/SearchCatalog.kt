@@ -1,6 +1,8 @@
 package io.github.kid141252010.fantastic.data
 
-import java.io.IOException
+import androidx.annotation.StringRes
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,15 +14,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.longOrNull
+import java.io.IOException
 
 /** A search cursor belongs to one source, kind, query and storefront; it never stores a CDN play URL. */
 class SearchCatalog(private val apple: AppleCatalogApi, private val netease: NeteaseApi, private val qq: QqApi) {
-    enum class Kind(val id: String, val title: String, val appleType: AppleCatalogApi.Entity) {
-        Song("song", "歌曲", AppleCatalogApi.Entity.Song),
-        Artist("artist", "艺人", AppleCatalogApi.Entity.Artist),
-        Album("album", "专辑", AppleCatalogApi.Entity.Album),
-        Playlist("playlist", "歌单", AppleCatalogApi.Entity.Playlist),
-        Video("music-video", "音乐视频", AppleCatalogApi.Entity.MusicVideo),
+    enum class Kind(val id: String, @StringRes val titleRes: Int, val appleType: AppleCatalogApi.Entity) {
+        Song("song", R.string.catalog_kind_song, AppleCatalogApi.Entity.Song),
+        Artist("artist", R.string.catalog_kind_artist, AppleCatalogApi.Entity.Artist),
+        Album("album", R.string.catalog_kind_album, AppleCatalogApi.Entity.Album),
+        Playlist("playlist", R.string.catalog_kind_playlist, AppleCatalogApi.Entity.Playlist),
+        Video("music-video", R.string.catalog_kind_video, AppleCatalogApi.Entity.MusicVideo);
+
+        val title: String get() = AppText.get(titleRes)
     }
     data class Cursor(val source: Source, val kind: Kind, val query: String, val offset: Int, val next: String? = null, val storefront: String)
     data class Page(val items: List<CatalogHit>, val next: Cursor? = null)
@@ -46,7 +51,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             val groups = response.groups.mapNotNull { group ->
                 if (group.key == "top") {
                     val hits = group.page.data.map { appleHit(it, country) }.distinctBy { "${it.kind}:${it.id}" }.take(6)
-                    return@mapNotNull hits.takeIf { it.isNotEmpty() }?.let { Group("top", "最佳结果", null, it) }
+                    return@mapNotNull hits.takeIf { it.isNotEmpty() }?.let { Group("top", AppText.get(R.string.catalog_search_top_results), null, it) }
                 }
                 val kind = appleKind(group.key) ?: return@mapNotNull null
                 val hits = group.page.data.filter { appleKind(it.type) == kind }.map { appleHit(it, country) }
@@ -77,7 +82,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         for (outcome in outcomes) {
             val page = outcome.page
             if (outcome.error != null) {
-                failures += GroupFailure(outcome.kind, outcome.error.message ?: "请检查 Fantastic 服务器连接")
+                failures += GroupFailure(outcome.kind, outcome.error.message ?: AppText.get(R.string.catalog_server_connection))
             } else if (page != null && page.items.isNotEmpty()) {
                 val items = page.items.distinctBy { "${it.kind}:${it.id}" }
                 groups += Group(outcome.kind.id, outcome.kind.title, outcome.kind, items, page.next)
@@ -101,14 +106,14 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             val country = response.response.requestStorefront ?: cursor.storefront
             val items = page?.data.orEmpty().filter { appleKind(it.type) == kind }.map { appleHit(it, country) }
             val next = page?.next?.takeIf { it.isNotBlank() }
-            if (next != null && (next == cursor.next || items.isEmpty())) throw IOException("搜索分页没有前进")
+            if (next != null && (next == cursor.next || items.isEmpty())) throw IOException(AppText.get(R.string.catalog_page_no_progress))
             return Page(items, next?.let { cursor.copy(offset = cursor.offset + items.size, next = it, storefront = country) })
         }
         val items: List<CatalogHit>
         val rawCount: Int
         val hasMore: Boolean
         if (source == Source.Netease) {
-            require(kind != Kind.Video) { "网易云不提供音乐视频接口" }
+            require(kind != Kind.Video) { AppText.get(R.string.catalog_netease_video_unavailable) }
             val page = netease.search(cursor.query, NeteaseSearchKind.entries.first { it.wireValue == kind.id }, limit, cursor.offset)
             items = when (kind) {
                 Kind.Song -> page.songs.map { trackHit(it.toTrack()) }

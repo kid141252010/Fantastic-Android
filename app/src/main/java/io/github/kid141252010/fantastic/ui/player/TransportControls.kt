@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import android.media.MediaRouter2
 import android.os.Build
 import android.content.res.ColorStateList
@@ -119,7 +122,7 @@ internal fun TransportControls(
     val externalRouteDescription = routeName?.takeIf { it.isNotBlank() }
     val source = state.currentTrack?.source
     val presentation = qualityPresentation(source, state.qualityLabel, state.audioDetails)
-    val atmos = presentation?.title == "杜比全景声"
+    val atmos = presentation?.dolbyAtmos == true
     val badgeText = presentation?.badgeLabel?.takeIf { it.isNotEmpty() }
     val badgeInteraction = remember { MutableInteractionSource() }
     val badgePressed by badgeInteraction.collectIsPressedAsState()
@@ -174,7 +177,7 @@ internal fun TransportControls(
                             badgeModifier.clickable(interactionSource = badgeInteraction, indication = null,
                                 role = Role.Button, onClick = onQuality)
                         } else badgeModifier
-                        PlayerGlyph(PlayerSymbol.Atmos, "杜比全景声", badgeTint, atmosModifier)
+                        PlayerGlyph(PlayerSymbol.Atmos, stringResource(R.string.player_dolby_atmos), badgeTint, atmosModifier)
                     } else if (badgeText != null) {
                         Box(
                             Modifier.align(Alignment.Center)
@@ -197,7 +200,7 @@ internal fun TransportControls(
         }
 
         ControlTarget(
-            description = "上一首",
+            description = stringResource(R.string.player_previous),
             enabled = state.hasPrevious,
             onClick = player::previous,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = -(TransportActionSize / 2f + TransportDistance + 31.dp),
@@ -212,7 +215,7 @@ internal fun TransportControls(
         }
         val playSymbol = if (paused) PlayerSymbol.Play else PlayerSymbol.Pause
         ControlTarget(
-            description = if (paused) "播放" else "暂停",
+            description = if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause),
             enabled = playbackEnabled,
             onClick = player::togglePlay,
             modifier = Modifier.align(Alignment.TopCenter).offset(y = controlTop).size(TransportActionSize),
@@ -220,7 +223,7 @@ internal fun TransportControls(
             PlayerGlyph(playSymbol, null, TransportPrimary, Modifier.size(playSymbol.intrinsicSize))
         }
         ControlTarget(
-            description = "下一首",
+            description = stringResource(R.string.player_next),
             enabled = state.hasNext,
             onClick = player::next,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = TransportActionSize / 2f + TransportDistance + 31.dp,
@@ -236,7 +239,7 @@ internal fun TransportControls(
 
         val bottomTop = (height - TransportActionBottomMargin - TransportActionSize).coerceAtLeast(0.dp)
         ControlTarget(
-            description = "歌词",
+            description = stringResource(R.string.player_lyrics),
             selected = lyrics,
             onClick = toggleLyrics,
             modifier = Modifier.align(Alignment.TopCenter).offset(x = -(TransportActionSize / 2f + TransportDistance + 30.dp), y = bottomTop)
@@ -252,7 +255,7 @@ internal fun TransportControls(
 
         Box(Modifier.align(Alignment.TopCenter).offset(y = bottomTop).size(TransportActionSize)) {
             ControlTarget(
-                description = if (externalRouteDescription != null) "音频输出：$externalRouteDescription" else "音频输出",
+                description = if (externalRouteDescription != null) stringResource(R.string.player_audio_output_named, externalRouteDescription) else stringResource(R.string.player_audio_output),
                 selected = externalRouteDescription != null,
                 onClick = onRoute,
                 modifier = Modifier.fillMaxSize(),
@@ -274,7 +277,7 @@ internal fun TransportControls(
         Box(Modifier.align(Alignment.TopCenter).offset(x = TransportActionSize / 2f + TransportDistance + 30.dp, y = bottomTop)
             .size(TransportActionSize)) {
             ControlTarget(
-                description = "待播清单",
+                description = stringResource(R.string.player_playing_next),
                 selected = queue,
                 onClick = toggleQueue,
                 modifier = Modifier.fillMaxSize(),
@@ -367,7 +370,7 @@ private fun SeekTrack(
             bar.isIndeterminate = buffering
             bar.max = durationSeconds.coerceAtLeast(1)
             if (!bar.isPressed) bar.progress = (progress * bar.max).toInt().coerceIn(0, bar.max)
-            bar.contentDescription = "播放进度 ${formatTransportTime((progress * durationSeconds * 1000.0).toLong())}，总时长 ${formatTransportTime(durationSeconds * 1000L)}"
+            bar.contentDescription = AppText.get(R.string.player_seek_progress, formatTransportTime((progress * durationSeconds * 1000.0).toLong()), formatTransportTime(durationSeconds * 1000L))
         },
     )
 }
@@ -382,7 +385,7 @@ private fun LiveRadioTrack(modifier: Modifier) {
             drawRoundRect(leftGradient, Offset.Zero, Size(size.width, size.height), radius)
         }
         Text(
-            "LIVE",
+            stringResource(R.string.player_live),
             Modifier.padding(horizontal = 10.dp),
             style = TextStyle(color = TransportSecondary, fontWeight = FontWeight.Bold, fontSize = 13.sp,
                 lineHeight = 15.6.sp).withLocalAmFont(),

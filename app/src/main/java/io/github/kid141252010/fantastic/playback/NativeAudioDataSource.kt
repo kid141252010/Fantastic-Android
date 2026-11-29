@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.net.Uri
 import androidx.media3.common.C
@@ -51,7 +52,7 @@ internal class NativeAudioDataSource(
     override fun open(dataSpec: DataSpec): Long {
         check(uri == null)
         val next = dataSpec.key?.let(requests::get)?.takeIf { it.uri == dataSpec.uri }
-            ?: throw IOException("找不到当前曲目的音源请求")
+            ?: throw IOException(BackendText.audioRequestMissing)
         if (request !== next) {
             request = next
             version = null
@@ -214,7 +215,7 @@ internal class NativeAudioDataSource(
             if (changed) throw AudioChanged()
         }
         val expected = audio?.sizeBytes?.takeIf { it > 0 }
-        if (expected != null && total >= 0 && expected != total) throw IOException("网易云音源长度与播放入口不一致")
+        if (expected != null && total >= 0 && expected != total) throw IOException(BackendText.neteaseLengthMismatch)
         return Version(body.address, total, body.etag, audio)
     }
 
@@ -230,7 +231,7 @@ internal class NativeAudioDataSource(
                 throw error
             }
             if (result == null) {
-                if (remaining > 0) throw EOFException("音源提前结束")
+                if (remaining > 0) throw EOFException(BackendText.audioEndedEarly)
                 return C.RESULT_END_OF_INPUT
             }
             this.offset = 0
@@ -336,7 +337,7 @@ internal class NativeAudioDataSource(
                                 if (left >= 0) left -= offset
                                 first = false
                             }
-                            if (left > 0) throw EOFException("音源提前结束")
+                            if (left > 0) throw EOFException(BackendText.audioEndedEarly)
                             if (left == 0L) it.cancel() // The DataSpec can end before the origin body does.
                         }
                     }
@@ -369,7 +370,7 @@ internal class NativeAudioDataSource(
         fun <T> onLoader(block: suspend CoroutineScope.() -> T): T = try {
             runBlocking(block = block)
         } catch (error: InterruptedException) {
-            throw InterruptedIOException("已取消音源读取").apply { initCause(error) }
+            throw InterruptedIOException(BackendText.audioReadCancelled).apply { initCause(error) }
         }
     }
 }

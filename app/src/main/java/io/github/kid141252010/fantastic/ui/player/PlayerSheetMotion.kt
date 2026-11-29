@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.ViewConfiguration
@@ -414,9 +417,9 @@ private fun PlayerSheetArtwork(
     val showMotion = bounds != null && artworkProgress > 0f && pane == PlayerPane.Cover
     val click = when {
         bounds == null || !chromeVisible || !unobscured -> Modifier.clearAndSetSemantics {}
-        progress == 0f -> Modifier.semantics { contentDescription = "打开正在播放" }
+        progress == 0f -> Modifier.semantics { contentDescription = AppText.get(R.string.player_open_now_playing) }
             .clickable(role = Role.Button, onClick = onOpen)
-        pane != PlayerPane.Cover -> Modifier.semantics { contentDescription = "专辑封面" }
+        pane != PlayerPane.Cover -> Modifier.semantics { contentDescription = AppText.get(R.string.player_album_artwork) }
             .clickable(role = Role.Button, onClick = onCover)
         else -> Modifier
     }

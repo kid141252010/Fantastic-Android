@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
@@ -39,8 +40,8 @@ internal class CachedAudioDataSource(
         val uri = dataSpec.uri
         val id = uri.encodedPath?.removePrefix("/")
         if (uri.encodedAuthority != CACHE_AUTHORITY || uri.encodedQuery != null || uri.encodedFragment != null ||
-            id == null || !PlaybackCache.FILE_ID.matches(id)) throw IOException("无效的播放缓存地址")
-        val acquired = cache.acquire(id) ?: throw IOException("播放缓存文件不存在或不完整")
+            id == null || !PlaybackCache.FILE_ID.matches(id)) throw IOException(BackendText.cacheUriInvalid)
+        val acquired = cache.acquire(id) ?: throw IOException(BackendText.cacheFileMissing)
         lease = acquired
         localUri = uri
         val source = FileDataSource()

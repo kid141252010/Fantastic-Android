@@ -47,7 +47,7 @@ class FantasticApi(private val prefs: Prefs) {
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
                 val body = r.body?.string().orEmpty()
-                if (body.isBlank()) throw IOException("HTTP ${r.code}：响应为空")
+                if (body.isBlank()) throw IOException(BackendText.httpEmpty(r.code))
                 json.decodeFromString(de, body)
             }
         }
@@ -84,7 +84,7 @@ class FantasticApi(private val prefs: Prefs) {
         val req = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            val payload = r.body?.string().orEmpty().ifBlank { throw IOException("歌词响应为空") }
+            val payload = r.body?.string().orEmpty().ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
             QqLyricsDocument(req.url, payload)
         }
     }

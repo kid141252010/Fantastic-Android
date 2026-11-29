@@ -34,6 +34,7 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.reportedAudioDetails
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
+import io.github.kid141252010.fantastic.data.BackendText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -285,7 +286,7 @@ internal class ApplePlaybackEngine(
             is ApplePlaybackInput.Downloaded -> startDownloaded(input.audio, serial)
             is ApplePlaybackInput.CachedAlac -> {
                 if (!input.entry.isCompleteAppleAlac || input.entry.key.trackId != selected.track.id) {
-                    publishError("Apple ALAC 缓存与当前曲目不匹配")
+                    publishError(BackendText.appleCacheSongMismatch)
                     return@onMain
                 }
                 activeSerial = serial
@@ -298,17 +299,17 @@ internal class ApplePlaybackEngine(
             }
             is ApplePlaybackInput.Online -> {
                 if (activeStorefront.isEmpty()) {
-                    publishError("Apple Music 国家无效")
+                    publishError(BackendText.appleCountryInvalid)
                     return@onMain
                 }
                 val normalized = SourceStatus.normalizeBaseUrl(input.server) ?: run {
-                    publishError("服务器地址无效")
+                    publishError(BackendText.serverInvalid)
                     return@onMain
                 }
                 activeServer = normalized
                 val key = PlaybackCacheKey.from(normalized, activeStorefront, Source.Apple, selected.track.id)
                 if (key == null) {
-                    publishError("Apple 播放来源无效")
+                    publishError(BackendText.applePlaybackSourceInvalid)
                     return@onMain
                 }
                 val profile = applePlaybackProfile(appContext, prefs, cache.appleNetwork(key))
@@ -341,7 +342,7 @@ internal class ApplePlaybackEngine(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        if (!closed && serial == requestSerial) publishError(error.message?.takeIf(String::isNotBlank) ?: "Apple 播放失败")
+                        if (!closed && serial == requestSerial) publishError(error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed)
                     }
                 }
             }
@@ -435,7 +436,7 @@ internal class ApplePlaybackEngine(
                         AlacFocusResult.GRANTED -> run.output.play()
                         AlacFocusResult.DELAYED -> Unit
                         AlacFocusResult.FAILED -> {
-                            publishError("音频焦点不可用")
+                            publishError(BackendText.audioFocusUnavailable)
                             return@onMain
                         }
                     }
@@ -520,7 +521,7 @@ internal class ApplePlaybackEngine(
         if (pin == null || pin.audio.fileId != audio.fileId) {
             pin?.close()
             Log.w("FantasticPlayback", "apple-download-open id=${audio.fileId.appleLogToken()} reason=unavailable")
-            publishError("离线文件不可用")
+            publishError(BackendText.offlineFileUnavailable)
             return
         }
         activeDownloadPin = pin
@@ -533,7 +534,7 @@ internal class ApplePlaybackEngine(
         requestJob = scope.launch {
             var preparedReader: AppleAlacFileReader? = null
             try {
-                val lease = pin.acquire() ?: throw IOException("离线文件不可用")
+                val lease = pin.acquire() ?: throw IOException(BackendText.offlineFileUnavailable)
                 when (val file = AppleAlacFileReader.openAudio(pin.audio.file, lease)) {
                     is AppleAudioFile.Alac -> {
                         preparedReader = file.reader
@@ -575,7 +576,7 @@ internal class ApplePlaybackEngine(
         durationMs: Long,
         serial: Long,
     ) {
-        val mime = format.sampleMimeType ?: throw IOException("离线音频格式无效")
+        val mime = format.sampleMimeType ?: throw IOException(BackendText.offlineAudioFormatInvalid)
         val item = MediaItem.Builder()
             .setMediaId("apple:${songs.getOrNull(occurrence)?.track?.id.orEmpty()}")
             .setUri(Uri.Builder().scheme("downloaded-audio").authority(audio.fileId).build())
@@ -636,7 +637,7 @@ internal class ApplePlaybackEngine(
             val message = when {
                 activeTrack?.variant?.widevine == true -> AppleWidevineCallback.LICENSE_REJECTED
                 audio != null -> downloadFailureMessage(error, audio)
-                else -> error.message?.takeIf(String::isNotBlank) ?: "Apple 播放失败"
+                else -> error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed
             }
             publishError(message)
         }
@@ -739,7 +740,7 @@ internal class ApplePlaybackEngine(
                             } else {
                                 val message = if (source is AlacSource.Downloaded)
                                     downloadFailureMessage(error, source.audio)
-                                else error.message?.takeIf(String::isNotBlank) ?: "ALAC 播放失败"
+                                else error.message?.takeIf(String::isNotBlank) ?: BackendText.alacPlaybackFailed
                                 publishError(message)
                             }
                         }
@@ -775,7 +776,7 @@ internal class ApplePlaybackEngine(
         var failure: Throwable? = null
         var normalEnd = false
         fun decodeFailure(message: String): Nothing {
-            if (source is AlacSource.Cached) throw AppleAlacCacheException("ALAC 缓存格式无效", IOException(message))
+            if (source is AlacSource.Cached) throw AppleAlacCacheException(BackendText.alacCacheFormatInvalid, IOException(message))
             throw IOException(message)
         }
         try {
@@ -783,11 +784,11 @@ internal class ApplePlaybackEngine(
             val opened = when (source) {
                 is AlacSource.Online -> AppleAlacStreamReader(source.source, this)
                 is AlacSource.Cached -> {
-                    val lease = cache.acquire(source.entry.fileId) ?: throw AppleAlacCacheException("ALAC 缓存读取失败")
+                    val lease = cache.acquire(source.entry.fileId) ?: throw AppleAlacCacheException(BackendText.alacCacheReadFailed)
                     AppleAlacFileReader.open(lease.file, lease)
                 }
                 is AlacSource.Downloaded -> preparedReader.getAndSet(null) ?: run {
-                    val lease = source.pin.acquire() ?: throw IOException("离线文件不可用")
+                    val lease = source.pin.acquire() ?: throw IOException(BackendText.offlineFileUnavailable)
                     AppleAlacFileReader.openKnownAlac(source.audio.file, lease)
                 }
             }
@@ -796,7 +797,7 @@ internal class ApplePlaybackEngine(
             if (source is AlacSource.Cached) {
                 val expected = maxOf(source.entry.durationMs, songs.getOrNull(occurrence)?.track?.durationMs ?: 0L)
                 if (expected > 10_000L && opened.durationMs + 5_000L < expected) {
-                    throw AppleAlacCacheException("ALAC 缓存格式无效", IOException("音源仅返回试听片段，未保存为完整歌曲"))
+                    throw AppleAlacCacheException(BackendText.alacCacheFormatInvalid, IOException(BackendText.previewOnly))
                 }
                 Log.i("FantasticPlayback", "apple-route id=${source.entry.key.trackId.appleLogToken()} " +
                     "occurrence=$currentUid request=$serial path=cache-alac file=${source.entry.fileId}")
@@ -817,16 +818,16 @@ internal class ApplePlaybackEngine(
                 return@supervisorScope
             }
             handle = AlacDecoder.openSafe(opened.cookie)
-            if (handle == 0L) decodeFailure("该曲目没有所选音质")
+            if (handle == 0L) decodeFailure(BackendText.alacQualityMissing)
             val channels = AlacDecoder.channels(handle)
             val sampleRate = AlacDecoder.sampleRate(handle)
             val bits = AlacDecoder.bits(handle)
             if (channels !in 1..8 || sampleRate <= 0 || bits != 16 && bits != 20 && bits != 24 && bits != 32) {
-                decodeFailure("ALAC 解码器初始化失败")
+                decodeFailure(BackendText.alacDecoderInitFailed)
             }
             val createdOutput = buildAlacOutput(sampleRate, channels, bits)
             output = createdOutput
-            if (requestAlacAudioFocus() == AlacFocusResult.FAILED) throw IOException("音频焦点不可用")
+            if (requestAlacAudioFocus() == AlacFocusResult.FAILED) throw IOException(BackendText.audioFocusUnavailable)
             // A delayed focus grant may overlap target I/O, but a denied grant must not fetch it.
             targetSeek = async { opened.seekTo(target) }
             val cacheFileId = (source as? AlacSource.Cached)?.entry?.fileId
@@ -843,7 +844,7 @@ internal class ApplePlaybackEngine(
             alacRun = currentRun
             if (cacheFileId != null) cache.pinCurrent(cacheFileId)
             // A user pause during target I/O may have abandoned the first focus request.
-            if (requestAlacAudioFocus() == AlacFocusResult.FAILED) throw IOException("音频焦点不可用")
+            if (requestAlacAudioFocus() == AlacFocusResult.FAILED) throw IOException(BackendText.audioFocusUnavailable)
             if (alacFocusDucked) createdOutput.setVolume(0.2f)
             publishAlacState(currentRun)
             awaitPlayWhenReady(serial, generation)
@@ -860,7 +861,7 @@ internal class ApplePlaybackEngine(
                 val decoderHandle = currentRun.handle
                 val pcm = withContext(Dispatchers.Default) { AlacDecoder.decodeSafe(decoderHandle, packet) }
                 if (pcm.isEmpty() || pcm.size % frameBytes != 0 || pcm.size / frameBytes > opened.maxBlock) {
-                    decodeFailure("ALAC 分片解码失败")
+                    decodeFailure(BackendText.alacSegmentDecodeFailed)
                 }
                 val frames = pcm.size / frameBytes
                 val skipped = minOf(skipFrames, frames.toLong()).toInt()
@@ -870,7 +871,7 @@ internal class ApplePlaybackEngine(
                     writeAlacPcm(currentRun, pcm, skipped, frames - skipped, direct)
                 }
             }
-            if (currentRun.submittedFrames == 0L) decodeFailure("ALAC 音频轨道为空")
+            if (currentRun.submittedFrames == 0L) decodeFailure(BackendText.appleAudioTrackEmpty)
             currentRun.sourceEnded = true
             // Source EOF is not output EOF: repeatedly drain the processors and platform output.
             while (true) {
@@ -1055,7 +1056,7 @@ internal class ApplePlaybackEngine(
         val sink = DefaultAudioSink.Builder(appContext)
             .setEnableFloatOutput(enableFloatOutput)
             .setAudioTrackBufferSizeProvider { minimum, _, _, frameSize, _, _, _ ->
-                if (minimum <= 0 || frameSize <= 0) throw IOException("ALAC AudioTrack 缓冲配置失败")
+                if (minimum <= 0 || frameSize <= 0) throw IOException(BackendText.alacBufferInvalid)
                 val bytes = maxOf(minimum, 32 * 1024)
                 val frames = Math.addExact(bytes, frameSize - 1) / frameSize
                 Math.multiplyExact(frames, frameSize)
@@ -1118,10 +1119,10 @@ internal class ApplePlaybackEngine(
                 continue
             }
             val consumed = direct.position() - before
-            if (consumed < 0 || consumed % frameBytes != 0) throw IOException("ALAC PCM 帧边界无效")
+            if (consumed < 0 || consumed % frameBytes != 0) throw IOException(BackendText.alacPcmFrameInvalid)
             if (consumed > 0) run.outputStarted = true
             if (handled) {
-                if (direct.hasRemaining()) throw IOException("ALAC PCM 输出未完整消费")
+                if (direct.hasRemaining()) throw IOException(BackendText.alacPcmUnconsumed)
                 run.submittedFrames = Math.addExact(run.submittedFrames, frames.toLong())
                 return
             }
@@ -1235,17 +1236,18 @@ internal class ApplePlaybackEngine(
     private fun downloadFailureMessage(error: Throwable, audio: OfflineAudio): String {
         Log.w("FantasticPlayback", "apple-download-error id=${audio.fileId.appleLogToken()} " +
             "type=${error.javaClass.simpleName}")
-        return buildString {
+        val details = buildString {
             var cause: Throwable? = error
             val seen = HashSet<Throwable>()
             while (cause != null && seen.add(cause)) {
-                if (isNotEmpty()) append("；")
-                append(cause.javaClass.simpleName)
-                cause.message?.takeIf(String::isNotBlank)?.let { append(": ").append(it) }
+                cause.message?.takeIf(String::isNotBlank)?.let {
+                    if (isNotEmpty()) append("；")
+                    append(it)
+                }
                 cause = cause.cause
             }
-            if (isEmpty()) append("离线音频播放失败")
         }
+        return if (details.isEmpty()) BackendText.offlineAudioPlaybackFailed else "${BackendText.offlineAudioPlaybackFailed}: $details"
     }
 
 
@@ -1271,7 +1273,7 @@ internal class ApplePlaybackEngine(
                         activeServer = ""
                         cancelActive(releasePlayer = true)
                         _state.value = _state.value.copy(connected = false, isPlaying = false, playWhenReady = false,
-                            buffering = false, error = "服务器已更改，点按播放重新连接")
+                            buffering = false, error = BackendText.serverChanged)
                     }
                     return@launch
                 }
@@ -1283,8 +1285,9 @@ internal class ApplePlaybackEngine(
         activeCacheSource = null
         cancelActive(releasePlayer = true)
         activeSerial = -1L
+        val displayMessage = if (message == AppleWidevineCallback.LICENSE_REJECTED) BackendText.licenseRejected else message
         _state.value = _state.value.copy(connected = false, isPlaying = false, playWhenReady = false,
-            buffering = false, error = message)
+            buffering = false, error = displayMessage)
     }
 
     private fun cancelActive(releasePlayer: Boolean) {
@@ -1367,6 +1370,6 @@ internal class ApplePlaybackEngine(
 
     private companion object {
         val CACHE_GROUP = Regex("[A-Za-z0-9._-]{1,128}")
-        val CACHE_QUALITIES = Prefs.APPLE_QUALITIES.mapTo(hashSetOf()) { it.first }
+        val CACHE_QUALITIES = Prefs.APPLE_QUALITIES.mapTo(hashSetOf()) { it.id }
     }
 }

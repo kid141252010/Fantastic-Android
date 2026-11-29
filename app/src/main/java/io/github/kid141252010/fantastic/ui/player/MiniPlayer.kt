@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -60,7 +63,7 @@ internal fun MiniPlayer(
         modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().height(Dimens.MiniPlayerHeight)
             .graphicsLayer { alpha = sheetFrame.value.miniAlpha }
             .then(dragModifier)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "打开正在播放", onClick = onOpen),
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.player_open_now_playing), onClick = onOpen),
     ) {
         Row(
             Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp),
@@ -73,7 +76,7 @@ internal fun MiniPlayer(
                         style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium).withUserFontWeight(FontWeightRole.Title),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (state.error != null) {
-                        Text("播放失败：${state.error}", fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
+                        Text(stringResource(R.string.player_playback_failed, state.error.orEmpty()), fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else {
                         Text(state.artist, fontSize = 12.sp, color = secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -84,12 +87,12 @@ internal fun MiniPlayer(
                 contentAlignment = Alignment.Center) {
                 val paused = !state.playWhenReady || state.ended || state.error != null
                 val symbol = if (paused) PlayerSymbol.MiniPlay else PlayerSymbol.MiniPause
-                PlayerGlyph(symbol, if (paused) "播放" else "暂停", primary, Modifier.size(symbol.intrinsicSize))
+                PlayerGlyph(symbol, if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause), primary, Modifier.size(symbol.intrinsicSize))
             }
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(32.dp).clickable(enabled = enabled && state.hasNext, role = Role.Button, onClick = player::next)
                 .padding(1.dp), contentAlignment = Alignment.Center) {
-                PlayerGlyph(PlayerSymbol.MiniNext, "下一首", if (state.hasNext) primary else secondary,
+                PlayerGlyph(PlayerSymbol.MiniNext, stringResource(R.string.player_next), if (state.hasNext) primary else secondary,
                     Modifier.size(PlayerSymbol.MiniNext.intrinsicSize))
             }
         }

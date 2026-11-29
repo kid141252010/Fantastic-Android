@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import androidx.compose.ui.res.stringResource
+
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,7 @@ import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.SongCreditSection
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.localizedRoles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
@@ -55,7 +59,7 @@ internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: ()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("歌曲制作信息") },
+        title = { Text(stringResource(R.string.player_credits)) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -63,10 +67,10 @@ internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: ()
             ) {
                 if (hit.title.isNotBlank()) Text(hit.title, style = MaterialTheme.typography.titleMedium)
                 when (val state = credits) {
-                    SongCreditsState.Loading -> Text("正在加载制作信息…")
-                    SongCreditsState.Failed -> Text("暂时无法加载制作信息")
+                    SongCreditsState.Loading -> Text(stringResource(R.string.player_credits_loading))
+                    SongCreditsState.Failed -> Text(stringResource(R.string.player_credits_failed))
                     is SongCreditsState.Loaded -> {
-                        if (state.sections.isEmpty()) Text("暂无歌曲制作信息")
+                        if (state.sections.isEmpty()) Text(stringResource(R.string.player_credits_empty))
                         for (section in state.sections) {
                             if (!section.title.isNullOrBlank()) {
                                 Text(
@@ -80,7 +84,7 @@ internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: ()
                                     Text(entry.name, style = MaterialTheme.typography.bodyMedium)
                                     if (entry.roles.isNotEmpty()) {
                                         Text(
-                                            entry.roles.joinToString(", "),
+                                            entry.localizedRoles().joinToString(", "),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -92,6 +96,6 @@ internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: ()
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.player_close)) } },
     )
 }

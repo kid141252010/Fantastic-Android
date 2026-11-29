@@ -25,7 +25,7 @@ class QqApi(private val api: FantasticApi) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     suspend fun search(query: String, type: String, limit: Int = 30, offset: Int = 0): Page {
-        require(type in setOf("song", "album", "artist", "playlist", "mv")) { "Invalid QQ search kind" }
+        require(type in setOf("song", "album", "artist", "playlist", "mv")) { BackendText.qqSearchKindInvalid }
         val pageSize = limit.coerceIn(1, 100)
         val pageOffset = offset.coerceIn(0, 10_000)
         val response = getJson("/qq/search?${params(mapOf("q" to query, "type" to type, "limit" to pageSize.toString(), "offset" to pageOffset.toString()))}")
@@ -64,7 +64,7 @@ class QqApi(private val api: FantasticApi) {
             .addQueryParameter("data", payload.toString())
             .build()
         val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
-        val invalid = "Invalid QQ song credits response"
+        val invalid = BackendText.qqCreditsResponseInvalid
         val root = try {
             getJson(request)
         } catch (error: InvalidJsonObject) {
@@ -120,18 +120,18 @@ class QqApi(private val api: FantasticApi) {
         api.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body?.string().orEmpty()
-            if (body.isBlank()) throw IOException("HTTP ${response.code}：响应为空")
+            if (body.isBlank()) throw IOException(BackendText.qqHttpResponseEmpty(response.code))
             json.parseToJsonElement(body) as? JsonObject ?: throw InvalidJsonObject()
         }
     }
 
-    private class InvalidJsonObject : IOException("Invalid QQ response")
+    private class InvalidJsonObject : IOException(BackendText.qqResponseInvalid)
 
     private fun JsonObject.hasSuccessCode(): Boolean =
         (this["code"] as? JsonPrimitive)?.let { !it.isString && it.intOrNull == 0 } == true
 
     private fun page(limit: Int, offset: Int) = params(mapOf("limit" to limit.coerceIn(1, 100).toString(), "offset" to offset.coerceIn(0, 10_000).toString()))
-    private fun mid(value: String): String = value.takeIf { it.matches(Regex("[0-9A-Za-z]{1,32}")) } ?: throw IllegalArgumentException("Invalid QQ media id")
+    private fun mid(value: String): String = value.takeIf { it.matches(Regex("[0-9A-Za-z]{1,32}")) } ?: throw IllegalArgumentException(BackendText.qqMediaIdInvalid)
     private fun params(items: Map<String, String>) = items.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }
     private fun enc(value: String) = URLEncoder.encode(value, Charsets.UTF_8.name())
     private fun JsonObject.long(key: String): Long = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull ?: 0

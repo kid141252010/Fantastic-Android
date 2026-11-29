@@ -35,23 +35,23 @@ object SourceStatus {
     /** Follows no redirects so a status check can only contact the entered server. */
     suspend fun wrapper(client: OkHttpClient, baseUrl: String): Wrapper = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(baseUrl)?.toHttpUrlOrNull()
-            ?: throw IOException("服务器地址无效；请输入不含账号、查询参数或片段的 HTTP(S) 地址")
+            ?: throw IOException(BackendText.serverInvalidDetails)
         val statusUrl: HttpUrl = base.newBuilder().addPathSegment("status").build()
         val request = Request.Builder().url(statusUrl).get().build()
         val directClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
         directClient.newCall(request).execute().use { response ->
             val payload = try {
                 json.parseToJsonElement(response.body?.string().orEmpty()) as? kotlinx.serialization.json.JsonObject
-                    ?: throw IOException("状态响应不是 JSON 对象")
+                    ?: throw IOException(BackendText.stateJsonObject)
             } catch (e: Exception) {
-                throw IOException("HTTP ${response.code}，状态响应不是有效 JSON", e)
+                throw IOException(BackendText.stateJsonInvalid(response.code), e)
             }
             val code = (payload["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
             val rawMessage = (payload["msg"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             val rawRegions = payload["regions"] as? kotlinx.serialization.json.JsonArray
             val message = rawMessage?.takeIf { it.isNotBlank() }?.filter { it >= ' ' && it != '\u007f' }
-                ?.replace(Regex("(?i)https?://\\S+"), "[地址已隐藏]")
-                ?.replace(Regex("(?i)(bearer\\s+)\\S+")) { "${it.groupValues[1]}[已隐藏]" }
+                ?.replace(Regex("(?i)https?://\\S+"), BackendText.addressRedacted)
+                ?.replace(Regex("(?i)(bearer\\s+)\\S+")) { "${it.groupValues[1]}${BackendText.credentialRedacted}" }
                 ?.take(120)
                 ?: "HTTP ${response.code}"
             val regions = rawRegions.orEmpty().mapNotNull { value ->

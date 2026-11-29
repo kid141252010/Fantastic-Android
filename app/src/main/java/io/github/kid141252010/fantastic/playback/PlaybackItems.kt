@@ -101,7 +101,7 @@ internal fun Source.validSongId(id: String): Boolean = when (this) {
     Source.Apple, Source.Netease -> numericSongId.matches(id) && id.toLongOrNull() != null
 }
 
-internal val Source.qualities: List<Pair<String, String>> get() = when (this) {
+internal val Source.qualities: List<io.github.kid141252010.fantastic.data.QualityOption> get() = when (this) {
     Source.QQ -> Prefs.QQ_QUALITIES
     Source.Netease -> Prefs.NETEASE_QUALITIES
     Source.Apple -> Prefs.APPLE_QUALITIES

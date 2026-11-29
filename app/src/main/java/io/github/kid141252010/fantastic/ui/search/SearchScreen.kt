@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.annotation.StringRes
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusManager
@@ -60,8 +62,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
+import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.AppleStorefront
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.SearchCatalog
@@ -81,23 +84,30 @@ import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.ui.Dimens
 import io.github.kid141252010.fantastic.ui.GlassSheet
 import io.github.kid141252010.fantastic.ui.LocalBarsPadding
+import io.github.kid141252010.fantastic.ui.MediaActionContent
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.playback.PlayerState
-import io.github.kid141252010.fantastic.ui.MediaActionContent
+import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+private data class SearchTab(val kind: SearchCatalog.Kind?, @StringRes val labelRes: Int)
 private val searchTabs = listOf(
-    null to "综合", SearchCatalog.Kind.Artist to "艺人", SearchCatalog.Kind.Album to "专辑",
-    SearchCatalog.Kind.Song to "歌曲", SearchCatalog.Kind.Playlist to "歌单", SearchCatalog.Kind.Video to "音乐视频",
+    SearchTab(null, R.string.catalog_kind_all), SearchTab(SearchCatalog.Kind.Artist, R.string.catalog_kind_artist),
+    SearchTab(SearchCatalog.Kind.Album, R.string.catalog_kind_album), SearchTab(SearchCatalog.Kind.Song, R.string.catalog_kind_song),
+    SearchTab(SearchCatalog.Kind.Playlist, R.string.catalog_kind_playlist), SearchTab(SearchCatalog.Kind.Video, R.string.catalog_kind_video),
 )
-private val sources = listOf(Source.Apple to "Apple Music", Source.QQ to "QQ 音乐", Source.Netease to "网易云")
+private data class SearchSource(val source: Source, @StringRes val labelRes: Int)
+private val sources = listOf(
+    SearchSource(Source.Apple, R.string.catalog_source_apple), SearchSource(Source.QQ, R.string.catalog_source_qq),
+    SearchSource(Source.Netease, R.string.catalog_source_netease),
+)
 
 private class SearchResults(
     initialItems: List<CatalogHit> = emptyList(),
@@ -153,6 +163,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     }
     val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy(OfflineDownload::key) }
     val focus = LocalFocusManager.current
+    val searchQueryDescription = stringResource(R.string.catalog_search_query_description)
+    val regionDescription = stringResource(R.string.catalog_search_region, storefront.uppercase())
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
     LaunchedEffect(rootNavigationRequest) {
         if (handledRootNavigationRequest != rootNavigationRequest) {
@@ -180,7 +192,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                         "song" -> SearchCatalog.Kind.Song
                         else -> null
                     } ?: return@mapNotNull null
-                    SearchCatalog.Group(group.kind, group.title, kind, group.items)
+                    SearchCatalog.Group(group.kind, kind.title, kind, group.items)
                 }
                 result.groups = groups
                 result.failures = emptyList()
@@ -208,7 +220,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            result.error = e.message ?: "请检查 Fantastic 服务器连接"
+            result.error = e.message ?: AppText.get(R.string.catalog_server_connection)
         } finally {
             result.busy = false
         }
@@ -229,7 +241,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     Column(Modifier.fillMaxSize().imePadding()) {
         if (!editing && term.isEmpty()) {
             Text(
-                "搜索",
+                stringResource(R.string.catalog_search_title),
                 Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
                 style = MaterialTheme.typography.headlineLarge,
             )
@@ -246,12 +258,12 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 expanded = editing,
                 onExpandedChange = { if (!it) focus.clearFocus() },
                 modifier = Modifier.fillMaxWidth().onFocusChanged { editing = it.isFocused }
-                    .semantics { contentDescription = "搜索关键词" },
-                placeholder = { Text("艺人、歌曲、专辑及更多内容", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    .semantics { contentDescription = searchQueryDescription },
+                placeholder = { Text(stringResource(R.string.catalog_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = {
                     if (editing || query.isNotEmpty()) {
                         IconButton(onClick = { query = ""; kind = null; focus.clearFocus() }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回搜索")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.catalog_search_back))
                         }
                     } else Icon(Icons.Rounded.Search, contentDescription = null)
                 },
@@ -259,14 +271,14 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = ""; kind = null }) {
-                                Icon(Icons.Rounded.Close, "清除搜索")
+                                Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear))
                             }
                         }
                         if (source == Source.Apple && !librarySelected) {
                             Box {
                                 TextButton(
                                     onClick = { focus.clearFocus(); regionsOpen = true },
-                                    modifier = Modifier.semantics { contentDescription = "Apple Music 搜索地区：${storefront.uppercase()}" },
+                                    modifier = Modifier.semantics { contentDescription = regionDescription },
                                 ) {
                                     Text(storefront.uppercase())
                                     Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
@@ -274,19 +286,19 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 DropdownMenu(expanded = regionsOpen, onDismissRequest = { regionsOpen = false }) {
                                     if (sortedStorefronts.isEmpty()) {
                                         DropdownMenuItem(
-                                            text = { Text(if (regions.loading || regions.refreshingServer == server) "正在读取地区…" else "地区列表不可用，请到设置刷新") },
+                                            text = { Text(if (regions.loading || regions.refreshingServer == server) stringResource(R.string.catalog_region_loading) else stringResource(R.string.catalog_region_unavailable)) },
                                             onClick = {}, enabled = false,
                                         )
                                     } else {
                                         if (wrapperRegions == null) {
-                                            DropdownMenuItem(text = { Text("wrapper 支持状态未知") }, onClick = {}, enabled = false)
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.catalog_region_wrapper_unknown)) }, onClick = {}, enabled = false)
                                         }
                                         if (storefronts?.none { it.id == storefront } == true) {
-                                            DropdownMenuItem(text = { Text("当前地区不在地区列表中") }, onClick = {}, enabled = false)
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.catalog_region_not_listed)) }, onClick = {}, enabled = false)
                                         }
                                         sortedStorefronts.forEach { region ->
                                             DropdownMenuItem(
-                                                text = { Text("${region.id.uppercase()} · ${region.name}" + if (region.id in wrapperRegions.orEmpty()) " · wrapper 支持" else "") },
+                                                text = { Text(if (region.id in wrapperRegions.orEmpty()) stringResource(R.string.catalog_region_option_wrapper, region.id.uppercase(), region.name) else stringResource(R.string.catalog_region_option, region.id.uppercase(), region.name)) },
                                                 modifier = Modifier.semantics { selected = region.id == storefront },
                                                 trailingIcon = if (region.id == storefront) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                                                 onClick = {
@@ -305,18 +317,18 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(horizontal = Dimens.Page, vertical = 4.dp)) {
-            sources.forEachIndexed { index, (choice, title) ->
+            sources.forEachIndexed { index, option ->
                 SegmentedButton(
-                    selected = !librarySelected && source == choice,
+                    selected = !librarySelected && source == option.source,
                     onClick = {
-                        if (choice == Source.Netease && kind == SearchCatalog.Kind.Video) kind = null
+                        if (option.source == Source.Netease && kind == SearchCatalog.Kind.Video) kind = null
                         regionsOpen = false
                         librarySelected = false
-                        source = choice
+                        source = option.source
                     },
                     shape = SegmentedButtonDefaults.itemShape(index, sources.size + 1),
                     icon = {},
-                ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ) { Text(stringResource(option.labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             SegmentedButton(
                 selected = librarySelected,
@@ -327,20 +339,20 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 },
                 shape = SegmentedButtonDefaults.itemShape(sources.size, sources.size + 1),
                 icon = {},
-            ) { Text("资料库", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ) { Text(stringResource(R.string.catalog_library_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (term.isNotEmpty()) {
             val tabs = remember(source, librarySelected) {
-                searchTabs.filter { (librarySelected || source != Source.Netease || it.first != SearchCatalog.Kind.Video) &&
-                    (!librarySelected || it.first in setOf(null, SearchCatalog.Kind.Artist, SearchCatalog.Kind.Album, SearchCatalog.Kind.Song)) }
+                searchTabs.filter { (librarySelected || source != Source.Netease || it.kind != SearchCatalog.Kind.Video) &&
+                    (!librarySelected || it.kind in setOf(null, SearchCatalog.Kind.Artist, SearchCatalog.Kind.Album, SearchCatalog.Kind.Song)) }
             }
-            val selected = tabs.indexOfFirst { it.first == kind }.coerceAtLeast(0)
+            val selected = tabs.indexOfFirst { it.kind == kind }.coerceAtLeast(0)
             SecondaryScrollableTabRow(selectedTabIndex = selected, edgePadding = Dimens.Page) {
-                tabs.forEach { (filter, label) ->
+                tabs.forEach { tab ->
                     Tab(
-                        selected = filter == kind,
-                        onClick = { kind = filter; focus.clearFocus() },
-                        text = { Text(label, maxLines = 1) },
+                        selected = tab.kind == kind,
+                        onClick = { kind = tab.kind; focus.clearFocus() },
+                        text = { Text(stringResource(tab.labelRes), maxLines = 1) },
                     )
                 }
             }
@@ -358,10 +370,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 if (librarySelected && librarySnapshot.loading) item("library-loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                 } else if (librarySelected && term.isEmpty()) item("library-prompt") {
-                    Md3EmptyState("搜索资料库", "输入关键词查找已保存的歌曲、艺人和专辑。", icon = Icons.Rounded.Search)
+                    Md3EmptyState(stringResource(R.string.catalog_library_search_title), stringResource(R.string.catalog_library_search_message), icon = Icons.Rounded.Search)
                 }
                 if (!librarySelected && editing && result.suggestions.isNotEmpty()) {
-                    item("suggestions") { Md3MediaSectionHeader("搜索建议") }
+                    item("suggestions") { Md3MediaSectionHeader(stringResource(R.string.catalog_search_suggestions)) }
                     items(result.suggestions, key = { "suggestion:${it.hit?.source}:${it.hit?.kind}:${it.hit?.id}:${it.query}" }) { suggestion ->
                         val hit = suggestion.hit
                         if (hit?.track != null) {
@@ -372,7 +384,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                             Md3MediaRow(
                                 title = suggestion.title,
                                 subtitle = hit?.let {
-                                    listOf(searchKindLabel(it.kind), it.subtitle).filter(String::isNotBlank).distinct().joinToString(" · ")
+                                    listOf(stringResource(searchKindLabelRes(it.kind)), it.subtitle).filter(String::isNotBlank).distinct().joinToString(" · ")
                                 }.orEmpty(),
                                 leading = {
                                     if (hit == null) Icon(Icons.Rounded.Search, contentDescription = null)
@@ -399,7 +411,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                         item(key = "group-title:${group.key}") {
                             Md3MediaSectionHeader(group.title) {
                                 if (group.kind != null && (group.items.size > previewLimit || group.next != null)) {
-                                    TextButton(onClick = { kind = group.kind; focus.clearFocus() }) { Text("查看全部") }
+                                    TextButton(onClick = { kind = group.kind; focus.clearFocus() }) { Text(stringResource(R.string.catalog_see_all)) }
                                 }
                             }
                         }
@@ -411,8 +423,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     }
                     items(result.failures, key = { "failure:${it.kind.id}" }) { failure ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${failure.kind.title}搜索失败：${failure.message}", Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                            TextButton(enabled = !result.busy, onClick = { result.pageRequest++ }) { Text("重试") }
+                            Text(stringResource(R.string.catalog_source_search_failed, failure.kind.title, failure.message), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                            TextButton(enabled = !result.busy, onClick = { result.pageRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
                         }
                     }
                 } else {
@@ -423,21 +435,21 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     }
                 }
                 if (librarySelected && librarySnapshot.persistenceError && result.loaded && result.groups.isEmpty()) item("library-error") {
-                    Md3EmptyState("资料库暂不可用", "本地资料库读取遇到问题。", icon = Icons.Rounded.ErrorOutline)
+                    Md3EmptyState(stringResource(R.string.catalog_library_unavailable_title), stringResource(R.string.catalog_library_unavailable_message), icon = Icons.Rounded.ErrorOutline)
                 }
                 val noResults = if (kind == null) result.groups.isEmpty() && result.failures.isEmpty() else result.items.isEmpty()
                 val error = result.error
                 if (result.busy) item("loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                 } else if (error != null) item("error") {
-                    Md3EmptyState("搜索失败", error, icon = Icons.Rounded.ErrorOutline) {
-                        FilledTonalButton(onClick = { result.pageRequest++ }) { Text("重试") }
+                    Md3EmptyState(stringResource(R.string.catalog_search_failed_title), error, icon = Icons.Rounded.ErrorOutline) {
+                        FilledTonalButton(onClick = { result.pageRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
                     }
                 } else if (result.loaded && noResults && !(librarySelected && librarySnapshot.persistenceError)) item("empty") {
-                    Md3EmptyState("没有搜索结果", "试试其他关键词或音乐来源。", icon = Icons.Rounded.Search)
+                    Md3EmptyState(stringResource(R.string.catalog_no_search_results_title), stringResource(R.string.catalog_no_search_results_message), icon = Icons.Rounded.Search)
                 } else if (kind != null && result.next != null) item("more") {
                     FilledTonalButton(onClick = { result.pageRequest++ }, modifier = Modifier.padding(Dimens.Page)) {
-                        Text("加载更多")
+                        Text(stringResource(R.string.catalog_load_more))
                     }
                 }
             }
@@ -468,7 +480,7 @@ private fun SearchHitRow(
     val subtitle = if (track != null) {
         if (librarySelected) track.source.librarySubtitle(track.artist, showLibrarySources) else track.artist
     } else {
-        val type = searchKindLabel(hit.kind)
+        val type = stringResource(searchKindLabelRes(hit.kind))
         val details = if (librarySelected) hit.source.librarySubtitle(hit.subtitle, showLibrarySources) else hit.subtitle
         listOf(type, details).filter { it.isNotBlank() }.distinct().joinToString(" · ")
     }
@@ -478,12 +490,9 @@ private fun SearchHitRow(
             track.country.normalizedAppleCountry() ?: storefront.normalizedAppleCountry() else null
         val download = downloadsByTrack[track.mediaId]?.takeIf { country == null || it.storefront == country }
         val downloadLabel = when (download?.status) {
-            DownloadStatus.Queued -> "等待下载"
-            DownloadStatus.Downloading -> download?.percent?.let { "正在下载 $it%" } ?: "正在下载"
-            DownloadStatus.Ready -> "已下载"
-            DownloadStatus.Failed -> "下载失败"
-            DownloadStatus.Cancelled -> "已取消"
+            DownloadStatus.Downloading -> download?.percent?.let { stringResource(R.string.catalog_downloading_percent, it) } ?: download?.status?.label.orEmpty()
             null -> null
+            else -> download?.status?.label
         }
         AmSongRow(
             title = hit.title,
@@ -554,13 +563,14 @@ private fun SearchHitRow(
     }
 }
 
-private fun searchKindLabel(kind: String): String = when (kind.lowercase()) {
-    "song", "songs" -> "歌曲"
-    "album", "albums" -> "专辑"
-    "artist", "artists" -> "艺人"
-    "playlist", "playlists" -> "歌单"
-    "music-video", "music-videos", "mv" -> "音乐视频"
-    else -> "详情"
+@StringRes
+private fun searchKindLabelRes(kind: String): Int = when (kind.lowercase()) {
+    "song", "songs" -> R.string.catalog_kind_song
+    "album", "albums" -> R.string.catalog_kind_album
+    "artist", "artists" -> R.string.catalog_kind_artist
+    "playlist", "playlists" -> R.string.catalog_kind_playlist
+    "music-video", "music-videos", "mv" -> R.string.catalog_kind_video
+    else -> R.string.catalog_kind_details
 }
 
 

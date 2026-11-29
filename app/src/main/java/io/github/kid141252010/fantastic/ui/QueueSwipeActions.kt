@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -65,8 +68,8 @@ internal fun queueSwipeActions(canEditQueue: Boolean, canAddToQueueSection: Bool
 
 internal val QueueInsertion.swipeLabel: String
     get() = when (this) {
-        QueueInsertion.AddToQueue -> "添加到队列"
-        QueueInsertion.PlayNext -> "插播"
+        QueueInsertion.AddToQueue -> AppText.get(R.string.player_add_queue)
+        QueueInsertion.PlayNext -> AppText.get(R.string.player_play_next)
     }
 
 internal val LocalQueueSwipeCoordinator = staticCompositionLocalOf { QueueSwipeCoordinator() }
