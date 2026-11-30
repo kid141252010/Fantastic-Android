@@ -3,6 +3,7 @@ import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 import io.github.kid141252010.fantastic.data.ProviderAudioException
 import io.github.kid141252010.fantastic.data.ProviderAudioStage
@@ -180,7 +181,7 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                         if (range != null) header("Range", "bytes=${range.first}-${range.last ?: ""}")
                         if (etag != null) header("If-Range", etag)
                         if (BuildConfig.DEBUG) tag(AudioTrace::class.java, AudioTrace(
-                            "${if (downloading) "download" else "play"#$number $source:$id $quality ${current.stage} ${current.url.host} " +
+                            "${if (downloading) "download" else "play"}#$number $source:$id $quality ${current.stage} ${current.url.host} " +
                                 (range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full"),
                             source.name, id, quality, current.stage.name, current.url.host,
                             range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full",
