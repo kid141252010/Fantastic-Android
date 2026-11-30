@@ -3,6 +3,7 @@ package io.github.kid141252010.fantastic.data
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -62,7 +63,7 @@ import kotlin.coroutines.resumeWithException
  * playlist_detail,song_detail,song_url_v1}.js and util/{option,request,crypto,config}.
  * VIP expiry comes from account-level associator/musicPackage, never profile or song flags.
  */
-internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderAccountClient {
+internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebPhoneAccountClient {
     override val provider = MusicProvider.Netease
 
     // A separate client prevents ambient service cookies, interceptors, redirects or public caching.
@@ -80,76 +81,84 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private val loginMutex = Mutex()
     private val loginStateLock = Any()
     private var pendingLogin: PendingLogin? = null
+    private var pendingWebLogin: PendingWebLogin? = null
     private val xeapiMutex = Mutex()
     private var xeapiState: XeapiState? = null
 
     override suspend fun beginLogin(): ProviderQrChallenge = withContext(Dispatchers.IO) {
-        loginMutex.withLock {
-            val initialGeneration = store.generation(provider)
-            synchronized(loginStateLock) { pendingLogin = null }
-            val cookies = CookieBundle().apply {
-                // Private API compatibility values, not device identifiers collected from Android.
-                seed("os", "android")
-                seed("osver", Build.VERSION.RELEASE)
-                seed("appver", "8.20.20.231215173437")
-                seed("channel", "netease")
-                seed("deviceId", UUID.randomUUID().toString().replace("-", ""))
-                seed("__remember_me", "true")
+        loginOperation("qr_create") {
+            loginMutex.withLock {
+                val initialGeneration = store.generation(provider)
+                synchronized(loginStateLock) { pendingLogin = null; pendingWebLogin = null }
+                val cookies = CookieBundle().apply { seed("__remember_me", "true") }
+                // QR is a browser authorization flow, not an Android device impersonation.
+                val response = request(
+                    "/api/login/qrcode/unikey",
+                    buildJsonObject { put("type", 1); put("noCheckToken", true) },
+                    cookies, Mode.Weapi,
+                ).successful()
+                val key = response.text("unikey")
+                if (!KEY_PATTERN.matches(key)) protocolError()
+                val chainId = "v1_unknown-${random.nextInt(1_000_000)}_web_login_${System.currentTimeMillis()}"
+                currentCoroutineContext().ensureActive()
+                if (store.generation(provider) != initialGeneration) loginExpired("qr_create")
+                synchronized(loginStateLock) { pendingLogin = PendingLogin(key, chainId, cookies, initialGeneration) }
+                ProviderQrChallenge(
+                    provider = provider,
+                    id = key,
+                    qrContent = WEB.newBuilder().encodedPath("/st/platform/scanlogin")
+                        .addQueryParameter("codekey", key).addQueryParameter("chainId", chainId)
+                        .addQueryParameter("hdw_device", "web").addQueryParameter("hdw_appid", "web")
+                        .addQueryParameter("hitExp", "1").build().toString(),
+                )
             }
-            val response = request(
-                "/api/login/qrcode/unikey", buildJsonObject { put("type", 3) }, cookies, Mode.Eapi,
-            ).successful()
-            val key = response.text("unikey")
-            if (!KEY_PATTERN.matches(key)) protocolError()
-            currentCoroutineContext().ensureActive()
-            synchronized(loginStateLock) { pendingLogin = PendingLogin(key, cookies, initialGeneration) }
-            ProviderQrChallenge(
-                provider = provider,
-                id = key,
-                qrContent = WEB.newBuilder().addPathSegment("login").addQueryParameter("codekey", key).build().toString(),
-            )
         }
     }
 
     override suspend fun pollLogin(challengeId: String): ProviderLoginPoll = withContext(Dispatchers.IO) {
-        loginMutex.withLock {
-            require(KEY_PATTERN.matches(challengeId)) { "Invalid NetEase QR challenge" }
-            val pending = synchronized(loginStateLock) { pendingLogin?.takeIf { it.key == challengeId } }
-                ?: return@withLock ProviderLoginPoll.Expired
-            // Unlike the upstream QR-check catch, network/protocol failures propagate; they cannot
-            // reference an out-of-scope response or be mistaken for an authorized login.
-            val response = request(
-                "/api/login/qrcode/client/login",
-                buildJsonObject { put("key", challengeId); put("type", 3) },
-                pending.cookies,
-                Mode.Eapi,
-            )
-            if (synchronized(loginStateLock) { pendingLogin !== pending }) return@withLock ProviderLoginPoll.Expired
-            when (response.code()) {
-                800 -> {
+        loginOperation("qr_poll") {
+            loginMutex.withLock {
+                if (!KEY_PATTERN.matches(challengeId)) loginInvalid("qr_poll")
+                val pending = synchronized(loginStateLock) { pendingLogin?.takeIf { it.key == challengeId } }
+                    ?: return@withLock ProviderLoginPoll.Expired
+                if (store.generation(provider) != pending.initialGeneration) {
                     synchronized(loginStateLock) { if (pendingLogin === pending) pendingLogin = null }
-                    ProviderLoginPoll.Expired
+                    return@withLock ProviderLoginPoll.Expired
                 }
-                801 -> ProviderLoginPoll.Waiting
-                802 -> ProviderLoginPoll.Scanned
-                803 -> {
-                    requireAuthenticationCookie(pending.cookies)
-                    val identity = validateIdentity(pending.cookies)
-                    currentCoroutineContext().ensureActive()
-                    val session = ProviderAccountSession(
-                        provider = provider,
-                        accountId = identity.id,
-                        displayName = identity.name,
-                        credentials = mapOf(COOKIE_KEY to pending.cookies.encode()),
-                        membership = MembershipState.Unknown,
-                    )
-                    val summary = synchronized(loginStateLock) {
-                        if (pendingLogin !== pending) return@withLock ProviderLoginPoll.Expired
-                        store.saveIfGeneration(session, pending.initialGeneration).also { pendingLogin = null }
+                val response = request(
+                    "/api/login/qrcode/client/login",
+                    buildJsonObject {
+                        put("key", challengeId); put("type", 1); put("noCheckToken", true)
+                        // The official browser also permits an unavailable device token; never invent one.
+                        put("ydDeviceToken", "")
+                    },
+                    pending.cookies, Mode.Weapi, pending.chainId,
+                )
+                if (synchronized(loginStateLock) { pendingLogin !== pending } ||
+                    store.generation(provider) != pending.initialGeneration) return@withLock ProviderLoginPoll.Expired
+                when (response.code()) {
+                    800 -> {
+                        synchronized(loginStateLock) { if (pendingLogin === pending) pendingLogin = null }
+                        ProviderLoginPoll.Expired
                     }
-                    ProviderLoginPoll.Complete(summary)
+                    801 -> ProviderLoginPoll.Waiting
+                    802 -> ProviderLoginPoll.Scanned
+                    803 -> loginOperation("qr_identity") identity@ {
+                        requireAuthenticationCookie(pending.cookies)
+                        val identity = validateIdentity(pending.cookies)
+                        val context = currentCoroutineContext()
+                        synchronized(loginStateLock) {
+                            context.ensureActive()
+                            if (pendingLogin !== pending || store.generation(provider) != pending.initialGeneration) {
+                                return@identity ProviderLoginPoll.Expired
+                            }
+                            val summary = store.saveIfGeneration(loginSession(identity, pending.cookies), pending.initialGeneration)
+                            pendingLogin = null
+                            ProviderLoginPoll.Complete(summary)
+                        }
+                    }
+                    else -> businessError(response.code())
                 }
-                else -> businessError(response.code())
             }
         }
     }
@@ -160,6 +169,103 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             if (pendingLogin?.key == challengeId) pendingLogin = null
         }
     }
+
+    override suspend fun beginWebPhoneLogin(): ProviderWebPhoneChallenge = loginOperation("web_create") {
+        loginMutex.withLock {
+            val pending = PendingWebLogin(UUID.randomUUID().toString(), store.generation(provider))
+            synchronized(loginStateLock) { pendingLogin = null; pendingWebLogin = pending }
+            ProviderWebPhoneChallenge(
+                provider = provider,
+                id = pending.id,
+                url = "https://y.music.163.com/m/login?redirect_url=https%3A%2F%2Fmusic.163.com%2F&needThirdlogin=false&showQQ=false",
+                navigationHosts = WEB_LOGIN_NAVIGATION_HOSTS,
+                resourceHosts = WEB_LOGIN_RESOURCE_HOSTS,
+                cookieOrigins = WEB_COOKIE_ORIGINS,
+            )
+        }
+    }
+
+    override suspend fun completeWebPhoneLogin(
+        challengeId: String,
+        cookiesByOrigin: Map<String, String>,
+    ): ProviderAccountSummary = withContext(Dispatchers.IO) {
+        loginOperation("web_identity") {
+            loginMutex.withLock {
+                val pending = synchronized(loginStateLock) { pendingWebLogin?.takeIf { it.id == challengeId } }
+                    ?: loginExpired("web_identity")
+                if (store.generation(provider) != pending.initialGeneration) loginExpired("web_identity")
+                if (cookiesByOrigin.keys != WEB_COOKIE_ORIGINS.toSet()) loginInvalid("web_identity")
+                val cookies = CookieBundle()
+                for (origin in listOf(WEB, EAPI)) {
+                    val header = cookiesByOrigin.getValue(origin.toString())
+                    if (header.length > MAX_COOKIE_BYTES || header.any { it == '\r' || it == '\n' }) loginInvalid("web_identity")
+                    val names = HashSet<String>()
+                    for (entry in header.split(';')) {
+                        val pair = entry.trim()
+                        if (pair.isEmpty()) continue
+                        val separator = pair.indexOf('=')
+                        if (separator <= 0) loginInvalid("web_identity")
+                        val name = pair.substring(0, separator).trim()
+                        if (name !in WEB_SESSION_COOKIE_NAMES) continue
+                        if (!names.add(name)) loginInvalid("web_identity")
+                        val cookie = Cookie.parse(origin, "$pair; Path=/; Secure; HttpOnly") ?: loginInvalid("web_identity")
+                        // A Cookie header contains no domain metadata. Keep each origin host-only;
+                        // never broaden an exported browser cookie to a provider-wide domain.
+                        if (!cookie.hostOnly || cookie.domain != origin.host || cookie.path != "/") loginInvalid("web_identity")
+                        cookies.merge(listOf(StoredCookie(origin, cookie)))
+                    }
+                }
+                requireAuthenticationCookie(cookies)
+                val identity = validateIdentity(cookies)
+                val context = currentCoroutineContext()
+                synchronized(loginStateLock) {
+                    context.ensureActive()
+                    if (pendingWebLogin !== pending || store.generation(provider) != pending.initialGeneration) {
+                        loginExpired("web_identity")
+                    }
+                    store.saveIfGeneration(loginSession(identity, cookies), pending.initialGeneration).also { pendingWebLogin = null }
+                }
+            }
+        }
+    }
+
+    override suspend fun cancelWebPhoneLogin(challengeId: String) {
+        synchronized(loginStateLock) {
+            if (pendingWebLogin?.id == challengeId) pendingWebLogin = null
+        }
+    }
+
+    private fun loginSession(identity: Identity, cookies: CookieBundle): ProviderAccountSession {
+        // Local random transport IDs are not hardware identifiers or anti-abuse attestations.
+        cookies.seed("os", "android")
+        cookies.seed("osver", Build.VERSION.RELEASE)
+        cookies.seed("appver", ANDROID_APP_VERSION)
+        cookies.seed("channel", "netease")
+        cookies.seed("deviceId", UUID.randomUUID().toString().replace("-", ""))
+        return ProviderAccountSession(
+            provider = provider,
+            accountId = identity.id,
+            displayName = identity.name,
+            credentials = mapOf(COOKIE_KEY to cookies.encode()),
+            membership = MembershipState.Unknown,
+        )
+    }
+
+    private suspend fun <T> loginOperation(step: String, block: suspend () -> T): T = try {
+        block()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: ProviderLoginException) {
+        // Preserve a more precise identity-stage failure when nesting login operations.
+        throw if (error.step != "request") error else ProviderLoginException(
+            provider, step, error.failure, error.httpStatus, error.businessCode,
+        )
+    } catch (_: Exception) {
+        throw ProviderLoginException(provider, step, ProviderLoginFailure.Protocol)
+    }
+
+    private fun loginExpired(step: String): Nothing = throw ProviderLoginException(provider, step, ProviderLoginFailure.Expired)
+    private fun loginInvalid(step: String): Nothing = throw ProviderLoginException(provider, step, ProviderLoginFailure.InvalidInput)
 
     override suspend fun refreshMembership(accountId: String): ProviderAccountSummary = withContext(Dispatchers.IO) {
         val account = authenticatedAccount(validId(accountId))
@@ -366,8 +472,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private fun requireAuthenticationCookie(cookies: CookieBundle) {
-        if (cookies.value("MUSIC_U", WEB).isNullOrBlank() || cookies.value("MUSIC_U", EAPI).isNullOrBlank()) {
-            throw IOException("NetEase authenticated session cookie is missing or expired")
+        val webToken = cookies.value("MUSIC_U", WEB)
+        val apiToken = cookies.value("MUSIC_U", EAPI)
+        if (webToken.isNullOrBlank() || apiToken.isNullOrBlank() || webToken != apiToken) {
+            throw ProviderLoginException(provider, "request", ProviderLoginFailure.Rejected)
         }
     }
 
@@ -423,8 +531,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 it.sessionId == account.session.sessionId && it.generation == generation
             } ?: bootstrapXeapi(account, deviceId, generation).also { xeapiState = it }
             val url = XEAPI.newBuilder().encodedPath(path.replaceFirst("/api/", "/xeapi/")).build()
-            val osver = cookies.value("osver", WEB) ?: "16"
-            val appver = cookies.value("appver", WEB) ?: "9.1.65"
+            val osver = Build.VERSION.RELEASE
+            val appver = ANDROID_APP_VERSION
             val buildver = cookies.value("buildver", WEB) ?: (System.currentTimeMillis() / 1000).toString()
             val musicU = cookies.value("MUSIC_U", url)?.takeIf { it.isNotBlank() }
                 ?: throw IOException("NetEase authenticated session cookie is missing or expired")
@@ -479,7 +587,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val nonce = CharArray(16) { ('0'.code + random.nextInt(10)).toChar() }.concatToString()
         val timestamp = System.currentTimeMillis().toString()
         val form = FormBody.Builder()
-            .add("appVersion", "9.5.61").add("currentKeyVersion", "").add("deviceId", deviceId)
+            .add("appVersion", ANDROID_APP_VERSION.substringBeforeLast('.')).add("currentKeyVersion", "").add("deviceId", deviceId)
             .add("nonce", nonce).add("os", "android").add("requestType", "active")
             .add("signature", base64(hmac(XEAPI_SIGN_KEY.toByteArray(Charsets.UTF_8), "$timestamp$nonce".toByteArray(Charsets.UTF_8))))
             .add("t1", "").add("t2", "").add("timestamp", timestamp).add("uid", "").build()
@@ -590,7 +698,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         return parseObject(decoded)
     }
 
-    private suspend fun request(path: String, input: JsonObject, cookies: CookieBundle, mode: Mode): JsonObject {
+    private suspend fun request(
+        path: String, input: JsonObject, cookies: CookieBundle, mode: Mode, loginChainId: String? = null,
+    ): JsonObject {
         // All callers use constants; reject arbitrary paths even if a future caller is added.
         require(path in API_PATHS) { "Unsupported NetEase account endpoint" }
         val origin = if (mode == Mode.Weapi) WEB else EAPI
@@ -608,24 +718,16 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             form.add("encSecKey", rsa.toString(16).padStart(256, '0'))
         } else {
             val header = buildJsonObject {
-                for (name in listOf("osver", "deviceId", "os", "appver", "channel")) {
-                    cookies.value(name, url)?.let { put(name, it) }
-                }
-                put("versioncode", "140")
-                put("mobilename", "")
-                put("buildver", (System.currentTimeMillis() / 1000).toString())
-                put("resolution", "1920x1080")
-                put("__csrf", cookies.value("__csrf", url).orEmpty())
+                // Authenticate the same complete cookie set in the header and encrypted envelope.
+                for ((name, value) in cookies.requestValues(url)) put(name, value)
+                put("os", "android")
+                put("osver", Build.VERSION.RELEASE)
+                put("appver", ANDROID_APP_VERSION)
+                put("versioncode", "9006035")
                 put("requestId", "${System.currentTimeMillis()}_${random.nextInt(1000).toString().padStart(4, '0')}")
-                for (name in listOf("MUSIC_U", "MUSIC_A", "NMTID")) {
-                    cookies.value(name, url)?.let { put(name, it) }
-                }
             }
             data["header"] = header
-            // EAPI authenticates the same percent-encoded header fields in Cookie and ciphertext.
-            cookieHeader = header.entries.joinToString("; ") { (name, value) ->
-                "${Uri.encode(name)}=${Uri.encode((value as JsonPrimitive).content)}"
-            }
+            cookieHeader = cookies.header(url, header.mapValues { (_, value) -> (value as JsonPrimitive).content })
             val text = JsonObject(data).toString()
             val digest = MessageDigest.getInstance("MD5").digest("nobody${path}use${text}md5forencrypt".toByteArray(Charsets.UTF_8)).hex()
             val plain = "$path-36cd479b6b5-$text-36cd479b6b5-$digest"
@@ -640,6 +742,12 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store")
             .apply { cookieHeader.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
+            .apply {
+                if (loginChainId != null) {
+                    header("X-loginMethod", "QrCode")
+                    header("x-login-chain-id", loginChainId)
+                }
+            }
             .post(form.build())
             .build()
         val result = awaitResponse(request)
@@ -652,13 +760,23 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(IOException("NetEase connection failed"))
+                if (continuation.isActive) continuation.resumeWithException(
+                    ProviderLoginException(provider, "request", ProviderLoginFailure.Network),
+                )
             }
 
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val result = response.use {
-                        if (!it.isSuccessful) throw IOException("NetEase HTTP ${it.code}")
+                        if (!it.isSuccessful) {
+                            val code = try {
+                                val error = json.parseToJsonElement(it.peekBody(4096).string()) as? JsonObject
+                                (error?.get("code") as? JsonPrimitive)?.intOrNull
+                            } catch (_: Exception) { null }
+                            throw ProviderLoginException(
+                                provider, "request", ProviderLoginFailure.Http, httpStatus = it.code, businessCode = code,
+                            )
+                        }
                         val body = it.body ?: throw IOException("NetEase response is empty")
                         val source = body.source()
                         source.request(MAX_RESPONSE_BYTES + 1)
@@ -672,16 +790,14 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                     if (continuation.isActive) continuation.resume(result)
                 } catch (error: IOException) {
                     // No response bodies, cookies, QR keys or signed addresses in errors/logs.
-                    if (continuation.isActive) continuation.resumeWithException(IOException(safeNetworkError(error)))
+                    if (continuation.isActive) continuation.resumeWithException(
+                        if (error is ProviderLoginException) error else ProviderLoginException(provider, "request", ProviderLoginFailure.Protocol),
+                    )
                 }
             }
         })
     }
 
-    private fun safeNetworkError(error: IOException): String = error.message?.takeIf {
-        it == "NetEase response is empty" || it == "NetEase response exceeds size limit" ||
-            it == "NetEase protocol response is invalid" || it.matches(Regex("NetEase HTTP [0-9]{3}"))
-    } ?: "NetEase response could not be read"
 
     private fun aesCbc(text: String, key: String): String {
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
@@ -705,7 +821,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             merge(entries.map { entry ->
                 val item = entry.objectValue()
                 val origin = item.text("origin").toHttpUrlOrNull() ?: protocolError()
-                if (origin != WEB && origin != EAPI) protocolError()
+                if (origin.scheme != "https" || origin.port != 443 || origin.host !in API_HOSTS ||
+                    origin.username.isNotEmpty() || origin.password.isNotEmpty() || origin.fragment != null) protocolError()
                 val cookie = item.restoreCookie(origin)
                 StoredCookie(origin, cookie)
             })
@@ -739,7 +856,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 val cookie = entry.cookie
                 if (cookie.domain != "163.com" && cookie.domain != "music.163.com" && cookie.domain !in API_HOSTS) continue
                 val key = Triple(cookie.domain, cookie.path, cookie.name)
-                if (cookie.expiresAt <= now) values.remove(key) else values[key] = entry.copy(origin = if (entry.origin.host == WEB.host) WEB else EAPI)
+                if (cookie.expiresAt <= now) values.remove(key) else values[key] = entry
             }
             if (values.size > MAX_COOKIES) throw IOException("NetEase session has too many cookies")
         }
@@ -751,15 +868,19 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
         fun value(name: String, url: HttpUrl): String? = applicable(url).firstOrNull { it.name == name }?.value
 
+        fun requestValues(url: HttpUrl): Map<String, String> = buildMap {
+            for (cookie in applicable(url)) if (cookie.name !in this) put(cookie.name, cookie.value)
+        }
+
         fun header(url: HttpUrl, overrides: Map<String, String> = emptyMap()): String = buildString {
-            for (cookie in applicable(url)) {
-                if (cookie.name in overrides) continue
+            for ((name, value) in requestValues(url)) {
+                if (name in overrides) continue
                 if (isNotEmpty()) append("; ")
-                append(Uri.encode(cookie.name)).append('=').append(Uri.encode(cookie.value))
+                append(name).append('=').append(value)
             }
             for ((name, value) in overrides) {
                 if (isNotEmpty()) append("; ")
-                append(Uri.encode(name)).append('=').append(Uri.encode(value))
+                append(name).append('=').append(value)
             }
         }
 
@@ -783,7 +904,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
-    private data class PendingLogin(val key: String, val cookies: CookieBundle, val initialGeneration: Long)
+    private data class PendingLogin(val key: String, val chainId: String, val cookies: CookieBundle, val initialGeneration: Long)
+    private data class PendingWebLogin(val id: String, val initialGeneration: Long)
     private data class Account(val session: ProviderAccountSession, val cookies: CookieBundle)
     private data class Identity(val id: String, val name: String)
     private data class Membership(val state: MembershipState, val expiresAtMs: Long?)
@@ -826,7 +948,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
     private fun validId(value: String): String = value.takeIf { ID_PATTERN.matches(it) && it.toLongOrNull() != null }
         ?: throw IllegalArgumentException("Invalid NetEase numeric identifier")
-    private fun businessError(code: Int): Nothing = throw IOException("NetEase account API rejected request (code $code)")
+    private fun businessError(code: Int): Nothing = throw ProviderLoginException(
+        provider, "request",
+        if (code in VERIFICATION_CODES) ProviderLoginFailure.VerificationRequired else ProviderLoginFailure.Rejected,
+        businessCode = code,
+    )
     private fun protocolError(): Nothing = throw IOException("NetEase protocol response is invalid")
     private fun ByteArray.hex(uppercase: Boolean = false): String {
         val alphabet = if (uppercase) "0123456789ABCDEF" else "0123456789abcdef"
@@ -841,10 +967,29 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private companion object {
         val WEB = "https://music.163.com/".toHttpUrl()
-        val EAPI = "https://interfacepc.music.163.com/".toHttpUrl()
+        val EAPI = "https://interface3.music.163.com/".toHttpUrl()
+        val LEGACY_EAPI = "https://interfacepc.music.163.com/".toHttpUrl()
         val XEAPI = "https://interface3.music.163.com/".toHttpUrl()
         val BOOTSTRAP_URL = "https://interface.music.163.com/api/bsr/sk/get".toHttpUrl()
-        val API_HOSTS = setOf(WEB.host, EAPI.host, XEAPI.host)
+        val API_HOSTS = setOf(WEB.host, EAPI.host, XEAPI.host, LEGACY_EAPI.host)
+        val WEB_COOKIE_ORIGINS = listOf(WEB.toString(), EAPI.toString())
+        val WEB_SESSION_COOKIE_NAMES = setOf("MUSIC_U", "__csrf", "NMTID", "MUSIC_A")
+        val WEB_LOGIN_NAVIGATION_HOSTS = setOf(
+            "y.music.163.com", "music.163.com", "st.music.163.com",
+            "dl.reg.163.com", "dl2.reg.163.com", "dl-v6.reg.163.com", "hc.reg.163.com",
+            "webzj.reg.163.com", "webzj2.reg.163.com", "passport-sym3.netease.com", "captcha.aq.163.com",
+        )
+        val WEB_LOGIN_RESOURCE_HOSTS = WEB_LOGIN_NAVIGATION_HOSTS + setOf(
+            "s1.music.126.net", "s2.music.126.net", "s3.music.126.net", "s4.music.126.net", "s5.music.126.net", "s6.music.126.net",
+            "p1.music.126.net", "p2.music.126.net", "p3.music.126.net", "p4.music.126.net", "p5.music.126.net", "p6.music.126.net",
+            "d2.music.126.net", "interface.music.163.com", "interface3.music.163.com",
+            "urswebzj.nosdn.127.net", "webzj.netstatic.net", "webzj-v6.netstatic.net",
+            "cstaticdun.126.net", "cstaticdun1.126.net", "acstatic-dun.126.net",
+            "c.dun.163.com", "c-v6.dun.163.com", "c.dun.163yun.com",
+            "ac.dun.163.com", "ac.dun.163yun.com", "ac-v6.dun.163yun.com",
+            "da.dun.163.com", "ye.dun.163yun.com", "pr.nss.netease.com",
+        )
+        val VERIFICATION_CODES = setOf(702, 703, 10004, 8810, 8820, 8821, 8830, 8860, 8870, 8880)
         val ID_PATTERN = Regex("[1-9][0-9]{0,18}")
         val KEY_PATTERN = Regex("[A-Za-z0-9_-]{8,256}")
         const val COOKIE_KEY = "cookieJar"
@@ -866,7 +1011,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             0x71, 0x48, 0x06, 0xd7.toByte(), 0xf8.toByte(), 0xfb.toByte(), 0x1b, 0x84.toByte(),
         )
         const val WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        const val EAPI_USER_AGENT = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)"
+        const val ANDROID_APP_VERSION = "9.6.35.261123203144"
+        val EAPI_USER_AGENT = "NeteaseMusic/$ANDROID_APP_VERSION(9006035);" +
+            System.getProperty("http.agent").orEmpty().filter { it.code in 32..126 }
         val API_PATHS = setOf(
             "/api/login/qrcode/unikey", "/api/login/qrcode/client/login", "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
