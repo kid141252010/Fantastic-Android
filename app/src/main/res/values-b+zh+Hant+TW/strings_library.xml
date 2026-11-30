@@ -129,7 +129,7 @@
     <string name="library_album_caption">%1$s · %2$s</string>
     <string name="library_download_saved_tracks">下載已儲存的曲目</string>
     <string name="library_remove_all_downloads_title">移除全部下載？</string>
-    <string name="library_remove_all_downloads_body">將移除「%1$s」中 %2$d 首歌曲的本機下載。不會刪除歌曲，也不會從資料庫移除項目。</string>
+    <string name="library_remove_all_downloads_body">將移除「%1$s」中 %2$d 首歌曲的本機下載。不會刪除歌曲，也不會從資料庫移除項目。若同一首歌曲也在其他集合中，其本機下載也會一併移除。</string>
     <string name="library_remove_all_downloads">移除下載</string>
     <string name="library_remove_all_downloads_accessibility">移除全部下載</string>
     <string name="library_album_persistence_error">無法儲存至本機資料庫。重新啟動後可能需要再次讀取專輯資訊。</string>

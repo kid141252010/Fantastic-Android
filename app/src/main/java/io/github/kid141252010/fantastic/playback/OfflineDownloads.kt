@@ -207,13 +207,17 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         if (job.status == DownloadStatus.Downloading) synchronized(lifetimeLock) { active[job.fileId]?.cancel() }
         publish(state.value.filter { it.key != key })
     }
-    fun removeAll(tracks: List<Track>) {
-        val keys = tracks.mapTo(hashSetOf()) { it.mediaId }
-        if (keys.isEmpty()) return
-        val current = state.value
-        if (current.none { it.key in keys }) return
-        if (current.any { it.key in keys && it.status == DownloadStatus.Downloading }) active?.cancel()
-        publish(current.filter { it.key !in keys })
+    fun removeAll(expected: List<OfflineDownload>) {
+        if (expected.isEmpty()) return
+        val expectedByKey = expected.associateBy(OfflineDownload::key)
+        synchronized(lifetimeLock) {
+            val current = state.value
+            val removedFileIds = current.asSequence().filter { job -> expectedByKey[job.key] == job }
+                .onEach { job -> if (job.status == DownloadStatus.Downloading) active[job.fileId]?.cancel() }
+                .mapTo(hashSetOf()) { it.fileId }
+            if (removedFileIds.isEmpty()) return@synchronized
+            publish(current.filterNot { it.fileId in removedFileIds })
+        }
     }
 
     fun failQueued(reason: String) = publish(state.value.map { job ->

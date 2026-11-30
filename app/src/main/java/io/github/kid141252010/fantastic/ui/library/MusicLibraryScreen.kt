@@ -538,8 +538,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             if (snapshot.loading) item("loading") { LibraryLoading() }
                             else {
                             item("playlist-header") {
-                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading, collectionDownloads) { tracks ->
-                                    collectionRemoval = CollectionDownloadRemoval(selectedPlaylist.name, tracks)
+                                LibraryPlaylistHeader(app, selectedPlaylist, collectionTracks, snapshot.loading, collectionDownloads) { request ->
+                                    collectionRemoval = request
                                 }
                             }
                             if (selectedPlaylist.tracks.isEmpty()) item("empty") {
@@ -567,8 +567,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                             }
                             }
                         } else if (favoriteSongs) {
-                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading, collectionDownloads) { tracks ->
-                                collectionRemoval = CollectionDownloadRemoval(title, tracks)
+                            item("favorite-header") { LibraryFavoriteSongsHeader(app, collectionTracks, snapshot.loading, collectionDownloads) { request ->
+                                collectionRemoval = request
                             } }
                             if (snapshot.loading) item("favorite-loading") { LibraryLoading() }
                             else if (collectionTracks.isEmpty()) item("empty") {
@@ -656,7 +656,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         collectionRemoval != null -> {
             val request = collectionRemoval!!
             CollectionDownloadRemovalDialog(request, onDismiss = ::dismissSheet, onConfirm = {
-                app.downloads.removeAll(request.tracks)
+                app.downloads.removeAll(request.records)
                 collectionRemoval = null
             })
         }
@@ -953,7 +953,7 @@ private fun LibraryPlaylistHeader(
     tracks: List<Track>,
     busy: Boolean,
     downloads: CollectionDownloads,
-    onRemoveDownloads: (List<Track>) -> Unit,
+    onRemoveDownloads: (CollectionDownloadRemoval) -> Unit,
 ) {
     val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
     AmCollectionHeader(
@@ -967,7 +967,7 @@ private fun LibraryPlaylistHeader(
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
         onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
         actionReady = allReady,
-        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.tracks) }) else null,
+        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.removalRequest(playlist.name)) }) else null,
         readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
     )
 }
@@ -978,12 +978,13 @@ private fun LibraryFavoriteSongsHeader(
     tracks: List<Track>,
     busy: Boolean,
     downloads: CollectionDownloads,
-    onRemoveDownloads: (List<Track>) -> Unit,
+    onRemoveDownloads: (CollectionDownloadRemoval) -> Unit,
 ) {
     val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
+    val favoriteTitle = stringResource(R.string.library_favorite_songs)
     AmCollectionHeader(
         artworkUrl = "android.resource://${LocalContext.current.packageName}/drawable/am_favorite_songs",
-        title = stringResource(R.string.library_favorite_songs),
+        title = favoriteTitle,
         subtitle = "",
         caption = pluralStringResource(R.plurals.library_count_songs, tracks.size, tracks.size),
         description = "",
@@ -992,7 +993,7 @@ private fun LibraryFavoriteSongsHeader(
         onShuffle = if (tracks.isNotEmpty()) ({ app.player.playQueue(tracks, 0, shuffle = true) }) else null,
         onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
         actionReady = allReady,
-        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.tracks) }) else null,
+        onActionReady = if (allReady) ({ onRemoveDownloads(downloads.removalRequest(favoriteTitle)) }) else null,
         readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
     )
 }

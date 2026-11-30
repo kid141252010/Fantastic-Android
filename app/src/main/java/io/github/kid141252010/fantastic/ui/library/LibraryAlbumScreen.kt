@@ -236,7 +236,7 @@ internal fun LibraryAlbumScreen(
                     onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
-                    onActionReady = if (allReady) ({ collectionRemoval = CollectionDownloadRemoval(album.title, downloads.tracks) }) else null,
+                    onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(album.title) }) else null,
                     readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
                 )
             }
@@ -308,7 +308,7 @@ internal fun LibraryAlbumScreen(
     if (collectionRemoval != null) {
         val request = collectionRemoval!!
         CollectionDownloadRemovalDialog(request, onDismiss = { collectionRemoval = null }, onConfirm = {
-            app.downloads.removeAll(request.tracks)
+            app.downloads.removeAll(request.records)
             collectionRemoval = null
         })
     }

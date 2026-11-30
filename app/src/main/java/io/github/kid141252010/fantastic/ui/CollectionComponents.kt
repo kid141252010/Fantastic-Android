@@ -30,7 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 
-internal data class CollectionDownloadRemoval(val title: String, val tracks: List<Track>)
+internal data class CollectionDownloadRemoval(val title: String, val records: List<OfflineDownload>)
 
 @Composable
 internal fun CollectionDownloadRemovalDialog(
@@ -41,7 +41,7 @@ internal fun CollectionDownloadRemovalDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.library_remove_all_downloads_title)) },
-        text = { Text(stringResource(R.string.library_remove_all_downloads_body, request.title, request.tracks.size)) },
+        text = { Text(stringResource(R.string.library_remove_all_downloads_body, request.title, request.records.size)) },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.library_cancel)) } },
         confirmButton = {
             TextButton(onClick = onConfirm, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
@@ -62,6 +62,8 @@ internal data class CollectionDownloads(
     val unavailableCount: Int,
 ) {
     fun status(track: Track): DownloadStatus? = matchingStatus(track, records, selectedStorefront)
+    fun removalRequest(title: String): CollectionDownloadRemoval =
+        CollectionDownloadRemoval(title, tracks.map { records.getValue(it.mediaId) })
 }
 
 private fun matchingStatus(
