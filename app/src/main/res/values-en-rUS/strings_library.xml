@@ -128,6 +128,10 @@
     <string name="library_album_artist_loading">Loading Artist Information…</string>
     <string name="library_album_caption">%1$s · %2$s</string>
     <string name="library_download_saved_tracks">Download Saved Songs</string>
+    <string name="library_remove_all_downloads_title">Remove all downloads?</string>
+    <string name="library_remove_all_downloads_body">This removes the local downloads for %2$d songs in “%1$s”. Songs and library items will not be deleted. If a song also appears in another collection, its local download will be removed there too.</string>
+    <string name="library_remove_all_downloads">Remove downloads</string>
+    <string name="library_remove_all_downloads_accessibility">Remove all downloads</string>
     <string name="library_album_persistence_error">The local library could not be saved. Album information may need to be loaded again after restarting.</string>
     <string name="library_no_saved_tracks">No Saved Songs</string>
     <string name="library_loading_complete_album">Loading Complete Album Information…</string>

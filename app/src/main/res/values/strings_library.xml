@@ -128,6 +128,10 @@
     <string name="library_album_artist_loading">正在读取艺人信息…</string>
     <string name="library_album_caption">%1$s · %2$s</string>
     <string name="library_download_saved_tracks">下载已保存曲目</string>
+    <string name="library_remove_all_downloads_title">移除全部下载？</string>
+    <string name="library_remove_all_downloads_body">将移除“%1$s”中 %2$d 首歌曲的本机下载。不会删除歌曲，也不会从资料库移除项目。若同一首歌曲也存在于其他集合中，其本机下载也会一并移除。</string>
+    <string name="library_remove_all_downloads">移除下载</string>
+    <string name="library_remove_all_downloads_accessibility">移除全部下载</string>
     <string name="library_album_persistence_error">本地资料库保存失败，重新启动后可能需要再次读取专辑信息。</string>
     <string name="library_no_saved_tracks">没有已保存的曲目</string>
     <string name="library_loading_complete_album">正在读取完整专辑信息…</string>
