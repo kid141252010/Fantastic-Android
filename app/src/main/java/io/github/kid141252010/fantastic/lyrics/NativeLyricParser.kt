@@ -16,6 +16,7 @@ internal data class ParsedToken(
     val whitespace: Boolean = false,
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
+    val ruby: List<LyricRubySegment> = emptyList(),
 ) {
     val isTimed: Boolean get() = begin != 0L || end != 0L
 }
@@ -271,4 +272,4 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
 }
 
 private fun List<ParsedToken>.toLyricTokens(): List<LyricToken> =
-    map { LyricToken(it.begin, it.end, it.text, pronunciation = it.pronunciation) }
+    map { LyricToken(it.begin, it.end, it.text, pronunciation = it.pronunciation, ruby = it.ruby) }
