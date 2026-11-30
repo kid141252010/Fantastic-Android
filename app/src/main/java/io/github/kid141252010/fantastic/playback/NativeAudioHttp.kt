@@ -180,8 +180,10 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                         if (range != null) header("Range", "bytes=${range.first}-${range.last ?: ""}")
                         if (etag != null) header("If-Range", etag)
                         if (BuildConfig.DEBUG) tag(AudioTrace::class.java, AudioTrace(
-                            "${if (downloading) "download" else "play"}#$number $source:$id $quality ${current.stage} ${current.url.host} " +
+                            "${if (downloading) "download" else "play"#$number $source:$id $quality ${current.stage} ${current.url.host} " +
                                 (range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full"),
+                            source.name, id, quality, current.stage.name, current.url.host,
+                            range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full",
                         ))
                     }.build()
                 val call = (if (downloading) bulk else playback).newCall(request)
@@ -335,13 +337,40 @@ internal suspend fun AudioBody.readExact(size: Int, exhaust: Boolean = true): By
 }
 
 /** Wire events, not coroutine start times. Never include path, query, response body or credentials. */
-private class AudioTrace(private val label: String) : EventListener() {
-    private var link = ""
+private class AudioTrace(
+    private val label: String,
+    private val source: String,
+    private val trackId: String,
+    private val quality: String,
+    private val stage: String,
+    private val host: String,
+    private val range: String,
+) : EventListener() {
+    private var protocol = "-"
     override fun connectionAcquired(call: Call, connection: Connection) {
-        link = "${connection.protocol()} conn=${System.identityHashCode(connection)}"
+        protocol = connection.protocol().toString()
     }
-    override fun requestHeadersEnd(call: Call, request: Request) { Log.d(TAG, "$label start $link") }
-    override fun responseHeadersEnd(call: Call, response: Response) { Log.d(TAG, "$label status=${response.code} $link") }
-    override fun responseBodyEnd(call: Call, byteCount: Long) { Log.d(TAG, "$label end bytes=$byteCount $link") }
-    override fun callFailed(call: Call, ioe: IOException) { Log.d(TAG, "$label ${if (call.isCanceled()) "cancel" else "failed"} $link") }
+    override fun requestHeadersEnd(call: Call, request: Request) {
+        Log.d(TAG, "$label start protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "request", host = host,
+            protocol = protocol, range = range)
+    }
+    override fun responseHeadersEnd(call: Call, response: Response) {
+        val mediaType = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
+        val length = response.header("Content-Length")?.toLongOrNull()
+        Log.d(TAG, "$label status=${response.code} protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "response", httpStatus = response.code,
+            host = host, protocol = protocol, mimeType = mediaType, bytes = length, range = range)
+    }
+    override fun responseBodyEnd(call: Call, byteCount: Long) {
+        Log.d(TAG, "$label end bytes=$byteCount protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "body-end", host = host,
+            protocol = protocol, bytes = byteCount, range = range)
+    }
+    override fun callFailed(call: Call, ioe: IOException) {
+        val outcome = if (call.isCanceled()) "cancel" else "io-${ioe.javaClass.simpleName}"
+        Log.d(TAG, "$label $outcome protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, outcome, host = host,
+            protocol = protocol, range = range)
+    }
 }

@@ -41,6 +41,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.ProviderLoginException
 import io.github.kid141252010.fantastic.data.ProviderLoginFailure
@@ -140,6 +141,7 @@ internal fun ProviderOfficialLoginDialog(
     var loading by remember(profileName) { mutableStateOf(true) }
     var pageError by remember(profileName) { mutableStateOf<String?>(null) }
     var currentHost by remember(profileName) { mutableStateOf(Uri.parse(page.url).host.orEmpty()) }
+    var progressBucket by remember(profileName) { mutableStateOf(-1) }
     val allowedResources = remember(page) { page.resourceHosts + page.navigationHosts }
 
     fun allowed(url: Uri, mainFrame: Boolean): Boolean {
@@ -152,6 +154,25 @@ internal fun ProviderOfficialLoginDialog(
         loading = false
         pageError = providerLoginError(ProviderLoginException(page.provider, "web.load", failure, httpStatus = status))
     }
+
+    fun recordWeb(
+        event: String,
+        url: Uri,
+        mainFrame: Boolean? = null,
+        method: String? = null,
+        httpStatus: Int? = null,
+        errorCode: Int? = null,
+        progress: Int? = null,
+    ) {
+        PlaybackDebugDiagnostics.web(
+            provider = page.provider.name, event = event, host = url.host, scheme = url.scheme, port = url.port,
+            mainFrame = mainFrame, method = method, httpStatus = httpStatus, errorCode = errorCode, progress = progress,
+        )
+    }
+
+    fun captchaRelated(url: Uri): Boolean = url.host?.let {
+        it.contains("captcha", ignoreCase = true) || it.endsWith(".qcloud.com", ignoreCase = true)
+    } == true
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().fillMaxHeight(0.95f), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,36 +215,80 @@ internal fun ProviderOfficialLoginDialog(
                                     }
                                     settings.saveFormData = false
                                     webChromeClient = object : WebChromeClient() {
-                                        override fun onConsoleMessage(message: ConsoleMessage): Boolean = true
+                                        override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                                            if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                recordWeb("console-error", Uri.parse(message.sourceId()))
+                                            }
+                                            return true
+                                        }
+
+                                        override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                            val bucket = (newProgress / 25) * 25
+                                            if (bucket != progressBucket) {
+                                                progressBucket = bucket
+                                                recordWeb("progress", Uri.parse(view.url.orEmpty()), mainFrame = true, progress = bucket)
+                                            }
+                                        }
                                     }
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                            // Block native-app notifications without interpreting them as proof.
-                                            // The user can still ask the server to recheck a completed challenge.
-                                            if (request.url.scheme != "https" && request.url.scheme != "http") return true
+                                            if (request.url.scheme != "https" && request.url.scheme != "http") {
+                                                recordWeb("blocked-navigation", request.url, request.isForMainFrame, request.method)
+                                                return true
+                                            }
                                             val blocked = !allowed(request.url, request.isForMainFrame)
+                                            if (request.isForMainFrame || captchaRelated(request.url)) {
+                                                recordWeb(if (blocked) "blocked-navigation" else "navigation", request.url,
+                                                    request.isForMainFrame, request.method)
+                                            }
                                             if (blocked && request.isForMainFrame) failed(ProviderLoginFailure.Protocol)
                                             return blocked
                                         }
+
                                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                            if (allowed(request.url, request.isForMainFrame)) return null
+                                            val permitted = allowed(request.url, request.isForMainFrame)
+                                            if (!permitted || captchaRelated(request.url)) {
+                                                recordWeb(if (permitted) "captcha-resource" else "blocked-resource", request.url,
+                                                    request.isForMainFrame, request.method)
+                                            }
+                                            if (permitted) return null
                                             return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
                                                 emptyMap(), ByteArrayInputStream(BLOCKED_RESOURCE_BODY))
                                         }
+
                                         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                            val uri = Uri.parse(url)
                                             loading = true
-                                            currentHost = Uri.parse(url).host.orEmpty()
+                                            currentHost = uri.host.orEmpty()
                                             pageError = null
+                                            progressBucket = -1
+                                            recordWeb("page-start", uri, mainFrame = true)
                                         }
-                                        override fun onPageFinished(view: WebView, url: String) { loading = false }
+
+                                        override fun onPageFinished(view: WebView, url: String) {
+                                            loading = false
+                                            recordWeb("page-finish", Uri.parse(url), mainFrame = true)
+                                        }
+
                                         override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
+                                            if (request.isForMainFrame || captchaRelated(request.url)) {
+                                                recordWeb("load-error", request.url, request.isForMainFrame, request.method,
+                                                    errorCode = failure.errorCode)
+                                            }
                                             if (request.isForMainFrame) failed(ProviderLoginFailure.Network)
                                         }
+
                                         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                                            if (response.statusCode >= 400 || request.isForMainFrame || captchaRelated(request.url)) {
+                                                recordWeb("http-error", request.url, request.isForMainFrame, request.method,
+                                                    httpStatus = response.statusCode)
+                                            }
                                             if (request.isForMainFrame) failed(ProviderLoginFailure.Http, response.statusCode)
                                         }
+
                                         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, failure: SslError) {
                                             handler.cancel()
+                                            recordWeb("ssl-error", Uri.parse(failure.url), mainFrame = true, errorCode = failure.primaryError)
                                             failed(ProviderLoginFailure.Network)
                                         }
                                     }

@@ -44,6 +44,14 @@
     <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_no_playback">No songs have been played yet.</string>
     <string name="settings_diagnostics_copy">Lyrics Diagnostics (tap to copy the full version, GIT_SHA, and current diagnostics)</string>
+    <string name="settings_playback_diagnostics">Playback Diagnostics</string>
+    <string name="settings_playback_diagnostics_hint">The Debug process keeps the last 400 audio and web events in memory. Clear before reproducing. Exports contain public song IDs, hosts, and error codes only—not account data or credentials.</string>
+    <string name="settings_playback_filter_all">All</string>
+    <string name="settings_playback_filter_audio">Audio</string>
+    <string name="settings_playback_filter_web">Web</string>
+    <string name="settings_playback_clear">Clear</string>
+    <string name="settings_playback_copy">Copy</string>
+    <string name="settings_playback_share">Share</string>
     <string name="settings_back">Back to Settings</string>
     <string name="settings_cache_summary">Cache whole songs during playback. When space runs low, songs not played for the longest time are removed first.</string>
     <string name="settings_crossfade_duration">Crossfade Duration</string>

@@ -1,5 +1,6 @@
 package io.github.kid141252010.fantastic.ui.settings
 
+import android.content.Intent
 import android.app.Activity
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -58,6 +60,7 @@ import io.github.kid141252010.fantastic.data.NeteaseCapabilities
 import io.github.kid141252010.fantastic.data.FontWeights
 import io.github.kid141252010.fantastic.data.LyricBlurOptions
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.isValidAppleLyricsTag
@@ -84,6 +87,7 @@ fun SettingsScreen(
     val selectedLanguage = AppLanguages.selected(context)
     val diag by lyrics.diag.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    var diagnosticsFilter by remember { mutableStateOf(PlaybackDebugDiagnostics.Filter.All) }
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
@@ -429,6 +433,48 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         Text(report, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                             style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    if (BuildConfig.DEBUG) {
+                        OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(AppText.get(R.string.settings_playback_diagnostics), style = MaterialTheme.typography.titleSmall)
+                                Text(AppText.get(R.string.settings_playback_diagnostics_hint),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(diagnosticsFilter == PlaybackDebugDiagnostics.Filter.All,
+                                        onClick = { diagnosticsFilter = PlaybackDebugDiagnostics.Filter.All },
+                                        label = { Text(AppText.get(R.string.settings_playback_filter_all)) })
+                                    FilterChip(diagnosticsFilter == PlaybackDebugDiagnostics.Filter.Audio,
+                                        onClick = { diagnosticsFilter = PlaybackDebugDiagnostics.Filter.Audio },
+                                        label = { Text(AppText.get(R.string.settings_playback_filter_audio)) })
+                                    FilterChip(diagnosticsFilter == PlaybackDebugDiagnostics.Filter.Web,
+                                        onClick = { diagnosticsFilter = PlaybackDebugDiagnostics.Filter.Web },
+                                        label = { Text(AppText.get(R.string.settings_playback_filter_web)) })
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { PlaybackDebugDiagnostics.clear() }) {
+                                        Text(AppText.get(R.string.settings_playback_clear))
+                                    }
+                                    TextButton(onClick = {
+                                        clipboard.setText(AnnotatedString(PlaybackDebugDiagnostics.export(diagnosticsFilter)))
+                                    }) {
+                                        Text(AppText.get(R.string.settings_playback_copy))
+                                    }
+                                    TextButton(onClick = {
+                                        val report = PlaybackDebugDiagnostics.export(diagnosticsFilter)
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, AppText.get(R.string.settings_playback_diagnostics))
+                                            putExtra(Intent.EXTRA_TEXT, report)
+                                        }
+                                        activity.startActivity(Intent.createChooser(send, AppText.get(R.string.settings_playback_share)))
+                                    }) {
+                                        Text(AppText.get(R.string.settings_playback_share))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(LocalBarsPadding.current.calculateBottomPadding())) }

@@ -44,6 +44,14 @@
     <string name="settings_diagnostics">診斷</string>
     <string name="settings_no_playback">尚未播放過歌曲</string>
     <string name="settings_diagnostics_copy">歌詞診斷（點一下以拷貝完整版本、GIT_SHA 和目前診斷）</string>
+    <string name="settings_playback_diagnostics">播放診斷記錄</string>
+    <string name="settings_playback_diagnostics_hint">僅在 Debug 程式記憶體保留最近 400 條音訊和網頁事件。重現前先清空；匯出只含公開歌曲 ID、網域和錯誤碼，不含帳戶或憑證。</string>
+    <string name="settings_playback_filter_all">全部</string>
+    <string name="settings_playback_filter_audio">音訊</string>
+    <string name="settings_playback_filter_web">網頁</string>
+    <string name="settings_playback_clear">清空</string>
+    <string name="settings_playback_copy">拷貝</string>
+    <string name="settings_playback_share">分享</string>
     <string name="settings_back">返回設定</string>
     <string name="settings_cache_summary">播放時快取整首歌曲。空間不足時會先清除最久未播放的歌曲。</string>
     <string name="settings_crossfade_duration">交叉淡化時間長度</string>

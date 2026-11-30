@@ -32,6 +32,7 @@ import io.github.kid141252010.fantastic.data.NeteaseAudio
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import io.github.kid141252010.fantastic.data.MembershipState
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 import io.github.kid141252010.fantastic.data.ProviderAudioException
 import io.github.kid141252010.fantastic.data.ProviderAudioFailure
@@ -70,25 +71,49 @@ class PlaybackService : MediaSessionService() {
                 throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
             }
             val client = app.providerClient(provider)
+            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality, "membership", "request")
             // Recheck for each new audio resolution. Errors/Unknown never become non-VIP.
             val membership = try {
-                client.refreshMembership(account.accountId).membership
+                client.refreshMembership(account.accountId).membership.also {
+                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                        "membership", "result-${it.name}")
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: ProviderAudioException) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                    error.stage.name, "failure-${error.failure.name}", error.httpStatus, error.businessCode)
                 throw error
             } catch (error: ProviderLoginException) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                    "membership", "failure-${error.failure.name}", error.httpStatus, error.businessCode)
                 throw error.asAudioFailure(ProviderAudioStage.Membership)
             } catch (_: Exception) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                    "membership", "failure-protocol")
                 throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Protocol)
             }
             if (app.providerAccounts.session(provider)?.sessionId != account.sessionId) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                    "account", "failure-session-changed")
                 throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
             }
             when (membership) {
-                MembershipState.Active -> client.resolveAudio(request.track, song.quality, account.accountId)
-                MembershipState.Inactive -> null
-                MembershipState.Unknown -> throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
+                MembershipState.Active -> {
+                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                        "route", "direct-${provider.storageKey}")
+                    client.resolveAudio(request.track, song.quality, account.accountId)
+                }
+                MembershipState.Inactive -> {
+                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                        "route", "fantastic-confirmed-nonmember")
+                    null
+                }
+                MembershipState.Unknown -> {
+                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                        "membership", "failure-unknown")
+                    throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
+                }
             }
         }
         val providerSessionCurrent: (NativeSong) -> Boolean = { song ->
