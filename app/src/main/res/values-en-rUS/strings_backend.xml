@@ -89,6 +89,8 @@
     <string name="backend_audio_stage_cdn">CDN source</string>
     <string name="backend_audio_stage_request_failed">%1$s request failed (HTTP %2$d)</string>
     <string name="backend_audio_read_interrupted">%1$s connection interrupted</string>
+    <string name="backend_provider_audio_failed">%1$s audio request failed (stage %2$s; type %3$s; HTTP %4$s; business code %5$s)</string>
+    <string name="backend_audio_playback_failed">Audio playback failed (Media3 %1$d)</string>
     <string name="backend_download_notification_channel">Music downloads</string>
     <string name="backend_download_to_device">Downloading to this device</string>
     <string name="backend_download_preparing">Preparing download</string>

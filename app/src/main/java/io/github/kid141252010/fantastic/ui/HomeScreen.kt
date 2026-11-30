@@ -1,15 +1,22 @@
 package io.github.kid141252010.fantastic.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -23,12 +30,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
@@ -94,29 +104,84 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
                 Icon(Icons.Rounded.AccountCircle, AppText.get(R.string.player_settings), tint = MaterialTheme.colorScheme.primary)
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = LocalBarsPadding.current,
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (owners.isEmpty()) item { FeedMessage(AppText.get(R.string.home_sign_in_hint)) }
-            if (loading) item { CircularProgressIndicator(Modifier.padding(horizontal = Dimens.Page, vertical = 16.dp)) }
-            if (failed) item { FeedMessage(AppText.get(R.string.home_recommendations_failed), error = true) }
-            if (!loading && !failed && owners.isNotEmpty() && recommendations.songs.isEmpty() && recommendations.playlists.isEmpty()) {
-                item { FeedMessage(AppText.get(R.string.provider_no_recommendations)) }
+        val songColumns = remember(recommendations.songs) { recommendations.songs.chunked(4) }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = LocalBarsPadding.current,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (owners.isEmpty()) item(key = "home-sign-in") { FeedMessage(AppText.get(R.string.home_sign_in_hint)) }
+            if (loading) item(key = "home-loading") {
+                CircularProgressIndicator(Modifier.padding(horizontal = Dimens.Page, vertical = 16.dp))
             }
-            if (recommendations.songs.isNotEmpty()) {
-                item { FeedHeading(AppText.get(R.string.home_recommended_songs)) }
-                itemsIndexed(recommendations.songs, key = { _, track -> "song:${track.source}:${track.id}" }) { index, track ->
-                    RecommendationSongRow(track) { app.player.playQueue(recommendations.songs, index) }
-                }
+            if (failed) item(key = "home-load-error") {
+                FeedMessage(AppText.get(R.string.home_recommendations_failed), error = true)
+            }
+            if (!loading && !failed && owners.isNotEmpty() && recommendations.songs.isEmpty() && recommendations.playlists.isEmpty()) {
+                item(key = "home-empty") { FeedMessage(AppText.get(R.string.provider_no_recommendations)) }
             }
             if (recommendations.playlists.isNotEmpty()) {
-                item { FeedHeading(AppText.get(R.string.home_recommended_playlists)) }
-                items(recommendations.playlists, key = { "playlist:${it.provider}:${it.id}" }) { entry ->
-                    AmSongRow(title = entry.title, subtitle = entry.creator, style = AmSongRowStyle.Shelf,
-                        artworkUrl = entry.artworkUrl, onClick = { selected = entry })
+                item(key = "playlist-heading") { FeedHeading(AppText.get(R.string.home_recommended_playlists)) }
+                item(key = "playlist-shelf") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = Dimens.Page),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(recommendations.playlists, key = { "playlist:${it.provider}:${it.id}" }) { entry ->
+                            RecommendationPlaylistCard(entry) { selected = entry }
+                        }
+                    }
+                }
+            }
+            if (recommendations.songs.isNotEmpty()) {
+                item(key = "song-heading") { FeedHeading(AppText.get(R.string.home_recommended_songs)) }
+                item(key = "song-shelf") {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        // Leave a visible edge of the next mixed group to signal horizontal scrolling.
+                        val columnWidth = (maxWidth - Dimens.Page * 2 - 52.dp).coerceIn(224.dp, 360.dp)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = Dimens.Page),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            itemsIndexed(
+                                songColumns,
+                                key = { _, column -> "song-group:${column.first().source}:${column.first().id}" },
+                            ) { columnIndex, column ->
+                                Column(Modifier.width(columnWidth)) {
+                                    column.forEachIndexed { rowIndex, track ->
+                                        key(track.source, track.id) {
+                                            RecommendationSongRow(track, showDivider = rowIndex != column.lastIndex) {
+                                                app.player.playQueue(recommendations.songs, columnIndex * 4 + rowIndex)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RecommendationPlaylistCard(playlist: PersonalizedPlaylist, onClick: () -> Unit) {
+    Column(Modifier.width(168.dp).clickable(role = Role.Button, onClick = onClick)) {
+        Md3MediaArtwork(playlist.artworkUrl, Modifier.fillMaxWidth().aspectRatio(1f), RoundedCornerShape(8.dp))
+        Text(playlist.title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (playlist.creator.isNotBlank()) {
+            Text(playlist.creator, Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun RecommendationSongRow(track: Track, showDivider: Boolean = true, onPlay: () -> Unit) {
+    AmSongRow(title = track.title, subtitle = track.artist, style = AmSongRowStyle.Shelf,
+        artworkUrl = track.artwork(300), onClick = onPlay, showDivider = showDivider)
 }
 
 @Composable
@@ -161,11 +226,6 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
     }
 }
 
-@Composable
-private fun RecommendationSongRow(track: Track, onPlay: () -> Unit) {
-    AmSongRow(title = track.title, subtitle = track.artist, style = AmSongRowStyle.Shelf,
-        artworkUrl = track.artwork(300), onClick = onPlay)
-}
 
 @Composable
 private fun FeedHeading(text: String) {
