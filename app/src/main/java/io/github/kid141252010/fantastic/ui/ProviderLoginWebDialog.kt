@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -160,74 +161,76 @@ internal fun ProviderOfficialLoginDialog(
                 Text(AppText.get(R.string.provider_web_notice), style = MaterialTheme.typography.bodySmall)
                 Text(currentHost, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (allowed(Uri.parse(page.url), true)) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        factory = { context ->
-                            WebView(context).apply {
-                                WebViewCompat.setProfile(this, profileName)
-                                webView = this
-                                profile.cookieManager.setAcceptCookie(true)
-                                // The official identity provider uses a cross-site HTTPS iframe.
-                                profile.cookieManager.setAcceptThirdPartyCookies(this, true)
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                settings.javaScriptCanOpenWindowsAutomatically = false
-                                settings.setSupportMultipleWindows(false)
-                                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                                settings.saveFormData = false
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onConsoleMessage(message: ConsoleMessage): Boolean = true
+                    key(profileName) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            factory = { context ->
+                                WebView(context).apply {
+                                    WebViewCompat.setProfile(this, profileName)
+                                    webView = this
+                                    profile.cookieManager.setAcceptCookie(true)
+                                    // The official identity provider uses a cross-site HTTPS iframe.
+                                    profile.cookieManager.setAcceptThirdPartyCookies(this, true)
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    settings.javaScriptCanOpenWindowsAutomatically = false
+                                    settings.setSupportMultipleWindows(false)
+                                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                    settings.saveFormData = false
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onConsoleMessage(message: ConsoleMessage): Boolean = true
+                                    }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                            // Block native-app notifications without interpreting them as proof.
+                                            // The user can still ask the server to recheck a completed challenge.
+                                            if (request.url.scheme != "https" && request.url.scheme != "http") return true
+                                            val blocked = !allowed(request.url, request.isForMainFrame)
+                                            if (blocked && request.isForMainFrame) failed(ProviderLoginFailure.Protocol)
+                                            return blocked
+                                        }
+                                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                            if (allowed(request.url, request.isForMainFrame)) return null
+                                            return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
+                                                emptyMap(), ByteArrayInputStream(BLOCKED_RESOURCE_BODY))
+                                        }
+                                        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                            loading = true
+                                            currentHost = Uri.parse(url).host.orEmpty()
+                                            pageError = null
+                                        }
+                                        override fun onPageFinished(view: WebView, url: String) { loading = false }
+                                        override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
+                                            if (request.isForMainFrame) failed(ProviderLoginFailure.Network)
+                                        }
+                                        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                                            if (request.isForMainFrame) failed(ProviderLoginFailure.Http, response.statusCode)
+                                        }
+                                        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, failure: SslError) {
+                                            handler.cancel()
+                                            failed(ProviderLoginFailure.Network)
+                                        }
+                                    }
+                                    loadUrl(page.url)
                                 }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                        // Block native-app notifications without interpreting them as proof.
-                                        // The user can still ask the server to recheck a completed challenge.
-                                        if (request.url.scheme != "https" && request.url.scheme != "http") return true
-                                        val blocked = !allowed(request.url, request.isForMainFrame)
-                                        if (blocked && request.isForMainFrame) failed(ProviderLoginFailure.Protocol)
-                                        return blocked
-                                    }
-                                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                        if (allowed(request.url, request.isForMainFrame)) return null
-                                        return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
-                                            emptyMap(), ByteArrayInputStream(BLOCKED_RESOURCE_BODY))
-                                    }
-                                    override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                                        loading = true
-                                        currentHost = Uri.parse(url).host.orEmpty()
-                                        pageError = null
-                                    }
-                                    override fun onPageFinished(view: WebView, url: String) { loading = false }
-                                    override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
-                                        if (request.isForMainFrame) failed(ProviderLoginFailure.Network)
-                                    }
-                                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                                        if (request.isForMainFrame) failed(ProviderLoginFailure.Http, response.statusCode)
-                                    }
-                                    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, failure: SslError) {
-                                        handler.cancel()
-                                        failed(ProviderLoginFailure.Network)
-                                    }
+                            },
+                            onRelease = { view ->
+                                webView = null
+                                view.stopLoading()
+                                view.clearHistory()
+                                view.clearCache(true)
+                                view.destroy()
+                                profile.cookieManager.removeAllCookies {
+                                    profile.webStorage.deleteAllData()
+                                    profile.cookieManager.flush()
+                                    ProfileStore.getInstance().deleteProfile(profileName)
                                 }
-                                loadUrl(page.url)
-                            }
-                        },
-                        onRelease = { view ->
-                            webView = null
-                            view.stopLoading()
-                            view.clearHistory()
-                            view.clearCache(true)
-                            view.destroy()
-                            profile.cookieManager.removeAllCookies {
-                                profile.webStorage.deleteAllData()
-                                profile.cookieManager.flush()
-                                ProfileStore.getInstance().deleteProfile(profileName)
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 } else {
                     Text(AppText.get(R.string.provider_login_protocol_error), color = MaterialTheme.colorScheme.error)
                 }
