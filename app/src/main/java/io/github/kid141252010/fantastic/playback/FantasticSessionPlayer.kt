@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
@@ -129,11 +130,15 @@ internal class FantasticSessionPlayer(
             val eventItem = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
             val playing = native.currentMediaItem ?: return
             val request = eventItem.localConfiguration?.customCacheKey ?: return
-            if (request != playing.localConfiguration?.customCacheKey || eventItem.occurrence() != playing.occurrence()) return
             actualNativeRequest = request
             actualNativeFormat = mediaLoadData.trackFormat
             audioRecovery = null
             val selected = currentNativeStream() ?: return
+            PlaybackDebugDiagnostics.audio(
+                selected.song.track.source.name, selected.song.track.id, selected.requestedQuality,
+                "media3", "decoded-format", mimeType = mediaLoadData.trackFormat.sampleMimeType,
+                bitrate = mediaLoadData.trackFormat.bitrate.takeIf { it >= 0 },
+            )
             observeNativePlayback(selected)
             publishCurrentAudio()
         }
@@ -157,6 +162,12 @@ internal class FantasticSessionPlayer(
             if (error != null) {
                 clearNativeFormat()
                 if (events.contains(Player.EVENT_PLAYER_ERROR)) {
+                    currentNativeStream()?.let { selected ->
+                        PlaybackDebugDiagnostics.audio(
+                            selected.song.track.source.name, selected.song.track.id, selected.requestedQuality,
+                            "media3", error.errorCodeName, errorCode = error.errorCode,
+                        )
+                    }
                     val changed = generateSequence<Throwable>(error) { it.cause?.takeUnless { cause -> cause === it } }
                         .any { it is AudioChanged }
                     if (retryCachedStream() || (if (changed) retryChangedAudio() else retryNativeQuality())) return

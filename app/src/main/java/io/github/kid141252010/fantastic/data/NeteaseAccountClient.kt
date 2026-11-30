@@ -301,6 +301,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 }
                 val id = validId(track.id)
                 require(quality in AUDIO_QUALITIES) { "Unsupported NetEase direct audio quality" }
+                PlaybackDebugDiagnostics.audio(provider.storageKey, id, quality, stage.name, "resolve-start")
                 val account = authenticatedAccount(validId(accountId))
                 stage = ProviderAudioStage.Membership
                 requireActiveMembership(account.session)
@@ -339,7 +340,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 if (actualQuality !in AUDIO_QUALITIES || actualQuality != quality) {
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.Quality)
                 }
-                when (audio.requiredName("type").lowercase(java.util.Locale.ROOT)) {
+                val format = audio.requiredName("type").lowercase(java.util.Locale.ROOT)
+                val bitrate = audio["br"]?.let { (it as? JsonPrimitive)?.intOrNull }
+                when (format) {
                     "flac" -> if (actualQuality != "lossless" && actualQuality != "hires") protocolError()
                     "mp3", "aac", "m4a" -> {
                         val expectedBitrate = when (actualQuality) {
@@ -357,14 +360,27 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
                 }
                 requireActiveMembership(current)
+                PlaybackDebugDiagnostics.audio(
+                    provider.storageKey, id, actualQuality, "resolve", "success", host = address.toHttpUrl().host,
+                    expectedBytes = size, format = format, bitrate = bitrate,
+                )
                 ProviderAudioAddress(address, actualQuality, size)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: ProviderAudioException) {
+                PlaybackDebugDiagnostics.audio(
+                    provider.storageKey, track.id, quality, error.stage.name, "failure-${error.failure.name}",
+                    httpStatus = error.httpStatus, businessCode = error.businessCode,
+                )
                 throw error
             } catch (error: ProviderLoginException) {
+                PlaybackDebugDiagnostics.audio(
+                    provider.storageKey, track.id, quality, stage.name, "failure-${error.failure.name}",
+                    httpStatus = error.httpStatus, businessCode = error.businessCode,
+                )
                 throw error.asAudioFailure(stage)
             } catch (_: Exception) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, track.id, quality, stage.name, "failure-protocol")
                 throw ProviderAudioException(provider, stage, ProviderAudioFailure.Protocol)
             }
         }
