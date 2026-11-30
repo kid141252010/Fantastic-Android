@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -50,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.annotation.StringRes
 import androidx.compose.ui.Modifier
@@ -94,8 +96,10 @@ import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 private data class SearchTab(val kind: SearchCatalog.Kind?, @StringRes val labelRes: Int)
 private val searchTabs = listOf(
@@ -123,6 +127,7 @@ private class SearchResults(
     var loaded by mutableStateOf(initiallyLoaded)
     var error by mutableStateOf<String?>(null)
     var pageRequest by mutableIntStateOf(0)
+    var handledPageRequest = 0
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,6 +142,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     var editing by remember { mutableStateOf(false) }
     val term = query.trim()
     val selectedKind = kind
+    val appleTopResults = !librarySelected && source == Source.Apple && selectedKind == null
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
@@ -175,14 +181,16 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
     }
 
-    LaunchedEffect(result, result.pageRequest, selectedKind, librarySelected, librarySnapshot.items, librarySnapshot.loading) {
+    LaunchedEffect(result, result.pageRequest, selectedKind, librarySelected,
+        if (librarySelected) librarySnapshot.items else null, librarySelected && librarySnapshot.loading) {
         if (term.isEmpty()) return@LaunchedEffect
-        if (!librarySelected && result.loaded && result.pageRequest == 0) return@LaunchedEffect
-        if (!librarySelected && result.loaded && selectedKind != null && result.next == null) return@LaunchedEffect
+        if (!librarySelected && result.loaded && result.pageRequest == result.handledPageRequest) return@LaunchedEffect
+        if (!librarySelected && result.loaded && (selectedKind != null || appleTopResults) && result.next == null) return@LaunchedEffect
         if (librarySelected && librarySnapshot.loading) return@LaunchedEffect
         if (result.pageRequest == 0) delay(if (librarySelected) 250 else 330)
         result.busy = true
         result.error = null
+        result.handledPageRequest = result.pageRequest
         try {
             if (librarySelected) {
                 val groups = withContext(Dispatchers.Default) { searchLibrary(librarySnapshot, term) }.mapNotNull { group ->
@@ -201,7 +209,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     result.next = null
                 }
                 result.loaded = true
-            } else if (selectedKind == null) {
+            } else if (selectedKind == null && !appleTopResults) {
                 val grouped = search.searchAll(source, term, requestStorefront)
                 result.groups = grouped.groups
                 result.failures = grouped.failures
@@ -214,7 +222,11 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
             } else {
                 val cursor = result.next ?: return@LaunchedEffect
                 val page = search.more(cursor)
-                result.items = (result.items + page.items).distinctBy { "${it.kind}:${it.id}" }
+                val items = (result.items + page.items).distinctBy { "${it.kind}:${it.id}" }
+                if (appleTopResults && page.next != null && items.size == result.items.size) {
+                    throw IOException(AppText.get(R.string.catalog_page_no_progress))
+                }
+                result.items = items
                 result.next = page.next
             }
         } catch (e: CancellationException) {
@@ -352,7 +364,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     Tab(
                         selected = tab.kind == kind,
                         onClick = { kind = tab.kind; focus.clearFocus() },
-                        text = { Text(stringResource(tab.labelRes), maxLines = 1) },
+                        text = { Text(stringResource(if (tab.kind == null && source == Source.Apple && !librarySelected)
+                            R.string.catalog_search_top_results else tab.labelRes), maxLines = 1) },
                     )
                 }
             }
@@ -366,7 +379,21 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
             return@Column
         }
         key(result) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = LocalBarsPadding.current) {
+            val listState = rememberLazyListState()
+            LaunchedEffect(result, appleTopResults) {
+                if (!appleTopResults) return@LaunchedEffect
+                snapshotFlow {
+                    val cursor = result.next
+                    val last = result.items.lastOrNull()
+                    if (result.loaded && !result.busy && result.error == null && cursor != null && last != null) {
+                        val lastKey = "${last.source}:${last.kind}:${last.id}"
+                        cursor.takeIf { listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey } }
+                    } else null
+                }.distinctUntilChanged().collect { cursor ->
+                    if (cursor != null) result.pageRequest++
+                }
+            }
+            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = LocalBarsPadding.current) {
                 if (librarySelected && librarySnapshot.loading) item("library-loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                 } else if (librarySelected && term.isEmpty()) item("library-prompt") {
@@ -401,7 +428,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                         }
                     }
                 }
-                if (kind == null) {
+                if (kind == null && !appleTopResults) {
                     result.groups.forEach { group ->
                         val previewLimit = when (group.kind) {
                             SearchCatalog.Kind.Song -> 9
@@ -437,7 +464,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 if (librarySelected && librarySnapshot.persistenceError && result.loaded && result.groups.isEmpty()) item("library-error") {
                     Md3EmptyState(stringResource(R.string.catalog_library_unavailable_title), stringResource(R.string.catalog_library_unavailable_message), icon = Icons.Rounded.ErrorOutline)
                 }
-                val noResults = if (kind == null) result.groups.isEmpty() && result.failures.isEmpty() else result.items.isEmpty()
+                val noResults = if (kind == null && !appleTopResults) result.groups.isEmpty() && result.failures.isEmpty() else result.items.isEmpty()
                 val error = result.error
                 if (result.busy) item("loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
