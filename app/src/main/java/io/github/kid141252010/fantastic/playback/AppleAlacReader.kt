@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.net.Uri
 import androidx.media3.common.C
@@ -55,8 +56,8 @@ internal class AppleAlacStreamReader(
     scope: CoroutineScope,
 ) : AppleAlacReader {
     private val track = source.track
-    override val cookie = track.alacCookie ?: throw IOException("该曲目没有所选音质")
-    override val maxBlock = track.alacConfig?.maxBlock ?: throw IOException("ALAC 配置无效")
+    override val cookie = track.alacCookie ?: throw IOException(BackendText.alacQualityMissing)
+    override val maxBlock = track.alacConfig?.maxBlock ?: throw IOException(BackendText.alacConfigInvalid)
     override val durationMs = track.media.durationMs
     private var index = -1
     private var fragment: ByteArray? = null
@@ -70,7 +71,7 @@ internal class AppleAlacStreamReader(
         packetIndex = 0
         index = -1
         window.reset()
-        if (track.media.segments.isEmpty()) throw IOException("ALAC 播放列表为空")
+        if (track.media.segments.isEmpty()) throw IOException(BackendText.alacPlaylistEmpty)
         index = track.media.segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
         install(window.read(index))
         return timedPacketPositionUs(positionMs, track.media.segments[index].startMs)
@@ -95,7 +96,7 @@ internal class AppleAlacStreamReader(
 
     private suspend fun install(raw: ByteArray) {
         ranges = withContext(Dispatchers.Default) { source.decrypt.sampleRanges(raw, track.alacTiming) }
-        if (ranges.isEmpty()) throw IOException("ALAC 音频分片为空")
+        if (ranges.isEmpty()) throw IOException(BackendText.alacSegmentsEmpty)
         fragment = raw
         packetIndex = 0
     }
@@ -164,7 +165,7 @@ internal class AppleAlacFileReader private constructor(
     override var maxBlock = 0
         private set
 
-    private fun invalid(): Nothing = throw IOException("音频文件格式无效")
+    private fun invalid(): Nothing = throw IOException(BackendText.audioFormatInvalid)
 
     private suspend fun initialize(): Format {
         length = file.length()
@@ -193,7 +194,7 @@ internal class AppleAlacFileReader private constructor(
         if (durationMs <= 0L) invalid()
         if (format.sampleMimeType == MimeTypes.AUDIO_ALAC) {
             val selected = audioOutputs.firstOrNull { it.format?.sampleMimeType == MimeTypes.AUDIO_ALAC } ?: invalid()
-            if (selected.format?.drmInitData != null || selected.received > 0) invalid()
+            if (selected.format?.drmInitData != null) invalid()
             val alacCookie = selected.format?.initializationData?.singleOrNull() ?: invalid()
             if (alacCookie.size != 24 && alacCookie.size != 48) invalid()
             val config = ByteBuffer.wrap(alacCookie).order(ByteOrder.BIG_ENDIAN)
@@ -210,6 +211,7 @@ internal class AppleAlacFileReader private constructor(
             maxBlock = frames.toInt()
             audioTrackId = selected.id
             packets = selected
+            // Probing may emit the first packet; playback's initial seek rereads the target sample.
             selected.discard()
         }
         return format
@@ -231,7 +233,7 @@ internal class AppleAlacFileReader private constructor(
     }
 
     override suspend fun readPacket(): ByteArray? = reading {
-        val target = packets ?: throw IOException("音频文件不是 ALAC")
+        val target = packets ?: throw IOException(BackendText.audioNotAlac)
         target.ready = false
         while (!target.ready) {
             currentCoroutineContext().ensureActive()
@@ -256,14 +258,14 @@ internal class AppleAlacFileReader private constructor(
     private suspend fun <T> reading(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         try {
             currentCoroutineContext().ensureActive()
-            if (closed) throw IOException("reader closed")
+            if (closed) throw IOException(BackendText.alacCacheReadFailed)
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: AppleAlacCacheException) {
             throw error
         } catch (error: Exception) {
-            throw AppleAlacCacheException("音频文件读取失败", error)
+            throw AppleAlacCacheException(BackendText.audioReadFailed, error)
         }
     }
 
@@ -277,7 +279,7 @@ internal class AppleAlacFileReader private constructor(
                     finally { lease?.close() }
                 }
             } catch (error: Exception) {
-                throw AppleAlacCacheException("音频文件读取失败", error)
+                throw AppleAlacCacheException(BackendText.audioReadFailed, error)
             }
         }
     }
@@ -367,14 +369,14 @@ internal class AppleAlacFileReader private constructor(
                 }
                 if (error is CancellationException) throw error
                 if (error !is Exception) throw error
-                throw IOException("音频文件读取失败", error)
+                throw IOException(BackendText.audioReadFailed, error)
             }
         }
 
         suspend fun openKnownAlac(file: File, lease: AutoCloseable? = null): AppleAlacFileReader {
             return when (val opened = openAudio(file, lease)) {
                 is AppleAudioFile.Alac -> opened.reader
-                is AppleAudioFile.Media3 -> throw IOException("下载音频格式与已确认的 ALAC 不一致")
+                is AppleAudioFile.Media3 -> throw IOException(BackendText.downloadedAlacMismatch)
             }
         }
 
@@ -385,7 +387,7 @@ internal class AppleAlacFileReader private constructor(
         } catch (error: AppleAlacCacheException) {
             throw error
         } catch (error: Exception) {
-            throw AppleAlacCacheException("ALAC 缓存格式无效", error)
+            throw AppleAlacCacheException(BackendText.alacCacheFormatInvalid, error)
         }
     }
 }

@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.annotation.StringRes
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 
 import io.github.kid141252010.fantastic.data.fillRelationCountriesFrom
 import androidx.compose.foundation.layout.Spacer
@@ -70,6 +74,7 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.compatibleLibraryCountries
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.ui.Dimens
 import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
@@ -78,13 +83,15 @@ import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 
-internal enum class LibraryCategory(val title: String, val kind: String?, val icon: ImageVector) {
-    Playlists("播放列表", "playlist", Icons.AutoMirrored.Rounded.QueueMusic),
-    Artists("艺人", "artist", Icons.Rounded.Person),
-    Albums("专辑", "album", Icons.Rounded.Album),
-    Songs("歌曲", "song", Icons.Rounded.MusicNote),
-    Downloads("已下载", null, Icons.Rounded.Download),
-    Videos("音乐视频", "music-video", Icons.Rounded.VideoLibrary),
+internal enum class LibraryCategory(@StringRes val titleRes: Int, val kind: String?, val icon: ImageVector) {
+    Playlists(R.string.library_category_playlists, "playlist", Icons.AutoMirrored.Rounded.QueueMusic),
+    Artists(R.string.library_category_artists, "artist", Icons.Rounded.Person),
+    Albums(R.string.library_category_albums, "album", Icons.Rounded.Album),
+    Songs(R.string.library_category_songs, "song", Icons.Rounded.MusicNote),
+    Downloads(R.string.library_category_downloads, null, Icons.Rounded.Download),
+    Videos(R.string.library_category_videos, "music-video", Icons.Rounded.VideoLibrary);
+
+    val title: String get() = AppText.get(titleRes)
 }
 
 /** Album entries include saved songs with a known album ID. The projection never alters the snapshot. */
@@ -99,7 +106,7 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
     for (entry in entries) {
         if (entry.hit.kind != "song") continue
         val track = entry.hit.track ?: continue
-        if (track.albumId.isBlank() || track.albumId == "0" || track.album.isBlank()) continue
+        if (!entry.isSongInAlbum(track.source, track.albumId) || track.album.isBlank()) continue
         val key = LibraryKey(track.source, "album", track.albumId)
         val album = albums[key]
         val artwork = album?.hit?.artwork ?: track.artwork(500) ?: entry.hit.artwork
@@ -118,8 +125,7 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
 }
 
 internal fun libraryAlbumTracks(album: LibraryEntry, entries: List<LibraryEntry>): List<Track> {
-    val saved = entries.asSequence().filter { it.hit.kind == "song" }.mapNotNull { it.hit.track }
-        .filter { it.source == album.hit.source && it.albumId == album.hit.id }.toList()
+    val saved = entries.asSequence().filter { it.isSongInAlbum(album.hit.source, album.hit.id) }.mapNotNull { it.hit.track }.toList()
     return orderLibraryAlbumTracks(saved, album.albumTracks)
 }
 
@@ -153,7 +159,9 @@ internal fun LibraryPlaylist.coverUrl(): String? = tracks.firstNotNullOfOrNull {
     item.hit.track?.artwork(480) ?: item.hit.artwork
 }
 
-internal fun LibraryPlaylist.caption(): String = if (tracks.any { it.hit.kind != "song" }) "${tracks.size} 项" else "${tracks.size} 首歌曲"
+internal fun LibraryPlaylist.caption(): String = if (tracks.any { it.hit.kind != "song" })
+    AppText.quantity(R.plurals.library_count_items, tracks.size, tracks.size)
+else AppText.quantity(R.plurals.library_count_songs, tracks.size, tracks.size)
 
 private sealed interface RecentCollection {
     val time: Long
@@ -202,7 +210,7 @@ internal fun LibraryHome(
         LibraryCoverGrid(Modifier, state = gridState, topPadding = 0.dp, horizontalPadding = horizontalPadding) {
             item(key = "library_title_key", span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("资料库", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge.copy(
+                Text(stringResource(R.string.library_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge.copy(
                         fontSize = 34.sp, lineHeight = 41.sp, fontWeight = FontWeight.Bold).withUserFontWeight(FontWeightRole.Title))
                     if (!floatingActions) actions()
                 }
@@ -214,12 +222,12 @@ internal fun LibraryHome(
             }
             if (notice != null) item(key = "notice", span = { GridItemSpan(maxLineSpan) }) { notice() }
             item(key = "recent-title", span = { GridItemSpan(maxLineSpan) }) {
-                Text("最近添加", Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)
+                Text(stringResource(R.string.library_recently_added), Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)
                     .semantics { heading() }, color = amLabelColor(), style = MaterialTheme.typography.titleLarge)
             }
             if (snapshot.loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LibraryLoading() }
             else if (recent.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                Md3EmptyState("还没有最近添加的专辑或歌单", "加入专辑或新建歌单后，就能从这里打开。")
+                Md3EmptyState(stringResource(R.string.library_empty_recent), stringResource(R.string.library_empty_recent_detail))
             }
             items(recent, key = { it.key }) { collection ->
                 when (collection) {
@@ -274,8 +282,10 @@ internal fun LibraryAlbumsGrid(
         if (notice != null) item(key = "notice", span = { GridItemSpan(maxLineSpan) }) { notice() }
         if (loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LibraryLoading() }
         else if (albums.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-            if (favoritesOnly) Md3EmptyState("没有收藏的专辑", "可以从专辑的更多菜单收藏。", icon = Icons.Rounded.Album)
-            else Md3EmptyState("还没有专辑", "把喜欢的专辑加入资料库。", icon = Icons.Rounded.Album)
+            if (favoritesOnly) Md3EmptyState(stringResource(R.string.library_empty_favorites_for_category, stringResource(R.string.library_category_albums)),
+                stringResource(R.string.library_empty_favorites_hint, stringResource(R.string.library_category_albums)), icon = Icons.Rounded.Album)
+            else Md3EmptyState(stringResource(R.string.library_empty_category, stringResource(R.string.library_category_albums)),
+                stringResource(R.string.library_empty_category_detail, stringResource(R.string.library_category_albums)), icon = Icons.Rounded.Album)
         }
         items(albums, key = { it.stableKey }) { CatalogCoverCard(it, onCatalog, onCatalogOptions, showLibrarySources) }
     }

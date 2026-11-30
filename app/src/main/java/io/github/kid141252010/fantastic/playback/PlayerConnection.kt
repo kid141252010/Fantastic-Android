@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.content.ComponentName
 import android.content.Context
@@ -133,7 +134,7 @@ class PlayerConnection(private val context: Context) {
                 pending?.invoke()
                 pending = null
             }.onFailure { error ->
-                _state.value = _state.value.copy(error = error.message ?: "播放器连接失败")
+                _state.value = _state.value.copy(error = error.message ?: BackendText.playerConnectionFailed)
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -184,16 +185,10 @@ class PlayerConnection(private val context: Context) {
         submitQueueItems(player, tracks, insertion)
     }
 
-    internal fun insertQueueItemsFromSwipe(tracks: List<Track>) = whenReady { player ->
-        val insertion = if (_state.value.canAddToQueueSection) QueueInsertion.AddToQueue else QueueInsertion.PlayNext
-        submitQueueItems(player, tracks, insertion)
-    }
-
-    private fun submitQueueItems(player: MediaController, tracks: List<Track>, requested: QueueInsertion) {
+    private fun submitQueueItems(player: MediaController, tracks: List<Track>, insertion: QueueInsertion) {
         if (tracks.isEmpty() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
         val latest = _state.value
-        val insertion = if (requested == QueueInsertion.AddToQueue && !latest.canAddToQueueSection)
-            QueueInsertion.PlayNext else requested
+        if (insertion == QueueInsertion.AddToQueue && !latest.canAddToQueueSection) return
         val currentIndex = player.currentMediaItemIndex.takeIf {
             player.currentMediaItem != null && it in 0 until player.mediaItemCount
         }

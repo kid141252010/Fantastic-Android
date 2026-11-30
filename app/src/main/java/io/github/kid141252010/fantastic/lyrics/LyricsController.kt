@@ -17,6 +17,7 @@ import io.github.kid141252010.fantastic.data.QqLyricsDocument
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.playback.PlaybackCacheKey
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.PlayerState
 import kotlinx.coroutines.CancellationException
@@ -46,7 +47,23 @@ class LyricsController(
     private val player: PlayerConnection,
     private val prefs: Prefs,
 ) {
-    enum class Status { None, Loading, Ready, Missing, Failed }
+    enum class Status {
+        None, Loading, Ready, Missing, Failed;
+        val label: String get() = when (this) {
+            None -> BackendText.lyricsStatusNone
+            Loading -> BackendText.lyricsStatusLoading
+            Ready -> BackendText.lyricsStatusReady
+            Missing -> BackendText.lyricsStatusMissing
+            Failed -> BackendText.lyricsStatusFailed
+        }
+    }
+    private enum class Stage {
+        Request, Parse;
+        val label: String get() = when (this) {
+            Request -> BackendText.lyricStageRequest
+            Parse -> BackendText.lyricStageParse
+        }
+    }
 
     private val scope = MainScope()
     private val parser = LyricParser()
@@ -208,16 +225,16 @@ class LyricsController(
             if (cached != null && cacheKey == lyricCacheKey(kind, id, options, preferAmll, country)) {
                 publishSong(cached.song)
                 cachePublished = true
-                note(mediaId, "来源=${cached.source} 阶段=歌词缓存命中 ${cached.song.lines.size} 行，继续网络刷新")
+                note(mediaId, BackendText.lyricCacheHit(cached.source, cached.song.lines.size))
             }
             var requestStartedAt = loadStartedAt
             var requestFinishedAt = requestStartedAt
             var parseStartedAt = loadStartedAt
-            var stage = "请求"
+            var stage = Stage.Request
             var source = if (preferAmll) "amll" else kind!!
             var fallback = ""
             val optionsNote = if (kind == "apple") " language=${options.language} script=${options.script}" else ""
-            if (preferAmll && isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=amll,apple 阶段=请求 模式=并行$optionsNote")
+            if (preferAmll && isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricParallelRequest(optionsNote))
             val amllRequest = if (preferAmll) async { requestLyrics("amll", id, options) } else null
             val officialRequest = if (preferAmll) async { requestLyrics("apple", id, options) } else null
             try {
@@ -227,10 +244,10 @@ class LyricsController(
                 while (true) {
                     requestStartedAt = SystemClock.elapsedRealtime()
                     requestFinishedAt = requestStartedAt
-                    stage = "请求"
+                    stage = Stage.Request
                     parseElapsedMs = 0L
                     val directOptions = if (source == "apple" && officialRequest == null) optionsNote else ""
-                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=$source 阶段=请求$directOptions$fallback")
+                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricRequest(source, directOptions, fallback))
                     try {
                         val response = when (source) {
                             "amll" -> amllRequest!!.await()
@@ -241,9 +258,9 @@ class LyricsController(
                         requestFinishedAt = response.finishedAt
                         payload = response.result.getOrThrow()
                         val qqDocument = response.qq
-                        stage = "解析"
+                        stage = Stage.Parse
                         if (payload != null && isCurrent(mediaId, occurrence, country)) note(mediaId,
-                            "来源=$source 阶段=解析 请求耗时=${requestFinishedAt - requestStartedAt}ms$fallback")
+                            BackendText.lyricParseTiming(source, requestFinishedAt - requestStartedAt, fallback))
                         parseStartedAt = SystemClock.elapsedRealtime()
                         song = payload?.let {
                             when {
@@ -254,34 +271,33 @@ class LyricsController(
                         }
                         if (!isCurrent(mediaId, occurrence, country)) return@launch
                         if (source != "amll" || song != null) break
-                        fallback = " AMLL回退=未收录或无有效歌词"
+                        fallback = BackendText.lyricAmllFallbackMissing
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (source != "amll") throw e
-                        if (stage == "解析") parseElapsedMs = SystemClock.elapsedRealtime() - parseStartedAt
-                        fallback = " AMLL回退=${stage}失败：${(e.message ?: e.javaClass.simpleName).take(320)}"
+                        if (stage == Stage.Parse) parseElapsedMs = SystemClock.elapsedRealtime() - parseStartedAt
+                        fallback = BackendText.lyricAmllFallbackError(stage.label, (e.message ?: e.javaClass.simpleName).take(320))
                     }
                     val requestElapsedMs = requestFinishedAt - requestStartedAt
-                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=amll 阶段=$stage 请求耗时=${requestElapsedMs}ms " +
-                        "解析耗时=${parseElapsedMs}ms$fallback")
+                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricTiming(stage.label,
+                        requestElapsedMs, parseElapsedMs, fallback))
                     source = "apple"
                 }
                 if (!isActive || !isCurrent(mediaId, occurrence, country)) return@launch
                 if (song == null) {
                     if (cachePublished) {
                         _status.value = Status.Ready
-                        if (isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=$source 阶段=完成 最新请求无歌词，保留缓存")
+                        if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricCacheNoResult(source))
                     } else {
                         publishSong(null)
-                        if (isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=$source 阶段=完成 最新请求无歌词")
+                        if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricNoResult(source))
                     }
                 } else {
                     if (song != currentSong) publishSong(song) else _status.value = Status.Ready
-                    if (isCurrent(mediaId, occurrence, country)) note(mediaId,
-                        "来源=$source 阶段=完成 请求耗时=${requestFinishedAt - requestStartedAt}ms " +
-                        "解析耗时=${parseElapsedMs}ms 总耗时=${SystemClock.elapsedRealtime() - loadStartedAt}ms " +
-                        "${song.lines.size} 行，${payload?.length ?: 0} 字符$fallback")
+                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricSuccess(source,
+                        requestFinishedAt - requestStartedAt, parseElapsedMs, SystemClock.elapsedRealtime() - loadStartedAt,
+                        song.lines.size, payload?.length ?: 0, fallback))
                     if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferAmll, country) &&
                         isCurrent(mediaId, occurrence, country)) {
                         val complete = CachedLyrics(source, song)
@@ -292,11 +308,11 @@ class LyricsController(
                 if (!isActive || !isCurrent(mediaId, occurrence, country)) return@launch
                 if (cachePublished) {
                     _status.value = Status.Ready
-                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, "来源=$source 阶段=解析超时，保留缓存")
+                    if (isCurrent(mediaId, occurrence, country)) note(mediaId, BackendText.lyricParseTimeoutCache(source))
                 } else {
                     val failedAt = SystemClock.elapsedRealtime()
-                    fail(mediaId, "歌词解析超时", "来源=$source 阶段=解析 请求耗时=${requestFinishedAt - requestStartedAt}ms " +
-                        "解析耗时=${failedAt - parseStartedAt}ms 总耗时=${failedAt - loadStartedAt}ms$fallback 歌词解析超时")
+                    fail(mediaId, BackendText.lyricParseTimeout, BackendText.lyricTimeoutDetails(source,
+                        requestFinishedAt - requestStartedAt, failedAt - parseStartedAt, failedAt - loadStartedAt, fallback))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -305,13 +321,14 @@ class LyricsController(
                 if (cachePublished) {
                     _status.value = Status.Ready
                     if (isCurrent(mediaId, occurrence, country)) note(mediaId,
-                        "来源=$source 阶段=$stage 网络失败，保留缓存：${e.message ?: e.javaClass.simpleName}")
+                        BackendText.lyricNetworkFailedCache(source, stage.label, e.message ?: e.javaClass.simpleName))
                 } else {
                     val failedAt = SystemClock.elapsedRealtime()
-                    val message = "歌词加载失败（${stage}阶段）：${e.message ?: e.javaClass.simpleName}"
-                    val timing = if (stage == "请求") "请求耗时=${requestFinishedAt - requestStartedAt}ms"
-                        else "请求耗时=${requestFinishedAt - requestStartedAt}ms 解析耗时=${failedAt - parseStartedAt}ms"
-                    fail(mediaId, message, "来源=$source 阶段=$stage $timing 总耗时=${failedAt - loadStartedAt}ms$fallback $message")
+                    val message = BackendText.lyricLoadFailed(stage.label, e.message ?: e.javaClass.simpleName)
+                    val timing = if (stage == Stage.Request) BackendText.lyricRequestTiming(requestFinishedAt - requestStartedAt)
+                        else BackendText.lyricParseTimingOnly(requestFinishedAt - requestStartedAt, failedAt - parseStartedAt)
+                    fail(mediaId, message, BackendText.lyricFailureDetails(source, stage.label, timing,
+                        failedAt - loadStartedAt, fallback, message))
                 }
             } finally {
                 amllRequest?.cancel()
@@ -431,7 +448,7 @@ class LyricsController(
     }
 
     private fun note(id: String?, event: String) {
-        val diagnostic = "歌曲=${id ?: "-"} 状态=${_status.value} 渲染=Android Canvas / RecyclerView $event"
+        val diagnostic = BackendText.lyricDiagnostic(id ?: "-", _status.value.label, event)
         _diag.value = diagnostic
         Log.d("FantasticLyrics", diagnostic)
     }

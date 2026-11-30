@@ -1,5 +1,7 @@
 package io.github.kid141252010.fantastic.ui
 
+import androidx.compose.ui.res.stringResource
+
 import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -135,7 +137,7 @@ internal fun GlassSheet(
                                 Text(title, Modifier.weight(1f).semantics { heading() }, color = palette.label,
                                     style = LocalTextStyle.current.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                         .withUserFontWeight(FontWeightRole.Title), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                CircularIconButton(onClick = onDismissRequest) { Icon(Icons.Rounded.Close, "关闭$title", tint = palette.secondary) }
+                                CircularIconButton(onClick = onDismissRequest) { Icon(Icons.Rounded.Close, stringResource(R.string.player_close_named, title), tint = palette.secondary) }
                             }
                             HorizontalDivider(thickness = .5.dp, color = palette.divider)
                         }

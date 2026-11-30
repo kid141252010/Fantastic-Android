@@ -1,5 +1,7 @@
 package io.github.kid141252010.fantastic.lyrics
 
+import io.github.kid141252010.fantastic.localization.AppText
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -61,6 +63,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private class SweepRow(
         val x: Float, val width: Float, val rtl: Boolean, val pronunciation: Boolean = false,
         val ruby: Boolean = false,
+        val backing: Boolean = false,
     ) {
         val sweeps = ArrayList<Sweep>()
         var frontier = if (rtl) width else 0f
@@ -81,6 +84,7 @@ internal class LyricInkView(context: Context) : View(context) {
         var ruby = false
         var writerCredit = false
         var attribution = false
+        var agentName = false
         // Non-lyric blocks keep their center; lyrics pin the aligned bottom corner.
         val pivotX = x + when (rightAligned) {
             true -> layout.width * scaleX
@@ -153,6 +157,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var isWord = false
     private var isStatic = false
     private var showTranslation = true
+    private var showAgentNames = false
     private var showPronunciation = false
     private var lyricFontWeight = 0
     private var scaleInitialized = false
@@ -166,6 +171,24 @@ internal class LyricInkView(context: Context) : View(context) {
     private var alphaDuration = 0L
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
+
+    private var appliedBlurRadius = -1
+
+    internal fun setBlurRadius(radius: Int, effects: LyricBlurEffects) {
+        if (Build.VERSION.SDK_INT < 31 || appliedBlurRadius == radius) return
+        setRenderEffect(effects.effect(radius))
+        appliedBlurRadius = radius
+    }
+
+    internal fun clearBlur() {
+        if (Build.VERSION.SDK_INT >= 31 && appliedBlurRadius > 0) setRenderEffect(null)
+        appliedBlurRadius = -1
+    }
+
+    override fun onDetachedFromWindow() {
+        clearBlur()
+        super.onDetachedFromWindow()
+    }
 
     var position = 0L
     private var emphasized = false
@@ -191,6 +214,7 @@ internal class LyricInkView(context: Context) : View(context) {
         attribution: String,
         interlude: Boolean,
         translation: Boolean,
+        agentNamesVisible: Boolean,
         pronunciation: Boolean,
         fontWeight: Int,
     ) {
@@ -198,8 +222,12 @@ internal class LyricInkView(context: Context) : View(context) {
             this.creditsAttribution == attribution && this.interlude == interlude
         val wordModeChanged = isWord != (timing == "Word")
         val layoutChanged = !sameLine || wordModeChanged || isStatic != (timing == "None") ||
-            showTranslation != translation || showPronunciation != pronunciation || lyricFontWeight != fontWeight
-        if (!sameLine || wordModeChanged) resetWordLift()
+            showTranslation != translation || showAgentNames != agentNamesVisible ||
+            showPronunciation != pronunciation || lyricFontWeight != fontWeight
+        if (!sameLine || wordModeChanged) {
+            clearBlur()
+            resetWordLift()
+        }
         if (layoutChanged) builtWidth = -1
         this.line = line
         this.credits = credits
@@ -208,6 +236,7 @@ internal class LyricInkView(context: Context) : View(context) {
         isWord = timing == "Word"
         isStatic = timing == "None"
         showTranslation = translation
+        showAgentNames = agentNamesVisible
         showPronunciation = pronunciation
         lyricFontWeight = fontWeight
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
@@ -239,15 +268,29 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun updateContentDescription() {
         val value = line
+        val sharedAgentName = value?.let {
+            it.main.hasLyricText() && it.background.hasLyricText() &&
+                it.main.agentName.isNotBlank() && it.main.agentName == it.background.agentName
+        } == true
+        val mainAgentName = value?.takeIf {
+            showAgentNames && it.main.hasLyricText() && (!sharedAgentName || !backgroundVisible)
+        }?.main?.agentName
+        val backgroundAgentName = value?.takeIf {
+            showAgentNames && backgroundVisible && it.background.hasLyricText()
+        }?.background?.agentName
         contentDescription = when {
-            interlude -> "间奏"
+            interlude -> AppText.get(R.string.player_interlude)
             value != null -> listOf(value.main.text, visiblePronunciation(value.main),
-                value.main.translation.takeIf { showTranslation }, value.background.text.takeIf { backgroundVisible },
-                value.background.takeIf { backgroundVisible }?.let(::visiblePronunciation))
-                .filterNot { it.isNullOrBlank() }.joinToString("，")
-            else -> listOf(credits, creditsAttribution).filter(String::isNotBlank).joinToString("，")
+                value.main.translation.takeIf { showTranslation }, mainAgentName,
+                value.background.text.takeIf { backgroundVisible },
+                value.background.takeIf { backgroundVisible }?.let(::visiblePronunciation), backgroundAgentName)
+                .filterNot { it.isNullOrBlank() }.joinToString(AppText.get(R.string.player_a11y_separator))
+            else -> listOf(credits, creditsAttribution).filter(String::isNotBlank).joinToString(AppText.get(R.string.player_a11y_separator))
         }
     }
+    private fun LyricVoice.hasLyricText(): Boolean =
+        text.isNotBlank() || tokens.any { it.text.isNotBlank() }
+
 
     private fun visiblePronunciation(voice: LyricVoice): String? = if (showPronunciation) {
         voice.pronunciation.ifBlank {
@@ -480,6 +523,74 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun currentAlpha(now: Long): Float = if (alphaDuration == 0L) alphaTarget else
         alphaFrom + (alphaTarget - alphaFrom) * LyricMotion.retirement.getInterpolation(
             LyricMotion.fraction(now - alphaAt, alphaDuration))
+
+    internal fun hasActiveTextSweep(now: Long): Boolean {
+        val model = line ?: return false
+        if (!isWord || interlude || visibility != VISIBLE || alpha <= 0f || currentAlpha(now) <= 0f) return false
+        val time = position + LyricMotion.wordLeadMs
+        val backingVisible = backgroundVisible && currentBackingAlpha(now) > 0f
+        if (builtWidth <= 0) {
+            // A rebind/layout invalidation must not inspect the previous line's geometry.
+            return hasUnbuiltTextSweep(model.main, time) ||
+                (backingVisible && hasUnbuiltTextSweep(model.background, time))
+        }
+        for (index in sweepRows.indices) {
+            val row = sweepRows[index]
+            if (row.backing && !backingVisible) continue
+            if (row.pronunciation && !showPronunciation) continue
+            if (hasActiveTextSweep(row, time)) return true
+        }
+        return false
+    }
+
+    private fun hasActiveTextSweep(row: SweepRow, time: Long): Boolean {
+        if (time >= row.completedAt || row.width <= 0f) return false
+        val feather = dp(LyricMotion.featherDp)
+        val exit = if (row.rtl) -feather else row.width + feather
+        var frontier = if (row.rtl) row.width else 0f
+        var active = false
+        for (index in row.sweeps.indices) {
+            val sweep = row.sweeps[index]
+            val elapsed = time - sweep.token.begin
+            if (elapsed < 0L) continue
+            val duration = (sweep.token.end - sweep.token.begin).coerceAtLeast(0L)
+            val target = sweep.target + sweep.geometryOffset
+            val rushing = sweep.rush && elapsed >= duration && sweep.target != sweep.from
+            // Follow the same frontier/handoffs as drawing, without touching cached geometry.
+            val ordinary = if (time >= sweep.nextBegin) target else sweep.geometryOffset +
+                sweep.from + (sweep.target - sweep.from) * LyricMotion.fraction(elapsed, duration)
+            val next = if (rushing) {
+                target + (exit - target) * LyricMotion.fraction(elapsed - duration, LyricMotion.rushMs)
+            } else ordinary
+            val moving = if (rushing) elapsed - duration < LyricMotion.rushMs && target != exit else
+                elapsed < duration && time < sweep.nextBegin && sweep.target != sweep.from
+            val ahead = if (row.rtl) next < frontier else next > frontier
+            if (ahead) {
+                frontier = next
+                active = moving
+            } else if (next == frontier && moving) active = true
+        }
+        return active && if (row.rtl) frontier < row.width && frontier > -feather else
+            frontier > 0f && frontier < row.width + feather
+    }
+
+    private fun hasUnbuiltTextSweep(voice: LyricVoice, time: Long): Boolean {
+        val tokens = voice.tokens
+        var nextBegin = Long.MAX_VALUE
+        for (index in tokens.lastIndex downTo 0) {
+            val token = tokens[index]
+            if (!token.isTimed || token.text.isBlank()) continue
+            val elapsed = time - token.begin
+            if (elapsed >= 0L) {
+                val duration = (token.end - token.begin).coerceAtLeast(0L)
+                if (elapsed < duration && time < nextBegin) return true
+                // Row terminals are unknown until layout; bound the conservative CJK tail.
+                if (containsCjk(token.text) && elapsed >= duration && elapsed - duration < LyricMotion.rushMs) return true
+            }
+            nextBegin = token.begin
+        }
+        return false
+    }
 
     private fun lyricPaint(size: Float, weight: Int, customize: Boolean = true): TextPaint {
         val custom = if (customize) lyricFontWeight else 0
@@ -729,12 +840,12 @@ internal class LyricInkView(context: Context) : View(context) {
                 maxOf((rubyBaseline + rubyDescent).toFloat(), checkNotNull(rubyPaint).textSize)
             } else 0f
             val readingBaseline = row.maxOf { it.reading?.getLineBaseline(0) ?: 0 }
-            val mainSweep = SweepRow(x, available.toFloat(), bidi.baseLevel == 1)
+            val mainSweep = SweepRow(x, available.toFloat(), bidi.baseLevel == 1, backing = backing)
             if (animated) sweepRows += mainSweep
             val readingText = if (paired) buildString { for (column in row) append(column.token.pronunciation) } else ""
             val readingRtl = paired && Bidi(readingText, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1
             val readingSweep = if (animated && row.any { it.reading != null }) {
-                SweepRow(x, available.toFloat(), readingRtl, pronunciation = true).also { sweepRows += it }
+                SweepRow(x, available.toFloat(), readingRtl, pronunciation = true, backing = backing).also { sweepRows += it }
             } else null
             val readingDescent = row.maxOf { it.reading?.let { layout -> layout.height - layout.getLineBaseline(0) } ?: 0 }
             val lastOffset = columns[end - 1].offset
@@ -866,20 +977,20 @@ internal class LyricInkView(context: Context) : View(context) {
         fun addText(
             text: String, size: Float, backing: Boolean,
             weight: Int = 700, translation: Boolean = false, pronunciation: Boolean = false,
-            writerCredit: Boolean = false, attribution: Boolean = false,
+            writerCredit: Boolean = false, attribution: Boolean = false, agentName: Boolean = false,
             rightAligned: Boolean? = null,
         ) {
             if (text.isBlank()) return
             val spaced = LyricTextAutospace.apply(text)
             val paint = lyricPaint(size, weight, customize = !writerCredit && !attribution).apply {
-                if (translation || pronunciation) letterSpacing = when {
-                    translation && isStatic -> LyricMotion.legacyTranslationTrackingEm
+                if (translation || pronunciation || agentName) letterSpacing = when {
+                    (translation || agentName) && isStatic -> LyricMotion.legacyTranslationTrackingEm
                     backing -> LyricMotion.backgroundAnnotationTrackingEm
                     else -> LyricMotion.mainAnnotationTrackingEm
                 }
-                if (translation && isStatic) color = LyricMotion.legacyTranslationColor
+                if ((translation || agentName) && isStatic) color = LyricMotion.legacyTranslationColor
             }
-            val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing
+            val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing && !agentName
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
             val layout = textLayout(spaced.layoutText(), paint, (available - badgeWidth).coerceAtLeast(1),
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
@@ -890,12 +1001,17 @@ internal class LyricInkView(context: Context) : View(context) {
                 this.pronunciation = pronunciation
                 this.writerCredit = writerCredit
                 this.attribution = attribution
+                this.agentName = agentName
             }
             blocks += block
             y += layout.height
         }
 
-        fun addVoice(voice: LyricVoice, backing: Boolean) {
+        val backgroundHasText = model?.background?.hasLyricText() == true
+        val sharedAgentName = model != null && backgroundHasText && model.main.agentName.isNotBlank() &&
+            model.main.agentName == model.background.agentName
+
+        fun addVoice(voice: LyricVoice, backing: Boolean, displayAgentName: Boolean) {
             val firstSweepRow = sweepRows.size
             val tokens = voice.tokens
             val hasTimed = tokens.any { it.isTimed && it.text.isNotBlank() }
@@ -934,6 +1050,20 @@ internal class LyricInkView(context: Context) : View(context) {
                 addText(voice.translation, size, backing,
                     if (isStatic) 500 else 700, translation = true, rightAligned = rightAligned)
             }
+            if (showAgentNames && displayAgentName && voice.hasLyricText() && voice.agentName.isNotBlank()) {
+                val size = when {
+                    isStatic -> LyricMotion.legacyTranslationSp
+                    backing -> LyricMotion.backgroundTranslationSp
+                    else -> LyricMotion.karaokeTranslationSp
+                }
+                val margin = when {
+                    isStatic -> LyricMotion.legacyTranslationMarginDp
+                    backing -> LyricMotion.backgroundTranslationMarginDp
+                    else -> LyricMotion.karaokeTranslationMarginDp
+                }
+                y += dp(margin)
+                addText(voice.agentName, size, backing, agentName = true, rightAligned = rightAligned)
+            }
             sealSweepRows(firstSweepRow)
             if (backing) {
                 backingPivotY = y
@@ -945,7 +1075,8 @@ internal class LyricInkView(context: Context) : View(context) {
 
         when {
             interlude -> y += dp(36f)
-            model != null -> addVoice(model.main, backing = false)
+            model != null -> addVoice(model.main, backing = false,
+                displayAgentName = !sharedAgentName || !backgroundVisible)
             else -> {
                 y += addWriterCredits(credits, 22f, available, x, y)
                 if (!isStatic && creditsAttribution.isNotBlank()) {
@@ -963,7 +1094,7 @@ internal class LyricInkView(context: Context) : View(context) {
         collapsedContentHeight = (y + bottomPadding).roundToInt()
         expandedContentHeight = if (!interlude && model != null && hasBackground && backgroundVisible) {
             y += dp(22f)
-            addVoice(model.background, backing = true)
+            addVoice(model.background, backing = true, displayAgentName = true)
             (y + bottomPadding).roundToInt()
         } else collapsedContentHeight
         for (group in groups) group.glyphs.sortBy { it.index }
@@ -1002,7 +1133,9 @@ internal class LyricInkView(context: Context) : View(context) {
         val tokenSize = word.codePointCount(0, word.length).coerceAtLeast(1)
         var index = 0
         for (row in 0 until layout.lineCount) {
-            val bandRow = if (row == 0) sweep else SweepRow(sweep.x, sweep.width, sweep.rtl, sweep.pronunciation, sweep.ruby)
+            val bandRow = if (row == 0) sweep else SweepRow(
+                sweep.x, sweep.width, sweep.rtl, sweep.pronunciation, ruby = sweep.ruby, backing = sweep.backing,
+            )
                 .also { sweepRows += it }
             val band = Band(layout.getLineTop(row).toFloat(), layout.getLineBottom(row).toFloat(),
                 layout.getLineBaseline(row).toFloat(), bandRow)
@@ -1214,8 +1347,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 val alpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    // Karaoke translation masks stay at rest; sentence-synced translations have no alpha binding.
-                    block.translation -> when {
+                    // Translations and agent names share opacity; karaoke stays at rest, sentence sync is unbound.
+                    block.translation || block.agentName -> when {
                         isStatic -> LyricMotion.legacyTranslationAlpha
                         isWord -> LyricMotion.waiting
                         else -> 255

@@ -15,6 +15,7 @@ import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
+import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.Track
 import java.io.DataInputStream
 import java.io.FileInputStream
@@ -658,13 +659,14 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         val request = FullAudioRequest(rendition.track, key.server, key.storefront, rendition.actualQuality,
             prefs.playbackCacheLimit.bytes, appleGroup = rendition.appleGroup, appleCodecs = rendition.appleCodecs,
             resolvedNetease = rendition.resolvedNetease, strict = true, expectedDurationMs = rendition.durationMs,
-            requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple)
+            requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple,
+            appleSegmentPriority = AppleSegmentPriority.Background)
         val started = SystemClock.elapsedRealtime()
         if (rendition.resolvedApple != null) {
             Log.i(TAG, "apple-cache-start id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
                 "request=${rendition.requestId?.appleLogToken()} group=${rendition.appleGroup?.appleLogToken()} " +
-                "segments=${rendition.resolvedApple.track.media.segments.size} parallelCap=$AUDIO_LANES " +
-                "bufferBytes=$APPLE_ALAC_SEGMENT_BUFFER_BYTES reused=resolved")
+                "segments=${rendition.resolvedApple.track.media.segments.size} rangeCap=$APPLE_RANGE_REQUESTS_MAX " +
+                "nonPlaybackRangeCap=$APPLE_RANGE_REQUESTS_BACKGROUND_MAX bufferBytes=$APPLE_ALAC_SEGMENT_BUFFER_BYTES reused=resolved")
         }
         val saved = write(entry) { part, reserve -> transfer.transfer(request, part, reserve) {} }
         val resolved = rendition.resolvedApple
@@ -692,7 +694,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         var published = false
         try {
             withContext(io) {
-                if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建播放缓存目录")
+                if (!directory.isDirectory && !directory.mkdirs()) throw IOException(BackendText.cacheDirectoryCreateFailed)
                 val job = currentCoroutineContext()[Job]!!
                 val info = transfer(partial) { size ->
                     job.ensureActive()
@@ -708,7 +710,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
                         durationMs = info.durationMs ?: 0L, mime = info.mime.orEmpty(), sampleRate = info.sampleRate,
                         actualQuality = info.quality)
                     if (!valid(saved) || !partial.isFile || partial.length() != saved.sizeBytes) {
-                        throw IOException("播放缓存校验失败")
+                        throw IOException(BackendText.cacheValidationFailed)
                     }
                     reserve(partial, saved.sizeBytes)
                     job.ensureActive()
@@ -747,12 +749,12 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     private fun reserve(partial: File, bytes: Long) {
         val limit = prefs.playbackCacheLimit.bytes
-        if (bytes <= 0L || bytes > limit) throw IOException("整曲大小超过播放缓存上限")
+        if (bytes <= 0L || bytes > limit) throw IOException(BackendText.cacheSizeExceeded)
         if (bytes <= reserved && withinLimit(limit, reserved, segmentReserved)) return
         val target = maxOf(bytes, reserved)
         val needed = target - partial.length().coerceAtMost(target)
         if ((!withinLimit(limit, target, segmentReserved) || target > reserved && needed > directory.usableSpace) &&
-            !trim(limit, target, needed)) throw IOException("播放缓存空间不足")
+            !trim(limit, target, needed)) throw IOException(BackendText.cacheSpaceInsufficient)
         reserved = target
     }
 
@@ -836,7 +838,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         val snapshot = try {
             index.openRead().use { stream ->
                 val size = stream.channel.size()
-                if (size !in 1L..INDEX_LIMIT.toLong()) throw IOException("播放缓存索引大小无效")
+                if (size !in 1L..INDEX_LIMIT.toLong()) throw IOException(BackendText.cacheIndexSizeInvalid)
                 val bytes = ByteArray(size.toInt())
                 DataInputStream(stream).readFully(bytes)
                 json.decodeFromString<List<PlaybackCacheEntry>>(bytes.decodeToString())
@@ -858,12 +860,12 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         byKey.values.forEach { if (it.entry.key != new?.key) entries.add(it.entry) }
         if (new != null) entries.add(new)
         val payload = json.encodeToString(entries).encodeToByteArray()
-        if (payload.size > INDEX_LIMIT) throw IOException("播放缓存索引过大")
+        if (payload.size > INDEX_LIMIT) throw IOException(BackendText.cacheIndexTooLarge)
         val stream = index.startWrite()
         try {
             stream.write(payload)
             index.finishWrite(stream)
-            if (!index.baseFile.isFile || File(directory, "index-v1.json.new").exists()) throw IOException("播放缓存索引提交失败")
+            if (!index.baseFile.isFile || File(directory, "index-v1.json.new").exists()) throw IOException(BackendText.cacheIndexCommitFailed)
             dirty = false
         } catch (error: IOException) {
             index.failWrite(stream)
@@ -876,12 +878,12 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         if (PlaybackCacheKey.from(server, storefront, source, id) != entry.key || !FILE_ID.matches(entry.fileId) ||
             entry.sizeBytes !in 1L..PlaybackCacheLimit.Gb5.bytes || entry.lastUsed !in 1L until Long.MAX_VALUE ||
             entry.durationMs <= 0L || !entry.mime.startsWith("audio/") || entry.sampleRate?.let { it <= 0 } == true ||
-            source.qualities.none { it.first == entry.actualQuality }) return false
-        if (source != Source.Apple) return source.qualities.any { it.first == entry.requestedQuality }
+            source.qualities.none { it.id == entry.actualQuality }) return false
+        if (source != Source.Apple) return source.qualities.any { it.id == entry.requestedQuality }
         return entry.appleGroup?.matches(APPLE_GROUP) == true && !entry.appleMode.isNullOrBlank() &&
-            entry.appleNetwork in APPLE_NETWORKS && Prefs.APPLE_SPATIALS.any { it.first == entry.appleSpatial } &&
-            Prefs.APPLE_PLAYBACK_QUALITIES.any { it.first == entry.appleProfileQuality } &&
-            (entry.appleExplicitQuality == null || source.qualities.any { it.first == entry.appleExplicitQuality }) &&
+            entry.appleNetwork in APPLE_NETWORKS && Prefs.APPLE_SPATIALS.any { it.id == entry.appleSpatial } &&
+            Prefs.APPLE_PLAYBACK_QUALITIES.any { it.id == entry.appleProfileQuality } &&
+            (entry.appleExplicitQuality == null || source.qualities.any { it.id == entry.appleExplicitQuality }) &&
             entry.requestedQuality == (entry.appleExplicitQuality ?: entry.appleProfileQuality)
     }
 

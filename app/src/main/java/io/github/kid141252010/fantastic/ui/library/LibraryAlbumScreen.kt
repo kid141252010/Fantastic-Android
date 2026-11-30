@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.ui.library
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 import androidx.compose.foundation.background
 
 import androidx.activity.compose.BackHandler
@@ -67,7 +71,7 @@ import io.github.kid141252010.fantastic.ui.Md3BackButton
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.ui.MediaActionContent
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -75,6 +79,8 @@ import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
 import io.github.kid141252010.fantastic.ui.CollectionDownloads
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemoval
+import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -152,16 +158,19 @@ internal fun LibraryAlbumScreen(
     }
     val hasMultipleDiscs = remember(displayTracks) { displayTracks.any { it.discNumber > 1 } }
     var menuTrackId by remember(albumEntry.stableKey) { mutableStateOf<String?>(null) }
+    var collectionMenuOpen by remember(albumEntry.stableKey) { mutableStateOf(false) }
+    var collectionRemoval by remember(albumEntry.stableKey) { mutableStateOf<CollectionDownloadRemoval?>(null) }
     val menuTrack = displayTracks.firstOrNull { it.id == menuTrackId }
     val latestBackEnabled by rememberUpdatedState(backEnabled)
     val latestAlbum by rememberUpdatedState(album)
     val latestMenuTrackId by rememberUpdatedState(menuTrackId)
+    val latestCollectionMenuOpen by rememberUpdatedState(collectionMenuOpen)
     val latestMenuTrack by rememberUpdatedState(menuTrack)
     val latestAlbumKey by rememberUpdatedState(albumEntry.stableKey)
     val latestOnOpenCatalog by rememberUpdatedState(onOpenCatalog)
-    LaunchedEffect(album.source, album.id, server, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId) {
+    LaunchedEffect(album.source, album.id, server, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId, collectionMenuOpen) {
         if (artistOpenCommit == null) return@LaunchedEffect
-        if (!backEnabled || menuTrackId != null) {
+        if (!backEnabled || menuTrackId != null || collectionMenuOpen) {
             artistOpenCommit = null
             return@LaunchedEffect
         }
@@ -172,7 +181,7 @@ internal fun LibraryAlbumScreen(
             val currentAlbum = latestAlbum
             val currentCountry = if (currentAlbum.source == Source.Apple)
                 currentAlbum.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null
-            if (!latestBackEnabled || latestMenuTrackId != null || currentAlbum.source != album.source || currentAlbum.id != album.id ||
+            if (!latestBackEnabled || latestMenuTrackId != null || latestCollectionMenuOpen || currentAlbum.source != album.source || currentAlbum.id != album.id ||
                 app.prefs.baseUrl != server || currentCountry != storefront ||
                 app.library.snapshot.value.albumMetadataRevision(album.source, album.id) != revision) {
                 artistOpenCommit = null
@@ -182,17 +191,23 @@ internal fun LibraryAlbumScreen(
             val target = artists.firstOrNull()
             val commit = artistOpenCommit
             artistOpenCommit = null
-            if (target == null) artistOpenError = "暂无可跳转的艺人信息" else commit?.invoke(target)
+            if (target == null) artistOpenError = AppText.get(R.string.library_album_artist_missing) else commit?.invoke(target)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             artistOpenCommit = null
-            artistOpenError = "无法读取艺人信息：${error.message.orEmpty()}"
+            artistOpenError = AppText.get(R.string.library_album_artist_error, error.message.orEmpty())
         }
     }
-    BackHandler(enabled = backEnabled && menuTrack == null, onBack = onBack)
+    BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen && collectionRemoval == null, onBack = onBack)
     Column(Modifier.fillMaxSize().background(amPageBackground())) {
-        TopAppBar(title = { Text("专辑") }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
+        TopAppBar(title = { Text(stringResource(R.string.library_category_albums)) }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
+            actions = {
+                IconButton(enabled = backEnabled && !snapshot.loading, onClick = {
+                    artistOpenCommit = null
+                    collectionMenuOpen = true
+                }) { Icon(Icons.Rounded.MoreHoriz, contentDescription = stringResource(R.string.library_action_more)) }
+            },
             colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f).background(amPageBackground()),
@@ -200,32 +215,36 @@ internal fun LibraryAlbumScreen(
         ) {
             item("header") {
                 val artistName = album.subtitle.ifBlank { metadata?.albumArtist.orEmpty() }
-                val subtitle = album.source.librarySubtitle(artistName, showLibrarySources)
-                val artistStatus = if (artistOpening) "正在读取艺人信息…" else artistOpenError
+                val artistStatus = if (artistOpening) stringResource(R.string.library_album_artist_loading) else artistOpenError
                 val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
                 AmCollectionHeader(
                     artworkUrl = album.artwork,
                     title = album.title,
-                    subtitle = subtitle,
-                    caption = "${savedTracks.size} 首已保存 · ${downloads.readyCount} 首已下载",
+                    subtitle = artistName,
+                    subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
+                    caption = stringResource(R.string.library_album_caption,
+                        pluralStringResource(R.plurals.library_count_saved_songs, savedTracks.size, savedTracks.size),
+                        pluralStringResource(R.plurals.library_count_downloaded_songs, downloads.readyCount, downloads.readyCount)),
                     description = artistStatus.orEmpty(),
                     busy = artistOpening,
-                    onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null) ({
+                    onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null && !collectionMenuOpen) ({
                         artistOpenError = null
                         artistOpenCommit = onOpenArtist
                     }) else null,
                     onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
                     onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
                     onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
-                    actionLabel = "下载已保存曲目",
+                    actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
+                    onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(album.title) }) else null,
+                    readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
                 )
             }
             if (snapshot.persistenceError) item("library_persistence_error") {
-                Text("本地资料库保存失败，重新启动后可能需要再次读取专辑信息。", Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
+                Text(stringResource(R.string.library_album_persistence_error), Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            if (savedTracks.isEmpty()) item("empty") { Md3EmptyState("没有已保存的曲目", "", icon = Icons.Rounded.Album) }
+            if (savedTracks.isEmpty()) item("empty") { Md3EmptyState(stringResource(R.string.library_no_saved_tracks), "", icon = Icons.Rounded.Album) }
             itemsIndexed(displayTracks, key = { _, track -> track.mediaId }) { index, track ->
                 val number = track.trackNumber.takeIf { it > 0 }?.let {
                     if (hasMultipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
@@ -238,8 +257,8 @@ internal fun LibraryAlbumScreen(
                     trackNumber = number,
                     favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                     playing = player.mediaId == track.mediaId,
-                    queueSwipeLabel = queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection),
-                    onQueueSwipe = { app.player.insertQueueItemsFromSwipe(listOf(track)) },
+                    queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
+                    onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(track), insertion) },
                     onClick = { app.player.playQueue(displayTracks, index) },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,31 +270,47 @@ internal fun LibraryAlbumScreen(
             }
             when {
                 loadingMetadata -> item("complete_album_loading") {
-                    Text("正在读取完整专辑信息…", Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
+                    Text(stringResource(R.string.library_loading_complete_album), Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp),
                         style = MaterialTheme.typography.bodyMedium)
                 }
                 metadataError != null -> item("complete_album_error") {
                     Column(Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp)) {
-                        Text("无法读取完整专辑信息：${metadataError?.message.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { retry++ }) { Text("重试") }
+                        Text(stringResource(R.string.library_complete_album_error, metadataError?.message.orEmpty()), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.library_retry)) }
                     }
                 }
                 metadata?.trackCount == null -> item("complete_album_unknown") {
                     Column(Modifier.padding(horizontal = Dimens.Page, vertical = 12.dp)) {
-                        Text("暂无法确认完整专辑曲目数", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { retry++ }) { Text("重试") }
+                        Text(stringResource(R.string.library_album_track_count_unknown), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.library_retry)) }
                     }
                 }
                 album.id.isNotBlank() && album.id != "0" && metadata!!.trackCount!! > savedTracks.size -> item("show_complete_album") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page)) {
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("显示完整专辑", Modifier.fillMaxWidth().clickable { onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) }.padding(vertical = 12.dp),
+                        Text(stringResource(R.string.library_show_complete_album), Modifier.fillMaxWidth().clickable { onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) }.padding(vertical = 12.dp),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal).withUserFontWeight())
                     }
                 }
             }
         }
+    }
+    if (collectionMenuOpen) {
+        val dismiss = { collectionMenuOpen = false }
+        GlassSheet(album.title, onDismissRequest = dismiss, showHeader = false) {
+            MediaActionContent(album, app.library, displayTracks,
+                onPlay = if (displayTracks.isNotEmpty()) ({ dismiss(); app.player.playQueue(displayTracks, 0) }) else null,
+                onView = { dismiss(); onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) },
+                onDismiss = dismiss)
+        }
+    }
+    if (collectionRemoval != null) {
+        val request = collectionRemoval!!
+        CollectionDownloadRemovalDialog(request, onDismiss = { collectionRemoval = null }, onConfirm = {
+            app.downloads.removeAll(request.records)
+            collectionRemoval = null
+        })
     }
     if (menuTrack != null) {
         val hit = SearchCatalog.trackHit(menuTrack)

@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.playback
 
+import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.R
 import android.content.Context
 import android.content.Intent
 import android.util.AtomicFile
@@ -30,7 +33,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
-internal enum class DownloadStatus { Queued, Downloading, Ready, Failed, Cancelled }
+internal enum class DownloadStatus {
+    Queued, Downloading, Ready, Failed, Cancelled;
+
+    val label: String get() = AppText.get(when (this) {
+        Queued -> R.string.backend_download_status_queued
+        Downloading -> R.string.backend_download_status_downloading
+        Ready -> R.string.backend_download_status_ready
+        Failed -> R.string.backend_download_status_failed
+        Cancelled -> R.string.backend_download_status_cancelled
+    })
+}
 
 @Serializable
 internal data class OfflineDownload(
@@ -68,7 +81,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lifetimeLock = Any()
     private val lifetimes = mutableMapOf<String, FileLifetime>()
-    private var active: Job? = null
+    private val active = mutableMapOf<String, Job>()
     private var workerRunning = false
 
     private class FileLifetime(val audio: OfflineAudio) {
@@ -160,7 +173,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             track.source.validSongId(track.id) && (changedAppleRegion || previous?.status !in
                 setOf(DownloadStatus.Queued, DownloadStatus.Downloading, DownloadStatus.Ready))
         }.mapNotNull { track ->
-            val selected = quality?.takeIf { q -> track.source.qualities.any { it.first == q } }
+            val selected = quality?.takeIf { q -> track.source.qualities.any { it.id == q } }
                 ?: prefs.preferredQuality(track.source)
             val region = country(track) ?: return@mapNotNull null
             OfflineDownload(track, UUID.randomUUID().toString(), prefs.baseUrl, region, selected)
@@ -174,7 +187,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     fun retry(key: String) {
         val job = find(key) ?: return
         if (job.status !in setOf(DownloadStatus.Failed, DownloadStatus.Cancelled)) return
-        val quality = job.quality.takeIf { q -> job.track.source.qualities.any { it.first == q } }
+        val quality = job.quality.takeIf { q -> job.track.source.qualities.any { it.id == q } }
             ?: prefs.preferredQuality(job.track.source)
         val queued = job.copy(fileId = UUID.randomUUID().toString(), status = DownloadStatus.Queued,
             error = null, percent = null, server = prefs.baseUrl, quality = quality)
@@ -186,13 +199,25 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val job = find(key) ?: return
         if (job.status !in setOf(DownloadStatus.Queued, DownloadStatus.Downloading)) return
         update(job.copy(status = DownloadStatus.Cancelled, percent = null))
-        if (job.status == DownloadStatus.Downloading) active?.cancel()
+        if (job.status == DownloadStatus.Downloading) synchronized(lifetimeLock) { active[job.fileId]?.cancel() }
     }
 
     fun remove(key: String) {
         val job = find(key) ?: return
-        if (job.status == DownloadStatus.Downloading) active?.cancel()
+        if (job.status == DownloadStatus.Downloading) synchronized(lifetimeLock) { active[job.fileId]?.cancel() }
         publish(state.value.filter { it.key != key })
+    }
+    fun removeAll(expected: List<OfflineDownload>) {
+        if (expected.isEmpty()) return
+        val expectedByKey = expected.associateBy(OfflineDownload::key)
+        synchronized(lifetimeLock) {
+            val current = state.value
+            val removedFileIds = current.asSequence().filter { job -> expectedByKey[job.key] == job }
+                .onEach { job -> if (job.status == DownloadStatus.Downloading) active[job.fileId]?.cancel() }
+                .mapTo(hashSetOf()) { it.fileId }
+            if (removedFileIds.isEmpty()) return@synchronized
+            publish(current.filterNot { it.fileId in removedFileIds })
+        }
     }
 
     fun failQueued(reason: String) = publish(state.value.map { job ->
@@ -200,17 +225,39 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     })
 
     suspend fun runPending() = coroutineScope {
-        if (workerRunning) return@coroutineScope
-        workerRunning = true
+        val started = synchronized(lifetimeLock) {
+            if (workerRunning) false else { workerRunning = true; true }
+        }
+        if (!started) return@coroutineScope
+        val workers = linkedMapOf<String, Pair<OfflineDownload, Job>>()
         try {
             while (true) {
-                val job = state.value.firstOrNull { it.status == DownloadStatus.Queued } ?: break
-                val worker = launch { transfer(job) }
-                active = worker
-                worker.join()
-                active = null
+                val activeApple = workers.values.any { it.first.track.source == Source.Apple }
+                val queued = state.value.filter { it.status == DownloadStatus.Queued && it.fileId !in workers }
+                val next = if (workers.size == 1 && activeApple) queued.firstOrNull { it.track.source == Source.Apple }
+                    else queued.firstOrNull()
+                val mayStart = next != null && (workers.isEmpty() ||
+                    workers.size == 1 && activeApple && next.track.source == Source.Apple)
+                if (mayStart) {
+                    val job = checkNotNull(next)
+                    val worker = launch { transfer(job) }
+                    workers[job.fileId] = job to worker
+                    synchronized(lifetimeLock) { active[job.fileId] = worker }
+                    continue
+                }
+                val first = workers.entries.firstOrNull() ?: break
+                first.value.second.join()
+                workers.remove(first.key)
+                synchronized(lifetimeLock) {
+                    if (active[first.key] === first.value.second) active.remove(first.key)
+                }
             }
-        } finally { workerRunning = false; active = null }
+        } finally {
+            synchronized(lifetimeLock) {
+                for ((fileId, pair) in workers) if (active[fileId] === pair.second) active.remove(fileId)
+                workerRunning = false
+            }
+        }
     }
 
     private suspend fun transfer(job: OfflineDownload) {
@@ -227,7 +274,8 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 }
             }
             transfer.transfer(
-                FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES),
+                FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES,
+                    appleSegmentPriority = AppleSegmentPriority.Download),
                 partial,
                 reserve = {},
                 progress = report,
@@ -237,10 +285,10 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             }
             updateActive(job.copy(status = DownloadStatus.Ready, percent = 100))
         } catch (error: CancellationException) {
-            updateActive(job.copy(status = DownloadStatus.Failed, error = "下载已中断"))
+            updateActive(job.copy(status = DownloadStatus.Failed, error = BackendText.downloadInterrupted))
             throw error
         } catch (error: Exception) {
-            updateActive(job.copy(status = DownloadStatus.Failed, error = error.localizedMessage?.take(200) ?: "下载失败"))
+            updateActive(job.copy(status = DownloadStatus.Failed, error = error.localizedMessage?.take(200) ?: BackendText.downloadFailed))
         } finally {
             val saved = find(job.key)?.let { it.fileId == job.fileId && it.status == DownloadStatus.Ready } == true
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
@@ -252,7 +300,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
 
     private fun launchService() {
         try { ContextCompat.startForegroundService(context, Intent(context, OfflineDownloadService::class.java)) }
-        catch (_: IllegalStateException) { failQueued("系统未允许启动后台下载，请在应用内重试") }
+        catch (_: IllegalStateException) { failQueued(BackendText.systemDownloadRetry) }
     }
 
     private fun find(key: String) = state.value.firstOrNull { it.key == key }
@@ -292,7 +340,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 if (removed) lifetimes.remove(lifetime.audio.fileId)
                 else {
                     lifetime.deleteQueued = false
-                    Log.w("FantasticDownloads", "无法删除已撤销离线音频 id=${lifetime.audio.fileId}")
+                    Log.w("FantasticDownloads", BackendText.downloadFileDeleteFailed(lifetime.audio.fileId))
                 }
             }
         }
@@ -304,10 +352,10 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             if (!FILE_ID.matches(job.fileId)) return@mapNotNull null
             when {
                 job.status == DownloadStatus.Ready && completed(job).isFile -> job
-                job.status == DownloadStatus.Ready -> job.copy(status = DownloadStatus.Failed, percent = null, error = "离线文件已丢失")
+                job.status == DownloadStatus.Ready -> job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.offlineFileMissing)
                 job.status == DownloadStatus.Downloading || job.status == DownloadStatus.Queued -> {
                     File(directory, job.fileId + ".part").delete()
-                    job.copy(status = DownloadStatus.Failed, percent = null, error = "下载已中断，点按重试")
+                    job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.downloadInterruptedRetry)
                 }
                 else -> job
             }

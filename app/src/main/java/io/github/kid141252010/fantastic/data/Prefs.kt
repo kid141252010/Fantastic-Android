@@ -2,15 +2,24 @@ package io.github.kid141252010.fantastic.data
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.annotation.StringRes
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class PlaybackCacheLimit(val id: String, val label: String, val bytes: Long) {
-    Mb200("200mb", "200 MB", 200_000_000L),
-    Mb500("500mb", "500 MB", 500_000_000L),
-    Gb1("1gb", "1 GB", 1_000_000_000L),
-    Gb5("5gb", "5 GB", 5_000_000_000L),
+data class QualityOption(val id: String, @StringRes val labelRes: Int) {
+    val label: String get() = AppText.get(labelRes)
+}
+
+internal enum class PlaybackCacheLimit(val id: String, @StringRes val labelRes: Int, val bytes: Long) {
+    Mb200("200mb", R.string.settings_cache_200mb, 200_000_000L),
+    Mb500("500mb", R.string.settings_cache_500mb, 500_000_000L),
+    Gb1("1gb", R.string.settings_cache_1gb, 1_000_000_000L),
+    Gb5("5gb", R.string.settings_cache_5gb, 5_000_000_000L);
+
+    val label: String get() = AppText.get(labelRes)
 }
 
 /** Zero preserves each existing text style; nonzero values are exact user-selected weights. */
@@ -26,6 +35,13 @@ internal data class FontWeights(val body: Int = 0, val title: Int = 0, val lyric
     }
 }
 
+internal data class LyricBlurOptions(val enabled: Boolean = true, val radiusOffsetPx: Int = 0) {
+    companion object {
+        const val MIN_OFFSET = -10
+        const val MAX_OFFSET = 10
+    }
+}
+
 /** 简单的键值设置。服务器地址指向用户自己部署的 Fantastic。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
@@ -37,6 +53,12 @@ class Prefs(context: Context) {
         lyrics = savedFontWeight("lyricsFontWeight"),
     ))
     internal val fontWeightsState: StateFlow<FontWeights> = _fontWeightsState.asStateFlow()
+    private val _lyricBlurState = MutableStateFlow(LyricBlurOptions(
+        enabled = sp.getBoolean("lyricBlurEnabled", true),
+        radiusOffsetPx = sp.getInt("lyricBlurRadiusOffsetPx", 0)
+            .coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET),
+    ))
+    internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
 
     private fun savedFontWeight(key: String): Int =
         sp.getInt(key, 0).takeIf { it in FontWeights.MIN..FontWeights.MAX } ?: 0
@@ -51,6 +73,19 @@ class Prefs(context: Context) {
                 putInt("lyricsFontWeight", value.lyrics)
             }
             _fontWeightsState.value = value
+        }
+
+    internal var lyricBlur: LyricBlurOptions
+        get() = _lyricBlurState.value
+        set(value) {
+            val offset = value.radiusOffsetPx.coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET)
+            val normalized = if (offset == value.radiusOffsetPx) value else value.copy(radiusOffsetPx = offset)
+            if (normalized == _lyricBlurState.value) return
+            sp.edit {
+                putBoolean("lyricBlurEnabled", normalized.enabled)
+                putInt("lyricBlurRadiusOffsetPx", normalized.radiusOffsetPx)
+            }
+            _lyricBlurState.value = normalized
         }
 
     var baseUrl: String
@@ -76,7 +111,7 @@ class Prefs(context: Context) {
         set(value) = sp.edit { putString("neteaseQuality", value) }
 
     var appleQuality: String
-        get() = sp.getString("appleQuality", "alac")!!.takeIf { q -> APPLE_QUALITIES.any { it.first == q } } ?: "alac"
+        get() = sp.getString("appleQuality", "alac")!!.takeIf { q -> APPLE_QUALITIES.any { it.id == q } } ?: "alac"
         set(value) = sp.edit { putString("appleQuality", value) }
     var appleWifiQuality: String
         get() = sp.getString("appleWifiQuality", "hires")!!.takeIf { it in APPLE_PLAYBACK_QUALITIES_IDS } ?: "hires"
@@ -157,36 +192,36 @@ class Prefs(context: Context) {
         const val DEFAULT_STOREFRONT = "ca"
 
         val QQ_QUALITIES = listOf(
-            "RS" to "Hi-Res 无损 · FLAC", "SQ" to "无损 · FLAC",
-            "RA360" to "360 Reality Audio", "DTS" to "DTS", "DTSX" to "DTS:X",
-            "DAEAC3" to "E-AC-3 JOC", "DA" to "AC-4 杜比全景声",
-            "DA448" to "AC-4 A-JOC · 448 kbps", "DA1500" to "AC-4 A-JOC · 1500 kbps",
-            "HQ" to "MP3 · 320 kbps", "AAC192" to "AAC · 192 kbps", "WEB" to "AAC · 96 kbps", "AAC48" to "AAC · 48 kbps",
-            "OGG192" to "Vorbis · 192 kbps", "OGG96" to "Vorbis · 96 kbps", "MP3128" to "MP3 · 128 kbps",
+            QualityOption("RS", R.string.quality_hires_flac), QualityOption("SQ", R.string.quality_lossless_flac),
+            QualityOption("RA360", R.string.quality_360), QualityOption("DTS", R.string.quality_dts), QualityOption("DTSX", R.string.quality_dtsx),
+            QualityOption("DAEAC3", R.string.quality_eac3_joc), QualityOption("DA", R.string.quality_ac4_atmos),
+            QualityOption("DA448", R.string.quality_ac4_448), QualityOption("DA1500", R.string.quality_ac4_1500),
+            QualityOption("HQ", R.string.quality_mp3_320), QualityOption("AAC192", R.string.quality_aac_192), QualityOption("WEB", R.string.quality_aac_96), QualityOption("AAC48", R.string.quality_aac_48),
+            QualityOption("OGG192", R.string.quality_vorbis_192), QualityOption("OGG96", R.string.quality_vorbis_96), QualityOption("MP3128", R.string.quality_mp3_128),
         )
         val NETEASE_QUALITIES = listOf(
-            "hires" to "Hi-Res 无损 · FLAC", "lossless" to "无损 · FLAC",
-            "exhigh" to "MP3 · 320 kbps", "higher" to "MP3 · 192 kbps", "standard" to "MP3 · 128 kbps",
+            QualityOption("hires", R.string.quality_hires_flac), QualityOption("lossless", R.string.quality_lossless_flac),
+            QualityOption("exhigh", R.string.quality_mp3_320), QualityOption("higher", R.string.quality_mp3_192), QualityOption("standard", R.string.quality_mp3_128),
         )
         val APPLE_PLAYBACK_QUALITIES = listOf(
-            "efficient" to "高效 · HE-AAC",
-            "high" to "高品质 · AAC 256 kbps",
-            "lossless" to "无损 · ALAC ≤ 48 kHz",
-            "hires" to "Hi-Res 无损 · ALAC ≤ 192 kHz",
+            QualityOption("efficient", R.string.quality_efficient),
+            QualityOption("high", R.string.quality_high),
+            QualityOption("lossless", R.string.quality_lossless_alac),
+            QualityOption("hires", R.string.quality_hires_alac),
         )
-        val APPLE_SPATIALS = listOf("auto" to "自动优先全景声", "always" to "始终优先全景声", "off" to "关闭全景声优先")
-        val APPLE_TRANSITIONS = listOf("off" to "关闭", "automix" to "自动混音", "crossfade" to "交叉淡化")
+        val APPLE_SPATIALS = listOf(QualityOption("auto", R.string.quality_spatial_auto), QualityOption("always", R.string.quality_spatial_always), QualityOption("off", R.string.quality_spatial_off))
+        val APPLE_TRANSITIONS = listOf(QualityOption("off", R.string.quality_transition_off), QualityOption("automix", R.string.quality_transition_automix), QualityOption("crossfade", R.string.quality_transition_crossfade))
 
-        private val QQ_QUALITY_IDS = QQ_QUALITIES.mapTo(hashSetOf()) { it.first }
-        internal val NETEASE_QUALITY_IDS = NETEASE_QUALITIES.mapTo(hashSetOf()) { it.first }
-        private val APPLE_PLAYBACK_QUALITIES_IDS = APPLE_PLAYBACK_QUALITIES.mapTo(hashSetOf()) { it.first }
-        private val APPLE_SPATIALS_IDS = APPLE_SPATIALS.mapTo(hashSetOf()) { it.first }
-        private val APPLE_TRANSITIONS_IDS = APPLE_TRANSITIONS.mapTo(hashSetOf()) { it.first }
+        private val QQ_QUALITY_IDS = QQ_QUALITIES.mapTo(hashSetOf()) { it.id }
+        internal val NETEASE_QUALITY_IDS = NETEASE_QUALITIES.mapTo(hashSetOf()) { it.id }
+        private val APPLE_PLAYBACK_QUALITIES_IDS = APPLE_PLAYBACK_QUALITIES.mapTo(hashSetOf()) { it.id }
+        private val APPLE_SPATIALS_IDS = APPLE_SPATIALS.mapTo(hashSetOf()) { it.id }
+        private val APPLE_TRANSITIONS_IDS = APPLE_TRANSITIONS.mapTo(hashSetOf()) { it.id }
         val APPLE_QUALITIES = listOf(
-            "alac" to "ALAC 无损 / Hi-Res 无损", "atmos" to "杜比全景声 · E-AC-3",
-            "aac" to "AAC · 256 kbps", "aac-128" to "AAC · 128 kbps", "aac-he" to "HE-AAC",
-            "aac-binaural" to "AAC 双耳", "aac-binaural-128" to "AAC 双耳 · 128 kbps", "he-binaural" to "HE-AAC 双耳",
-            "aac-downmix" to "AAC 立体声下混", "aac-downmix-128" to "AAC 立体声下混 · 128 kbps", "he-downmix" to "HE-AAC 立体声下混",
+            QualityOption("alac", R.string.quality_download_alac), QualityOption("atmos", R.string.quality_download_atmos),
+            QualityOption("aac", R.string.quality_aac_256), QualityOption("aac-128", R.string.quality_aac_128), QualityOption("aac-he", R.string.quality_heaac),
+            QualityOption("aac-binaural", R.string.quality_aac_binaural), QualityOption("aac-binaural-128", R.string.quality_aac_binaural128), QualityOption("he-binaural", R.string.quality_he_binaural),
+            QualityOption("aac-downmix", R.string.quality_aac_downmix), QualityOption("aac-downmix-128", R.string.quality_aac_downmix128), QualityOption("he-downmix", R.string.quality_he_downmix),
         )
     }
 }

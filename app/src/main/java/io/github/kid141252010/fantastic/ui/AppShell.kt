@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,6 +66,9 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.ui.library.LibraryAlbumScreen
+import io.github.kid141252010.fantastic.ui.library.libraryAlbumTracks
+import io.github.kid141252010.fantastic.ui.library.libraryAlbums
 import io.github.kid141252010.fantastic.ui.library.MusicLibraryScreen
 import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.ui.player.AppleMediaScreen
@@ -77,12 +84,14 @@ import androidx.compose.ui.platform.LocalView
 import io.github.kid141252010.fantastic.playback.QueueActionFeedback
 import kotlinx.coroutines.flow.collect
 import kotlin.math.exp
-enum class Tab(val label: String, val icon: ImageVector) {
-    Home("主页", Icons.Rounded.Home),
-    New("新发现", Icons.Rounded.GridView),
-    Radio("广播", Icons.Rounded.Radio),
-    Library("资料库", Icons.Rounded.LibraryMusic),
-    Search("搜索", Icons.Rounded.Search),
+enum class Tab(@androidx.annotation.StringRes private val labelRes: Int, val icon: ImageVector) {
+    Home(R.string.player_home, Icons.Rounded.Home),
+    New(R.string.player_new, Icons.Rounded.GridView),
+    Radio(R.string.player_radio, Icons.Rounded.Radio),
+    Library(R.string.player_library, Icons.Rounded.LibraryMusic),
+    Search(R.string.player_search, Icons.Rounded.Search);
+
+    val label: String get() = AppText.get(labelRes)
 }
 
 /**
@@ -106,8 +115,8 @@ fun AppShell(app: FantasticApp) {
     LaunchedEffect(playerConnection) {
         playerConnection.queueFeedback.collect { feedback ->
             queueSnackbarHostState.showSnackbar(when (feedback) {
-                QueueActionFeedback.PlayNext -> "待播清单"
-                QueueActionFeedback.AddToQueue -> "已添加到队列。"
+                QueueActionFeedback.PlayNext -> AppText.get(R.string.player_playing_next)
+                QueueActionFeedback.AddToQueue -> AppText.get(R.string.player_added_queue)
             })
         }
     }
@@ -128,13 +137,34 @@ fun AppShell(app: FantasticApp) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val libraryAlbumEntries = remember(librarySnapshot.items) { libraryAlbums(librarySnapshot.items) }
+    var librarySearchAlbum by remember { mutableStateOf<CatalogHit?>(null) }
     var catalog by remember { mutableStateOf<CatalogHit?>(null) }
     var catalogStorefront by remember { mutableStateOf<String?>(null) }
     var catalogOpenRequest by remember { mutableStateOf(0) }
+    val glassSheetState = remember { mutableStateOf(false) }
+    val playerBackOwnership = remember { mutableStateOf(false) }
+    val player by playerConnection.state.collectAsStateWithLifecycle()
+    val playerExpanded = player.mediaId != null && nowPlaying
     fun openCatalog(hit: CatalogHit) {
         catalogStorefront = if (hit.source == Source.Apple) hit.country.normalizedAppleCountry() ?: app.prefs.storefront else null
         catalog = hit
         catalogOpenRequest++
+    }
+    fun openLibrarySearchAlbum(hit: CatalogHit) {
+        if (tab == Tab.Search && hit.kind == "album" && libraryAlbumEntries.any {
+                it.hit.source == hit.source && it.hit.id == hit.id
+            } && catalog == null && !settings && !playerExpanded && !glassSheetState.value && !playerBackOwnership.value) {
+            librarySearchAlbum = hit
+        }
+    }
+    fun closeLibrarySearchAlbum() { librarySearchAlbum = null }
+    LaunchedEffect(librarySearchAlbum, librarySnapshot.items, librarySnapshot.loading, tab) {
+        val target = librarySearchAlbum ?: return@LaunchedEffect
+        if (tab != Tab.Search || (!librarySnapshot.loading && libraryAlbumEntries.none {
+                it.hit.source == target.source && it.hit.id == target.id
+            })) closeLibrarySearchAlbum()
     }
     fun closeCatalog() {
         catalog = null
@@ -145,16 +175,12 @@ fun AppShell(app: FantasticApp) {
         if (catalog?.source == Source.Apple && catalog?.country.normalizedAppleCountry() == null && catalogStorefront != storefront) closeCatalog()
     }
     val appleMedia = visibleCatalog?.takeIf { it.source == Source.Apple && it.kind in setOf("music-video", "station", "post") }
-    val glassSheetState = remember { mutableStateOf(false) }
     val glassSheetVisibility = remember { { visible: Boolean -> glassSheetState.value = visible } }
-    val playerBackOwnership = remember { mutableStateOf(false) }
     val onPlayerBackOwnershipChange = remember { { ownsBack: Boolean -> playerBackOwnership.value = ownsBack } }
     val libraryBackEnabled = !playerBackOwnership.value && catalog == null && !settings
-    val player by playerConnection.state.collectAsStateWithLifecycle()
     remember { app.lyrics }
     val haze = remember { HazeState() }
     val hasTrack = player.mediaId != null
-    val playerExpanded = hasTrack && nowPlaying
     if (playerExpanded && playerPane == PlayerPane.Lyrics && !settings && appleMedia == null && !glassSheetState.value) {
         val view = LocalView.current
         LifecycleResumeEffect(view) {
@@ -174,14 +200,17 @@ fun AppShell(app: FantasticApp) {
             LocalHaze provides haze,
             LocalBarsPadding provides barsPadding,
             LocalGlassSheetVisibility provides glassSheetVisibility,
+            LocalQueueSwipeCoordinator provides remember { QueueSwipeCoordinator() },
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
                     Modifier.fillMaxSize().haze(haze).statusBarsPadding()
-                        .then(if (playerExpanded || settings || visibleCatalog != null) Modifier.clearAndSetSemantics {} else Modifier),
+                        .then(if (playerExpanded || settings || visibleCatalog != null || librarySearchAlbum != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     when (tab) {
-                        Tab.Search -> SearchScreen(app, rootNavigationRequest = rootNavigationRequest, onOpen = ::openCatalog)
+                        Tab.Search -> SearchScreen(app, rootNavigationRequest = rootNavigationRequest,
+                            onOpen = ::openCatalog, onOpenLibraryAlbum = ::openLibrarySearchAlbum,
+                            showLibrarySources = showLibrarySources)
                         Tab.Library -> MusicLibraryScreen(app, showLibrarySources, rootNavigationRequest,
                             backEnabled = libraryBackEnabled, onOpen = ::openCatalog,
                             onOpenAlbumArtist = { hit, expectedRequest ->
@@ -198,6 +227,18 @@ fun AppShell(app: FantasticApp) {
                         }
                         Tab.Home -> Placeholder(tab, onSettings = { settings = true })
                     }
+                }
+                val albumEntry = librarySearchAlbum?.let { target -> libraryAlbumEntries.firstOrNull {
+                    it.hit.source == target.source && it.hit.id == target.id
+                } }
+                if (albumEntry != null && tab == Tab.Search) {
+                    LibraryAlbumScreen(app, albumEntry, libraryAlbumTracks(albumEntry, librarySnapshot.items), showLibrarySources,
+                        backEnabled = !playerBackOwnership.value && catalog == null && !settings && !playerExpanded && !glassSheetState.value,
+                        onBack = ::closeLibrarySearchAlbum, onOpenCatalog = ::openCatalog,
+                        onOpenArtist = { hit ->
+                            if (tab == Tab.Search && librarySearchAlbum?.let { it.source == albumEntry.hit.source && it.id == albumEntry.hit.id } == true &&
+                                catalog == null && !settings && !playerExpanded && !playerBackOwnership.value && !glassSheetState.value) openCatalog(hit)
+                        })
                 }
                 visibleCatalog?.takeIf { appleMedia == null }?.let { hit ->
                     CatalogDetails(app, hit.source, hit.kind, hit.id, hit.country ?: catalogStorefront,
@@ -242,6 +283,7 @@ fun AppShell(app: FantasticApp) {
                                 selected = tab,
                                 onSelect = {
                                     closeCatalog()
+                                    closeLibrarySearchAlbum()
                                     settings = false
                                     tab = it
                                     rootNavigationRequest++
@@ -304,11 +346,11 @@ private fun Placeholder(tab: Tab, onSettings: () -> Unit) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             LargeTitle(tab.label)
             CircularIconButton(onClick = onSettings, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
-                Icon(Icons.Rounded.AccountCircle, contentDescription = "设置", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.AccountCircle, contentDescription = stringResource(R.string.player_settings), tint = MaterialTheme.colorScheme.primary)
             }
         }
         if (tab == Tab.Home) {
-            Text("在搜索中查找歌曲、专辑、艺人或歌单。", Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
+            Text(stringResource(R.string.player_search_hint), Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

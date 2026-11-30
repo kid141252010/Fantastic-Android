@@ -52,6 +52,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleCatalogPage
@@ -112,7 +115,7 @@ import io.github.kid141252010.fantastic.ui.Md3BackButton
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
-import io.github.kid141252010.fantastic.ui.queueSwipeActionLabel
+import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.formatTime
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -127,6 +130,7 @@ import io.github.kid141252010.fantastic.ui.DownloadStatusMark
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.PlayerState
+import io.github.kid141252010.fantastic.localization.AppText
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
@@ -190,7 +194,7 @@ internal fun CatalogDetails(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                playbackError = "无法启动播放，请检查播放器连接后重试。"
+                playbackError = AppText.get(R.string.catalog_playback_start_error)
             }
         }
     }
@@ -202,7 +206,7 @@ internal fun CatalogDetails(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                playbackError = "无法启动播放，请检查播放器连接后重试。"
+                playbackError = AppText.get(R.string.catalog_playback_start_error)
             }
         }
     }
@@ -222,7 +226,7 @@ internal fun CatalogDetails(
                     actions = {
                         IconButton(enabled = interactive && moreActionState.value != null,
                             onClick = { if (interactive) moreActionState.value?.invoke() }) {
-                            Icon(Icons.Rounded.MoreHoriz, "${kindLabel(current.kind)}更多操作")
+                            Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.catalog_action_more, kindLabel(current.kind)))
                         }
                     },
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -334,8 +338,8 @@ private fun DetailBody(
     if (loaded == null) {
         val message = error
         if (message == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-        else Md3EmptyState("无法加载${kindLabel(target.kind)}", message, icon = Icons.Rounded.ErrorOutline) {
-            FilledTonalButton(onClick = { retry++ }) { Text("重新加载") }
+        else Md3EmptyState(stringResource(R.string.catalog_load_kind, kindLabel(target.kind)), message, icon = Icons.Rounded.ErrorOutline) {
+            FilledTonalButton(onClick = { retry++ }) { Text(stringResource(R.string.catalog_reload)) }
         }
         return
     }
@@ -377,9 +381,9 @@ private fun DetailBody(
             else repository.completeTracks(section)
         currentCoroutineContext().ensureActive()
         if (!frameActive || page?.sections?.none { it.key == section.key } != false) {
-            throw CancellationException("详情页面已离开。")
+            throw CancellationException(AppText.get(R.string.catalog_page_left))
         }
-        if (tracks.isEmpty()) throw DetailUnavailable("服务器未返回歌曲。")
+        if (tracks.isEmpty()) throw DetailUnavailable(AppText.get(R.string.catalog_no_songs_from_server))
         if (ownCollection) resolvedCollectionTracks = tracks
         return tracks
     }
@@ -394,15 +398,15 @@ private fun DetailBody(
         try {
             val tracks = resolveCollectionTracks(section)
             currentCoroutineContext().ensureActive()
-            if (!frameActive || request != collectionPlayRequest) throw CancellationException("曲目操作已失效。")
+            if (!frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
             action(tracks)
             return tracks
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            if (!frameActive || request != collectionPlayRequest) throw CancellationException("曲目操作已失效。")
-            val message = "无法加载完整曲目列表：${detailError(e)}"
+            if (!frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
+            val message = AppText.get(R.string.catalog_collection_load_error, detailError(e))
             collectionPlayError = message
             throw DetailUnavailable(message)
         } finally {
@@ -426,7 +430,7 @@ private fun DetailBody(
         val clickedIndex = section.entries.take(entryIndex).count { it.track != null }
         loadCollection(section) { songs ->
             if (songs.getOrNull(clickedIndex)?.mediaId != clickedTrack.mediaId) {
-                throw DetailUnavailable("服务器未返回所选歌曲。")
+                throw DetailUnavailable(AppText.get(R.string.catalog_selected_song_missing))
             }
             playOrdered(songs, clickedIndex, null, shuffle)
         }
@@ -486,7 +490,7 @@ private fun DetailBody(
                 playbackError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 collectionPlayError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 if (player.error != null && player.mediaId?.startsWith("${target.source.mediaPrefix}:") == true) {
-                    Text("播放器报告播放失败，请重试或检查账号与音质设置。",
+                    Text(stringResource(R.string.catalog_player_failed),
                         Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -512,7 +516,7 @@ private fun DetailBody(
                 }
                 if (collectionHeader) {
                     val caption = remember(loaded.facts) {
-                        loaded.facts.filter { it.first in heroFactNames && it.second.isNotBlank() }.joinToString(" · ") { it.second }
+                        loaded.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                     }
                     AmCollectionHeader(
                         artworkUrl = loaded.artwork,
@@ -526,7 +530,7 @@ private fun DetailBody(
                         onPlay = onPlay,
                         onShuffle = onShuffle,
                         onAction = onDownload,
-                        actionLabel = "下载",
+                        actionLabel = stringResource(R.string.catalog_download),
                         actionReady = collectionActionReady,
                     )
                 } else {
@@ -549,7 +553,7 @@ private fun DetailBody(
                             maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                             onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
                         if (expanded || clipped) TextButton(onClick = { expanded = !expanded }) {
-                            Text(if (expanded) "收起" else "展开简介")
+                            Text(if (expanded) stringResource(R.string.catalog_collapse) else stringResource(R.string.catalog_expand_description))
                         }
                     }
                 }
@@ -558,7 +562,7 @@ private fun DetailBody(
                 playbackError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 collectionPlayError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 if (player.error != null && player.mediaId?.startsWith("${target.source.mediaPrefix}:") == true) {
-                    Text("播放器报告播放失败，请重试或检查账号与音质设置。",
+                    Text(stringResource(R.string.catalog_player_failed),
                         Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -569,16 +573,16 @@ private fun DetailBody(
         if (target.source == Source.Netease && loaded.song != null) {
             item("qualities") {
                 FilledTonalButton(enabled = interactive, onClick = { onQualityOpen(loaded.song) }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
-                    Text("音质与下载")
+                    Text(stringResource(R.string.catalog_quality_download))
                 }
             }
         }
         if (!showArtistSongsPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist")) {
-            item("no-songs") { Text("当前没有可播放的音频曲目；可继续浏览下方关联内容。",
+            item("no-songs") { Text(stringResource(R.string.catalog_no_playable_tracks),
                 Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (showArtistSongsPage && artistSongsSection?.entries.isNullOrEmpty() && artistSongsSection?.next == null) {
-            item("artist-songs-empty") { Text("暂无内容", Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item("artist-songs-empty") { Text(stringResource(R.string.catalog_no_content), Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val sectionsToRender = if (showArtistSongsPage) listOfNotNull(artistSongsSection) else loaded.sections
         sectionsToRender.forEach { section ->
@@ -605,12 +609,12 @@ private fun DetailBody(
                                 if (isArtistSongSection) Icon(Icons.Rounded.ChevronRight, contentDescription = null)
                             }
                             if (firstSong >= 0) TextButton(enabled = interactive && collectionPlayBusy == null,
-                                onClick = { playCollection(section, firstSong, false) }) { Text("播放") }
+                                onClick = { playCollection(section, firstSong, false) }) { Text(stringResource(R.string.catalog_play)) }
                         }
                     } else {
                         Md3MediaSectionHeader(section.title)
                     }
-                    if (section.entries.isEmpty()) Text("暂无内容", Modifier.padding(horizontal = Dimens.Page),
+                    if (section.entries.isEmpty()) Text(stringResource(R.string.catalog_no_content), Modifier.padding(horizontal = Dimens.Page),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -631,8 +635,8 @@ private fun DetailBody(
                         favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                         playing = player.mediaId == track.mediaId,
                         onClick = { if (interactive) playCollection(section, index, false) },
-                        queueSwipeLabel = if (interactive) queueSwipeActionLabel(player.canEditQueue, player.canAddToQueueSection) else null,
-                        onQueueSwipe = { if (interactive) app.player.insertQueueItemsFromSwipe(listOf(track)) },
+                        queueSwipeActions = if (interactive) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
+                        onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 DownloadStatusMark(collectionDownloads.status(track))
@@ -681,16 +685,16 @@ private fun DetailBody(
                             }
                         }) {
                             if (section.key in busySections) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text(if (section.key in sectionErrors) "重试加载更多" else "加载更多")
+                            else Text(if (section.key in sectionErrors) stringResource(R.string.catalog_retry_load_more) else stringResource(R.string.catalog_load_more))
                         }
                     }
                 }
             }
         }
         val showBio = artistPage && loaded.description.isNotBlank()
-        val hasFacts = loaded.facts.any { (label, value) -> value.isNotBlank() && (artistPage || label !in heroFactNames) }
+        val hasFacts = loaded.facts.any { (label, value) -> value.isNotBlank() && (artistPage || label !in heroFactNames()) }
         if (!showArtistSongsPage && (showBio || hasFacts)) item("info") {
-            Md3MediaSectionHeader(if (artistPage) "关于 ${loaded.title}" else "详细信息")
+            Md3MediaSectionHeader(if (artistPage) stringResource(R.string.catalog_about_artist, loaded.title) else stringResource(R.string.catalog_details))
             Surface(
                 Modifier.fillMaxWidth().padding(horizontal = Dimens.Page),
                 shape = MaterialTheme.shapes.large,
@@ -699,8 +703,8 @@ private fun DetailBody(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (showBio) Text(loaded.description, style = MaterialTheme.typography.bodyMedium)
                     loaded.facts.forEach { (label, value) ->
-                        if (value.isNotBlank() && (artistPage || label !in heroFactNames)) Text(
-                            if (label == "版权") value else "$label：$value",
+                        if (value.isNotBlank() && (artistPage || label !in heroFactNames())) Text(
+                            if (label == AppText.get(R.string.catalog_fact_copyright)) value else stringResource(R.string.catalog_fact_value, label, value),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -755,7 +759,10 @@ private fun DetailBody(
     }
 }
 
-private val heroFactNames = setOf("流派", "发行日期", "音频规格", "内容分级")
+private fun heroFactNames(): Set<String> = setOf(
+    AppText.get(R.string.catalog_fact_genre), AppText.get(R.string.catalog_fact_release_date),
+    AppText.get(R.string.catalog_fact_audio_specs), AppText.get(R.string.catalog_fact_content_rating),
+)
 
 @Composable
 private fun DetailHero(
@@ -792,14 +799,15 @@ private fun DetailHero(
                         textAlign = TextAlign.Center)
                     if (page.subtitle.isNotBlank()) {
                         if (onArtist != null) TextButton(onClick = onArtist) {
-                            Text(page.subtitle, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(page.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         } else Text(page.subtitle, style = MaterialTheme.typography.bodyLarge,
                             color = if (artist) amSecondaryLabelColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center)
                     }
                     if (!artist) {
                         val caption = remember(page.facts) {
-                            page.facts.filter { it.first in heroFactNames && it.second.isNotBlank() }.joinToString(" · ") { it.second }
+                            page.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                         }
                         if (caption.isNotBlank()) Text(caption, style = MaterialTheme.typography.labelMedium,
                             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -810,15 +818,15 @@ private fun DetailHero(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (onShuffle != null) FilledTonalIconButton(onClick = onShuffle, enabled = !busy) {
-                            Icon(Icons.Rounded.Shuffle, "随机播放")
+                            Icon(Icons.Rounded.Shuffle, stringResource(R.string.catalog_shuffle))
                         }
                         Button(onClick = onPlay, enabled = !busy) {
                             if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             else Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("播放", Modifier.padding(start = 8.dp))
+                            Text(stringResource(R.string.catalog_play), Modifier.padding(start = 8.dp))
                         }
                         if (onDownload != null) FilledTonalIconButton(onClick = onDownload, enabled = !busy) {
-                            Icon(Icons.Rounded.Download, "下载")
+                            Icon(Icons.Rounded.Download, stringResource(R.string.catalog_download))
                         }
                     }
                 }
@@ -878,7 +886,7 @@ private fun NeteaseSongControls(
             val available = result.filter { it.available }.map { it.quality }
             selected = selected?.takeIf { it in available }
                 ?: app.prefs.neteaseQuality.takeIf { it in available }
-                ?: neteaseQualityLabels.firstOrNull { it.first in available }?.first
+                ?: neteaseQualityLabels.firstOrNull { it.id in available }?.id
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -886,10 +894,12 @@ private fun NeteaseSongControls(
         }
     }
     if (!expanded) return
-    GlassSheet("音质与下载", onDismiss) {
+    GlassSheet(stringResource(R.string.catalog_quality_download), onDismiss) {
         val rows = qualities?.associateBy { it.quality }.orEmpty()
         Column(Modifier.selectableGroup()) {
-        neteaseQualityLabels.forEach { (quality, label) ->
+        neteaseQualityLabels.forEach { option ->
+            val quality = option.id
+            val label = option.label
             val info = rows[quality]
             val available = info?.available == true
             val select: () -> Unit = {
@@ -903,9 +913,9 @@ private fun NeteaseSongControls(
                 Column(Modifier.weight(1f)) {
                     Text(label, color = if (available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                     val specs = when {
-                        qualities == null && qualityError == null -> "正在查询…"
+                        qualities == null && qualityError == null -> stringResource(R.string.catalog_quality_querying)
                         available -> info?.sizeBytes?.let(::formatBytes).orEmpty()
-                        qualities != null -> "不可用"
+                        qualities != null -> stringResource(R.string.catalog_unavailable)
                         else -> ""
                     }
                     if (specs.isNotEmpty()) Text(specs, style = MaterialTheme.typography.bodySmall,
@@ -916,19 +926,19 @@ private fun NeteaseSongControls(
         }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         qualityError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (qualityError != null) TextButton(onClick = { retry++ }) { Text("重新查询音质") }
-        if (qualities != null && selected == null) Text("此歌曲当前没有可用音质，无法播放或下载。",
+        if (qualityError != null) TextButton(onClick = { retry++ }) { Text(stringResource(R.string.catalog_retry_quality)) }
+        if (qualities != null && selected == null) Text(stringResource(R.string.catalog_no_available_quality),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val selectedInfo = rows[selected]?.takeIf { it.available }
         Button(enabled = selectedInfo != null, onClick = { play(listOf(track), 0, selectedInfo?.quality) }) {
-            Text("播放所选音质")
+            Text(stringResource(R.string.catalog_play_selected_quality))
         }
         val busy = download?.status in setOf(DownloadStatus.Downloading, DownloadStatus.Queued)
         OutlinedButton(enabled = selectedInfo != null && !busy && download?.status != DownloadStatus.Ready,
             onClick = { app.downloads.enqueue(listOf(track), selectedInfo?.quality) }) {
-            Text(if (download?.status == DownloadStatus.Ready) "已下载" else "下载所选音质")
+            Text(if (download?.status == DownloadStatus.Ready) download?.status?.label.orEmpty() else stringResource(R.string.catalog_download_selected_quality))
         }
-        if (busy) Text(download?.percent?.let { "下载进度 $it%" } ?: "正在准备下载…",
+        if (busy) Text(download?.percent?.let { stringResource(R.string.catalog_download_progress, it) } ?: stringResource(R.string.catalog_prepare_download),
             style = MaterialTheme.typography.bodySmall)
         if (download?.status == DownloadStatus.Failed) Text(download.error.orEmpty(), color = MaterialTheme.colorScheme.error)
     }
@@ -943,7 +953,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
     private var parentAlbum: AppleCatalogResource? = null
 
     suspend fun load(): DetailPage {
-        if (target.id.isBlank()) throw DetailUnavailable("缺少资源 ID，请返回搜索重新选择。")
+        if (target.id.isBlank()) throw DetailUnavailable(AppText.get(R.string.catalog_missing_resource_id))
         return when (target.source) {
             Source.Apple -> apple()
             Source.Netease, Source.QQ -> adapter()
@@ -952,14 +962,14 @@ private class DetailRepository(private val app: FantasticApp, private val target
 
     suspend fun more(cursor: DetailCursor): DetailSection = when (cursor) {
         is DetailCursor.Apple -> {
-            if (cursor.next in cursor.visited) throw DetailUnavailable("服务器重复返回同一分页链接，无法继续加载。")
+            if (cursor.next in cursor.visited) throw DetailUnavailable(AppText.get(R.string.catalog_repeated_page))
             val response = if (cursor.tracks) app.apple.trackPage(cursor.next) else app.apple.page(cursor.next)
             val next = response.next?.takeIf { it.isNotBlank() }
-            if (next == cursor.next || next in cursor.visited) throw DetailUnavailable("服务器分页没有前进，请稍后重试。")
+            if (next == cursor.next || next in cursor.visited) throw DetailUnavailable(AppText.get(R.string.catalog_page_no_progress))
             val entries = response.data.mapNotNull { appleEntry(it, parentAlbum.takeIf { cursor.tracks }, response.requestStorefront ?: resourceCountry) }
             DetailSection("", "", entries,
                 next?.let { DetailCursor.Apple(it, cursor.tracks, cursor.visited + cursor.next) },
-                if (response.data.any { !isSupportedKind(it.type) }) "部分非音频资源不支持在此页面打开。" else null)
+                if (response.data.any { !isSupportedKind(it.type) }) AppText.get(R.string.catalog_non_audio_unsupported) else null)
         }
         is DetailCursor.Adapter -> {
             require(cursor.offset in 0..10_000)
@@ -976,17 +986,17 @@ private class DetailRepository(private val app: FantasticApp, private val target
                     val result = playlist(cursor.offset, cursor.limit)
                     adapterContinuation(cursor, songEntries(result.songs), result.songs.size, result.more)
                 }
-                else -> throw DetailUnavailable("此资源不支持分页。")
+                else -> throw DetailUnavailable(AppText.get(R.string.catalog_no_pagination))
             }
         }
     }
     suspend fun completeTracks(section: DetailSection): List<Track> {
-        if (section.truncated) throw DetailUnavailable(section.notice ?: "服务器未返回完整曲目列表。")
+        if (section.truncated) throw DetailUnavailable(section.notice ?: AppText.get(R.string.catalog_incomplete_tracks))
         val entries = section.entries.toMutableList()
         var cursor = section.next
         while (cursor != null) {
             val addition = more(cursor)
-            if (addition.truncated) throw DetailUnavailable(addition.notice ?: "服务器未返回完整曲目列表。")
+            if (addition.truncated) throw DetailUnavailable(addition.notice ?: AppText.get(R.string.catalog_incomplete_tracks))
             entries += addition.entries
             cursor = addition.next
         }
@@ -995,12 +1005,12 @@ private class DetailRepository(private val app: FantasticApp, private val target
 
     private fun adapterContinuation(cursor: DetailCursor.Adapter, entries: List<DetailEntry>, count: Int,
         more: Boolean): DetailSection {
-        if (more && count == 0) throw DetailUnavailable("服务器没有返回下一页内容，请稍后重试。")
+        if (more && count == 0) throw DetailUnavailable(AppText.get(R.string.catalog_no_next_page))
         val offset = cursor.offset + count
         val capped = more && offset > 10_000
         return DetailSection("", "", entries,
             if (more && !capped) cursor.copy(offset = offset) else null,
-            if (capped) "已达到此接口支持的分页上限（offset 10000），不能继续加载。" else null,
+            if (capped) AppText.get(R.string.catalog_pagination_limit) else null,
             truncated = capped)
     }
 
@@ -1011,26 +1021,27 @@ private class DetailRepository(private val app: FantasticApp, private val target
             "artist" -> AppleCatalogApi.Entity.Artist
             "playlist" -> AppleCatalogApi.Entity.Playlist
             "music-video" -> AppleCatalogApi.Entity.MusicVideo
-            else -> throw DetailUnavailable("Apple Music 暂不支持此类资源详情。")
+            else -> throw DetailUnavailable(AppText.get(R.string.catalog_apple_unsupported_kind))
         }
         val resource = app.apple.entity(entity, target.id, storefront = storefront,
             params = if (entity == AppleCatalogApi.Entity.Album) mapOf("include" to "tracks,artists,record-labels") else emptyMap())
-        if (resource.id != target.id || resource.type != entity.route) throw DetailUnavailable("服务器返回了其他资源。")
+        if (resource.id != target.id || resource.type != entity.route) throw DetailUnavailable(AppText.get(R.string.catalog_other_resource))
         resourceCountry = resource.catalogCountry(storefront)
         parentAlbum = resource.takeIf { target.kind == "album" }
         val facts = buildList {
             val attrs = resource.attributes
-            listOf("releaseDate" to "发行日期", "recordLabel" to "唱片公司", "composerName" to "作曲",
-                "origin" to "来自", "bornOrFormed" to "出生 / 成立", "copyright" to "版权").forEach { (key, label) ->
-                attrs.detailString(key).takeIf { it.isNotBlank() }?.let { add(label to it) }
+            listOf("releaseDate" to R.string.catalog_fact_release_date, "recordLabel" to R.string.catalog_fact_record_label,
+                "composerName" to R.string.catalog_fact_composer, "origin" to R.string.catalog_fact_origin,
+                "bornOrFormed" to R.string.catalog_fact_born_formed, "copyright" to R.string.catalog_fact_copyright).forEach { (key, labelRes) ->
+                attrs.detailString(key).takeIf { it.isNotBlank() }?.let { add(AppText.get(labelRes) to it) }
             }
             (attrs["genreNames"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                ?.joinToString(" / ")?.takeIf { it.isNotBlank() }?.let { add("流派" to it) }
+                ?.joinToString(" / ")?.takeIf { it.isNotBlank() }?.let { add(AppText.get(R.string.catalog_fact_genre) to it) }
             (attrs["audioTraits"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                ?.joinToString(" · ")?.takeIf { it.isNotBlank() }?.let { add("音频规格" to it) }
-            attrs.detailString("trackCount").takeIf { it.isNotBlank() }?.let { add("曲目数" to it) }
-            if (resource.durationMs > 0) add("时长" to formatTime(resource.durationMs))
-            if (resource.explicit) add("内容分级" to "Explicit")
+                ?.joinToString(" · ")?.takeIf { it.isNotBlank() }?.let { add(AppText.get(R.string.catalog_fact_audio_specs) to it) }
+            attrs.detailString("trackCount").takeIf { it.isNotBlank() }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it) }
+            if (resource.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(resource.durationMs))
+            if (resource.explicit) add(AppText.get(R.string.catalog_fact_content_rating) to AppText.get(R.string.catalog_explicit))
         }
         val sections = buildList {
             resource.relationships.forEach { (name, relation) -> appleSection("relationship:$name", name, relation, resource)?.let { add(it) } }
@@ -1040,7 +1051,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
             .firstNotNullOfOrNull { key -> detailPlainText(resource.attributes[key]).takeIf { it.isNotBlank() } }.orEmpty()
         return DetailPage(resource.name, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
             resource.artworkUrl(600), description, facts, resource.toTrack(resourceCountry).takeIf { target.kind == "song" }, sections,
-            if (target.kind == "music-video") "这是音乐视频。当前播放器队列只接受音频歌曲；此处不将视频冒充音频，也不解析 DRM 视频地址。可浏览下方关联艺人和专辑。" else null,
+            if (target.kind == "music-video") AppText.get(R.string.catalog_music_video_notice) else null,
             country = resourceCountry)
     }
 
@@ -1051,7 +1062,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
         if (entries.isEmpty() && name !in setOf("tracks", "top-songs", "albums", "artists", "playlists", "music-videos")) return null
         return DetailSection(key, page.name?.takeIf { it.isNotBlank() } ?: sectionLabel(name), entries,
             page.next?.takeIf { it.isNotBlank() }?.let { DetailCursor.Apple(it, name == "tracks" || name == "top-songs") },
-            if (page.data.any { !isSupportedKind(it.type) }) "部分非音频资源不支持在此页面打开。" else null)
+            if (page.data.any { !isSupportedKind(it.type) }) AppText.get(R.string.catalog_non_audio_unsupported) else null)
     }
 
     private fun appleEntry(resource: AppleCatalogResource, album: AppleCatalogResource? = null, country: String? = resourceCountry): DetailEntry? {
@@ -1077,22 +1088,23 @@ private class DetailRepository(private val app: FantasticApp, private val target
             val info = if (qqSong == null) app.netease.song(target.id)
                 else NeteaseSongInfo(json.decodeFromJsonElement<NeteaseSong>(qqSong), qqSong["meta"])
             val song = info.song
-            if (song.id != target.id) throw DetailUnavailable("服务器返回了其他歌曲。")
+            if (song.id != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_song))
             val metadata = info.meta as? JsonObject
             val track = if (qqSong == null) song.toTrack() else json.decodeFromJsonElement<QqSong>(qqSong).toTrack()
             DetailPage(song.name, song.artists.joinToString(" / ") { it.name }, artwork(song.cover),
                 detailPlainText(metadata?.get("intro")), buildList {
-                    if (song.album.isNotBlank()) add("专辑" to song.album)
-                    if (song.durationMs > 0) add("时长" to formatTime(song.durationMs))
-                    if (song.vip) add("账号要求" to "VIP")
-                    listOf("publishDate" to "发行日期", "genre" to "流派", "language" to "语言", "company" to "唱片公司").forEach { (key, label) ->
-                        metadata?.detailString(key)?.takeIf { it.isNotBlank() }?.let { add(label to it) }
+                    if (song.album.isNotBlank()) add(AppText.get(R.string.catalog_section_albums) to song.album)
+                    if (song.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(song.durationMs))
+                    if (song.vip) add(AppText.get(R.string.catalog_fact_account_requirement) to AppText.get(R.string.catalog_vip))
+                    listOf("publishDate" to R.string.catalog_fact_release_date, "genre" to R.string.catalog_fact_genre,
+                        "language" to R.string.catalog_fact_language, "company" to R.string.catalog_fact_record_label).forEach { (key, labelRes) ->
+                        metadata?.detailString(key)?.takeIf { it.isNotBlank() }?.let { add(AppText.get(labelRes) to it) }
                     }
                 }, track, buildList {
                     artistRelations(song.artists)?.let { add(it) }
-                    if (song.albumMid.isNotBlank()) add(DetailSection("album", "所属专辑", listOf(
-                        DetailEntry(DetailTarget(target.source, "album", song.albumMid), song.album.ifBlank { "专辑" }, artwork = artwork(song.cover)))))
-                }, if (song.mv.isNotBlank()) "此歌曲有音乐视频；当前音频队列不支持视频播放。" else null)
+                    if (song.albumMid.isNotBlank()) add(DetailSection("album", AppText.get(R.string.catalog_album_belongs), listOf(
+                        DetailEntry(DetailTarget(target.source, "album", song.albumMid), song.album.ifBlank { AppText.get(R.string.catalog_kind_album) }, artwork = artwork(song.cover)))))
+                }, if (song.mv.isNotBlank()) AppText.get(R.string.catalog_music_video_notice) else null)
         }
         "album" -> {
             val expectedRevision = app.library.snapshot.value.albumMetadataRevision(target.source, target.id)
@@ -1102,7 +1114,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
             val albumArtist = album.artists.joinToString(" / ") { it.name }
             val tracks = neteaseAlbum?.toLibraryTracks(target.id)
                 ?: (qqAlbum?.get("songs") as? JsonArray).orEmpty().map { json.decodeFromJsonElement<QqSong>(it).toTrack() }
-            if (album.mid != target.id) throw DetailUnavailable("服务器返回了其他专辑。")
+            if (album.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_album))
             val albumTracks = tracks.filter { it.albumId.isBlank() || it.albumId == target.id }.map { song ->
                 song.copy(albumId = target.id, album = song.album.ifBlank { album.name },
                     albumArtist = song.albumArtist.ifBlank { albumArtist },
@@ -1114,48 +1126,48 @@ private class DetailRepository(private val app: FantasticApp, private val target
             }
             DetailPage(album.name, albumArtist, artwork(album.cover), detailPlainText(JsonPrimitive(album.description)),
                 buildList {
-                    album.size?.takeIf { it >= 0 }?.let { add("曲目数" to it.toString()) }
-                    detailDate(album.publishTime)?.let { add("发行日期" to it) }
-                    if (album.language.isNotBlank()) add("语言" to album.language)
-                    if (album.subType.isNotBlank()) add("类型" to album.subType)
+                    album.size?.takeIf { it >= 0 }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it.toString()) }
+                    detailDate(album.publishTime)?.let { add(AppText.get(R.string.catalog_fact_release_date) to it) }
+                    if (album.language.isNotBlank()) add(AppText.get(R.string.catalog_fact_language) to album.language)
+                    if (album.subType.isNotBlank()) add(AppText.get(R.string.catalog_fact_type) to album.subType)
                 }, sections = buildList {
-                    add(DetailSection("tracks", "曲目", albumTracks.filter { it.id.isNotBlank() }.map(::songEntry)))
+                    add(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), albumTracks.filter { it.id.isNotBlank() }.map(::songEntry)))
                     artistRelations(album.artists)?.let { add(it) }
                 })
         }
         "artist" -> {
             val result = artist()
             val artist = result.artist
-            if (artist.mid != target.id) throw DetailUnavailable("服务器返回了其他艺人。")
+            if (artist.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_artist))
             DetailPage(artist.name, artist.transNames.joinToString(" / "), artwork(artist.avatar.ifBlank { artist.cover }),
                 listOf(artist.briefDesc, artist.description).filter { it.isNotBlank() }.distinct()
                     .joinToString("\n\n").let { detailPlainText(JsonPrimitive(it)) },
-                listOf("歌曲数" to artist.musicSize.toString(), "专辑数" to artist.albumSize.toString()),
+                listOf(AppText.get(R.string.catalog_kind_song) to artist.musicSize.toString(), AppText.get(R.string.catalog_kind_album) to artist.albumSize.toString()),
                 sections = listOf(
-                    DetailSection("songs", "歌曲", songEntries(result.songs),
+                    DetailSection("songs", AppText.get(R.string.catalog_section_tracks), songEntries(result.songs),
                         if (result.moreSongs) DetailCursor.Adapter("songs", result.songs.size, 50) else null),
-                    DetailSection("albums", "专辑", albumEntries(result.albums),
+                    DetailSection("albums", AppText.get(R.string.catalog_section_albums), albumEntries(result.albums),
                         if (result.moreAlbums) DetailCursor.Adapter("albums", result.albums.size, 30) else null),
-                ), notice = if (result.mvs.isNotEmpty() || result.moreMvs) "当前音频详情不提供艺人音乐视频播放。" else null)
+                ), notice = if (result.mvs.isNotEmpty() || result.moreMvs) AppText.get(R.string.catalog_artist_video_notice) else null)
         }
         "playlist" -> {
             val result = playlist(0, 100)
             val playlist = result.playlist
-            DetailPage(playlist?.name?.ifBlank { "歌单 ${target.id}" } ?: "歌单 ${target.id}",
+            DetailPage(playlist?.name?.ifBlank { "${AppText.get(R.string.catalog_kind_playlist)} ${target.id}" } ?: "${AppText.get(R.string.catalog_kind_playlist)} ${target.id}",
                 playlist?.creator.orEmpty(), artwork(playlist?.cover.orEmpty()),
                 detailPlainText(playlist?.description?.let { JsonPrimitive(it) }),
                 buildList {
                     playlist?.let {
-                        add("曲目数" to it.trackCount.toString())
-                        detailDate(it.updateTime)?.let { date -> add("更新时间" to date) }
+                        add(AppText.get(R.string.catalog_fact_track_count) to it.trackCount.toString())
+                        detailDate(it.updateTime)?.let { date -> add(AppText.get(R.string.catalog_fact_update_time) to date) }
                     }
-                }, sections = listOf(DetailSection("tracks", "曲目", songEntries(result.songs),
+                }, sections = listOf(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), songEntries(result.songs),
                     if (result.more) DetailCursor.Adapter("playlist", result.songs.size, 100) else null)),
-                notice = if (playlist == null) "服务器未返回歌单介绍，已保留可用曲目。" else null)
+                notice = if (playlist == null) AppText.get(R.string.catalog_playlist_missing) else null)
         }
         "music-video" -> if (target.source == Source.QQ) qqVideo() else
-            throw DetailUnavailable("网易云当前没有此类视频详情接口，请返回歌曲或艺人详情。")
-        else -> throw DetailUnavailable("当前不支持此类资源详情，请返回搜索。")
+            throw DetailUnavailable(AppText.get(R.string.catalog_netease_video_unavailable))
+        else -> throw DetailUnavailable(AppText.get(R.string.catalog_unsupported_kind))
     }
 
     private fun songEntries(songs: List<NeteaseSong>): List<DetailEntry> = songs.filter { it.id.isNotBlank() }.map { song ->
@@ -1177,7 +1189,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
         val entries = artists.filter { it.mid.isNotBlank() }.distinctBy { it.mid }.map {
             DetailEntry(DetailTarget(target.source, "artist", it.mid), it.name, artwork = artwork(it.avatar))
         }
-        return entries.takeIf { it.isNotEmpty() }?.let { DetailSection("artists", "艺人", it) }
+        return entries.takeIf { it.isNotEmpty() }?.let { DetailSection("artists", AppText.get(R.string.catalog_section_artists), it) }
     }
 
     suspend fun artistArtwork(artistId: String, country: String?): String? {
@@ -1207,9 +1219,9 @@ private class DetailRepository(private val app: FantasticApp, private val target
         val artists = (body["artists"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
             .map { NeteaseArtistCredit(it.detailString("name"), it.detailString("mid")) }
         return DetailPage(body.detailString("name"), artists.joinToString(" / ") { it.name }, artwork(body.detailString("cover")),
-            detailPlainText(body["description"]), listOf("发行日期" to body.detailString("publishDate")),
+            detailPlainText(body["description"]), listOf(AppText.get(R.string.catalog_fact_release_date) to body.detailString("publishDate")),
             sections = listOfNotNull(artistRelations(artists)),
-            notice = "这是音乐视频。当前播放器队列只接受音频歌曲，此处仅展示真实元数据与艺人关联。")
+            notice = AppText.get(R.string.catalog_music_video_metadata_notice))
     }
 
     /** QQ and NetEase's pinned adapter DTOs intentionally share these album/artist/song shapes. */
@@ -1226,7 +1238,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val value = response.use {
-                            if (!it.isSuccessful) throw DetailUnavailable("QQ 音乐请求失败（HTTP ${it.code}），请检查服务器及账号设置。")
+                            if (!it.isSuccessful) throw DetailUnavailable(AppText.get(R.string.catalog_qq_request_failed, it.code))
                             it.body?.string().orEmpty()
                         }
                         if (!continuation.isCancelled) continuation.resume(value)
@@ -1236,7 +1248,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 }
             })
         }
-        return json.parseToJsonElement(body) as? JsonObject ?: throw IOException("Invalid detail response")
+        return json.parseToJsonElement(body) as? JsonObject ?: throw IOException(AppText.get(R.string.catalog_invalid_detail_response))
     }
 }
 
@@ -1250,20 +1262,30 @@ private fun normalizedKind(kind: String): String = when (val value = kind.lowerc
 }
 private fun isSupportedKind(kind: String) = normalizedKind(kind) in setOf("song", "album", "artist", "playlist", "music-video")
 private fun kindLabel(kind: String): String = when (normalizedKind(kind)) {
-    "song" -> "歌曲"; "album" -> "专辑"; "artist" -> "艺人"; "playlist" -> "歌单"; "music-video" -> "音乐视频"; else -> "详情"
-}
-private fun sourceLabel(source: Source): String = when (source) {
-    Source.Apple -> "Apple Music"; Source.Netease -> "网易云"; Source.QQ -> "QQ 音乐"
+    "song" -> AppText.get(R.string.catalog_kind_song); "album" -> AppText.get(R.string.catalog_kind_album)
+    "artist" -> AppText.get(R.string.catalog_kind_artist); "playlist" -> AppText.get(R.string.catalog_kind_playlist)
+    "music-video" -> AppText.get(R.string.catalog_kind_video); else -> AppText.get(R.string.catalog_kind_details)
 }
 private fun sectionLabel(key: String): String = when (key) {
-    "tracks" -> "曲目"; "top-songs" -> "热门歌曲"; "albums", "full-albums" -> "专辑"
-    "artists", "featured-artists" -> "艺人"; "playlists" -> "歌单"; "music-videos", "related-videos" -> "音乐视频"
-    "more-by-artist" -> "艺人的更多作品"; "more-by-curator" -> "策展人的更多歌单"
-    "similar-artists" -> "相似艺人"; "other-versions" -> "其他版本"; "you-might-also-like" -> "你可能也喜欢"
-    "appears-on", "appears-on-albums", "featured-on-albums" -> "参与作品"; "singles" -> "单曲与 EP"
-    "latest-release", "featured-release" -> "最新发行"; "featured-albums" -> "精选专辑"
-    "live-albums" -> "现场专辑"; "compilation-albums" -> "合辑"; "audio-extras" -> "更多音频"
-    "video-extras" -> "更多视频"; else -> key.replace('-', ' ')
+    "tracks" -> AppText.get(R.string.catalog_section_tracks); "top-songs" -> AppText.get(R.string.catalog_section_top_songs)
+    "albums", "full-albums" -> AppText.get(R.string.catalog_section_albums)
+    "artists", "featured-artists" -> AppText.get(R.string.catalog_section_artists)
+    "playlists" -> AppText.get(R.string.catalog_section_playlists)
+    "music-videos", "related-videos" -> AppText.get(R.string.catalog_section_videos)
+    "more-by-artist" -> AppText.get(R.string.catalog_section_more_artist)
+    "more-by-curator" -> AppText.get(R.string.catalog_section_more_curator)
+    "similar-artists" -> AppText.get(R.string.catalog_section_similar_artists)
+    "other-versions" -> AppText.get(R.string.catalog_section_other_versions)
+    "you-might-also-like" -> AppText.get(R.string.catalog_section_recommendations)
+    "appears-on", "appears-on-albums", "featured-on-albums" -> AppText.get(R.string.catalog_section_appears_on)
+    "singles" -> AppText.get(R.string.catalog_section_singles)
+    "latest-release", "featured-release" -> AppText.get(R.string.catalog_section_latest_release)
+    "featured-albums" -> AppText.get(R.string.catalog_section_featured_albums)
+    "live-albums" -> AppText.get(R.string.catalog_section_live_albums)
+    "compilation-albums" -> AppText.get(R.string.catalog_section_compilations)
+    "audio-extras" -> AppText.get(R.string.catalog_section_audio_extras)
+    "video-extras" -> AppText.get(R.string.catalog_section_video_extras)
+    else -> key.replace('-', ' ')
 }
 private fun JsonObject.detailString(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 private fun detailPlainText(value: JsonElement?): String {
@@ -1285,12 +1307,12 @@ private fun detailDate(value: Long): String? = if (value <= 0) null else try {
 private fun formatBytes(value: Long): String = if (value >= 1024 * 1024)
     String.format(Locale.getDefault(), "%.1f MB", value.toDouble() / (1024 * 1024)) else "${value / 1024} KB"
 private fun detailError(error: Exception): String = when (error) {
-    is DetailUnavailable -> error.message ?: "资源不可用，请返回搜索。"
+    is DetailUnavailable -> error.message ?: AppText.get(R.string.catalog_unavailable_resource)
     is AppleCatalogHttpException -> when (error.statusCode) {
-        401, 403 -> "Apple Music 拒绝访问，请检查服务器账号和店面设置。"
-        404 -> "当前店面中找不到此资源。请返回搜索，或更换店面后重新打开。"
-        else -> "Apple Music 加载失败（HTTP ${error.statusCode}），请稍后重试。"
+        401, 403 -> AppText.get(R.string.catalog_apple_forbidden)
+        404 -> AppText.get(R.string.catalog_apple_not_found)
+        else -> AppText.get(R.string.catalog_apple_http_error, error.statusCode)
     }
-    is IllegalArgumentException -> "资源 ID 或服务器配置无效，请返回搜索并检查设置。"
-    else -> "加载失败。请检查网络、Fantastic 服务器和来源账号配置，然后重试。"
+    is IllegalArgumentException -> AppText.get(R.string.catalog_invalid_config)
+    else -> AppText.get(R.string.catalog_load_failed)
 }

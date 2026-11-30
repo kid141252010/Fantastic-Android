@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import android.content.res.ColorStateList
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.accessibility.AccessibilityManager
@@ -49,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.kid141252010.fantastic.data.LyricBlurOptions
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.ui.theme.LocalFontWeights
@@ -162,13 +167,13 @@ private fun TrackHeaderActions(
 ) {
     val vertical = if (compact) 16.dp else 0.dp
     HeaderAction(
-        PlayerSymbol.Star, if (favorite) "取消喜爱" else "喜爱",
+        PlayerSymbol.Star, if (favorite) stringResource(R.string.player_unfavorite) else stringResource(R.string.player_favorite),
         PaddingValues(start = if (compact) 16.dp else 8.dp, end = 8.dp, top = vertical, bottom = vertical),
         modifier = modifier,
         tint = if (onFavorite != null) PlayerPrimary else Color(0x14FFFFFF), checked = favorite, enabled = onFavorite != null,
     ) { onFavorite?.invoke() }
     HeaderAction(
-        PlayerSymbol.More, "更多选项",
+        PlayerSymbol.More, stringResource(R.string.player_more_options),
         PaddingValues(end = 16.dp, top = vertical, bottom = vertical), modifier = modifier,
         tint = if (compact) PlayerSecondary else PlayerPrimary, onClick = onMore,
     )
@@ -189,6 +194,7 @@ internal fun LyricsPlayerPane(
     pronunciationAvailable: Boolean,
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
+    blur: LyricBlurOptions,
     onSheetDragBy: (Float) -> Boolean,
     onSheetScrollEnd: (Float, Float) -> Boolean,
     header: @Composable () -> Unit,
@@ -238,6 +244,7 @@ internal fun LyricsPlayerPane(
                         modifier = Modifier.fillMaxSize(),
                         update = { view ->
                             view.setFontWeight(lyricFontWeight)
+                            view.setBlur(blur.enabled, blur.radiusOffsetPx)
                             view.onSheetDragBy = onSheetDragBy
                             view.onSheetScrollEnd = onSheetScrollEnd
                             if (view.isNestedScrollingEnabled != interactive) {
@@ -262,16 +269,16 @@ internal fun LyricsPlayerPane(
                                 factory = { context -> ProgressBar(context).apply {
                                     isIndeterminate = true
                                     indeterminateTintList = ColorStateList.valueOf(0x4DFFFFFF)
-                                    contentDescription = "正在加载歌词"
+                                    contentDescription = AppText.get(R.string.player_lyrics_loading)
                                 } },
                                 modifier = Modifier.size(42.dp),
                             )
                             LyricsController.Status.Failed -> Text(
-                                error ?: "歌词加载失败", color = PlayerSecondary, fontSize = 17.sp,
+                                error ?: stringResource(R.string.player_lyrics_failed), color = PlayerSecondary, fontSize = 17.sp,
                                 textAlign = TextAlign.Center,
                             )
                             else -> Text(
-                                "歌词不可用", color = PlayerSecondary,
+                                stringResource(R.string.player_lyrics_unavailable), color = PlayerSecondary,
                                 style = LocalTextStyle.current.copy(fontSize = 34.sp, fontWeight = FontWeight.Bold)
                                     .withUserFontWeight(FontWeightRole.Title), textAlign = TextAlign.Center,
                             )

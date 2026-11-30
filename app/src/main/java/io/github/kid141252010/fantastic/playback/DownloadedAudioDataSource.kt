@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.playback
+import io.github.kid141252010.fantastic.data.BackendText
 
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
@@ -20,13 +21,13 @@ internal class DownloadedAudioDataSource(private val pin: OfflineAudioPin) : Dat
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        if (lease != null) throw IOException("下载音频数据源已打开")
+        if (lease != null) throw IOException(BackendText.downloadSourceOpen)
         val uri = dataSpec.uri
         if (uri.scheme != SCHEME || uri.encodedAuthority != pin.audio.fileId ||
             !uri.encodedPath.isNullOrEmpty() || uri.encodedQuery != null || uri.encodedFragment != null) {
-            throw IOException("下载音频请求无效")
+            throw IOException(BackendText.downloadRequestInvalid)
         }
-        val openedLease = pin.acquire() ?: throw IOException("离线文件已不可用")
+        val openedLease = pin.acquire() ?: throw IOException(BackendText.offlineFileUnavailable)
         lease = openedLease
         return try {
             source.open(dataSpec.withUri(Uri.fromFile(openedLease.file)))

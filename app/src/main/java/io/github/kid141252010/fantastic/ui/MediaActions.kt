@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.ui
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 
 import android.content.Intent
 import android.net.Uri
@@ -21,15 +25,14 @@ import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.ThumbDownOffAlt
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +68,7 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.libraryAlbumForSave
 import io.github.kid141252010.fantastic.data.librarySongHit
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
@@ -103,22 +107,22 @@ internal fun MediaActionContent(
     var resolving by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     val playable = tracks.isNotEmpty() || resolveTracks != null
-    fun runAction(action: suspend () -> Unit) {
+    fun runAction(dismiss: Boolean = true, action: suspend () -> Unit) {
         if (resolving) return
         resolving = true
         actionError = null
         scope.launch {
             try {
                 action()
-                onDismiss()
+                if (dismiss) onDismiss()
             } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { actionError = error.message ?: "无法载入歌曲" }
+            catch (error: Exception) { actionError = error.message ?: AppText.get(R.string.library_action_load_song_error) }
             finally { resolving = false }
         }
     }
     fun withSongs(action: (List<Track>) -> Unit) = runAction {
         val songs = resolveTracks?.invoke() ?: tracks
-        if (songs.isEmpty()) error("没有可用的歌曲")
+        if (songs.isEmpty()) error(AppText.get(R.string.library_no_available_songs))
         action(songs)
     }
     fun saveWholeAlbum(toggleFavorite: Boolean = false) {
@@ -127,18 +131,23 @@ internal fun MediaActionContent(
         ) else hit
         val resolver = resolveTracks
         runAction {
-            require(capturedAlbum.source != Source.Apple || capturedAlbum.country != null) { "缺少有效 Apple Music 国家" }
+            require(capturedAlbum.source != Source.Apple || capturedAlbum.country != null) { AppText.get(R.string.library_missing_apple_country) }
             val songs = resolver?.invoke() ?: app.libraryAlbumForSave(capturedAlbum).tracks
             library.addAlbum(capturedAlbum, songs, toggleFavorite)
         }
     }
     val snapshot by library.snapshot.collectAsStateWithLifecycle()
     val saved = snapshot.items.firstOrNull { it.key.source == hit.source && it.key.kind == hit.kind && it.key.id == hit.id }
+    val inLibrary = saved != null || (hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
+    var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
     var playlists by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
+    var playlistSongs by remember(hit.source, hit.kind, hit.id) { mutableStateOf<List<Track>>(emptyList()) }
     var showCredits by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val collectionDownloads = if (hit.kind == "album" || hit.kind == "playlist")
+        rememberCollectionDownloads(app, tracks, storefront) else null
     val relationSeed = remember(hit, tracks, onOpenRelated != null) {
         if (onOpenRelated == null || hit.kind != "song") null else
             (hit.track ?: tracks.singleOrNull())?.takeIf { it.source == hit.source && it.id == hit.id }?.let { song ->
@@ -199,7 +208,7 @@ internal fun MediaActionContent(
             ensureActive()
             if (relationContextCurrent() && relationPending === token && relationIntent == intent) {
                 relationPending = null
-                relationError = failure.message ?: "读取失败"
+                relationError = failure.message ?: AppText.get(R.string.library_relation_read_error)
             }
         }
     }
@@ -207,11 +216,11 @@ internal fun MediaActionContent(
     val artistLink: (() -> Unit)? = if (relationSeed != null && (relations.artist != null || canQueryRelations)) ({ openRelation("artist") }) else null
     if (playlists) {
         BackHandler { playlists = false }
-        SheetAction("返回${hit.title}", onClick = { playlists = false })
+        SheetAction(stringResource(R.string.library_action_back_to, hit.title), onClick = { playlists = false })
         snapshot.playlists.forEach { playlist ->
-            SheetAction(playlist.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = "本地播放列表", onClick = {
+            SheetAction(playlist.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = stringResource(R.string.library_local_playlist_detail), onClick = {
                 if (hit.kind == "song" || hit.kind == "music-video") library.addToPlaylist(playlist.id, hit)
-                else tracks.forEach { track -> library.addToPlaylist(playlist.id, SearchCatalog.trackHit(track)) }
+                else playlistSongs.forEach { track -> library.addToPlaylist(playlist.id, SearchCatalog.trackHit(track)) }
                 onDismiss()
             })
         }
@@ -221,36 +230,34 @@ internal fun MediaActionContent(
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(hit.artwork, 80.dp, 5.dp)
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(hit.title, modifier = if (albumLink != null) Modifier.clickable(role = Role.Button, onClickLabel = "前往专辑", onClick = albumLink) else Modifier, color = palette.label,
+            Text(hit.title, modifier = if (albumLink != null) Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.library_a11y_open_album), onClick = albumLink) else Modifier, color = palette.label,
                 style = LocalTextStyle.current.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold).withUserFontWeight(FontWeightRole.Title),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (hit.subtitle.isNotBlank()) Text(hit.subtitle, Modifier.padding(top = 4.dp).then(
-                if (artistLink != null) Modifier.clickable(role = Role.Button, onClickLabel = "前往艺人", onClick = artistLink) else Modifier),
+                if (artistLink != null) Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.library_a11y_open_artist), onClick = artistLink) else Modifier),
                 color = palette.secondary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-    if (resolving) Text("正在加载歌曲…", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
+    if (resolving) Text(stringResource(R.string.library_action_loading_songs), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     actionError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
     when {
-        relationPending != null -> Text("正在读取关系信息…", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
+        relationPending != null -> Text(stringResource(R.string.library_action_loading_relations), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
         relationError != null -> {
-            Text("无法读取关系信息：$relationError", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
+            Text(stringResource(R.string.library_relation_error, relationError.orEmpty()), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
             TextButton(onClick = {
                 if (relationContextCurrent() && relationIntent != null && relationPending == null) {
                     relationError = null; relationAttempt++; relationPending = Any()
                 }
-            }) { Text("重试", color = palette.label) }
+            }) { Text(stringResource(R.string.library_retry), color = palette.label) }
         }
         relationResult != null && relationIntent != null && targetFor(relations, relationIntent!!) == null ->
-            Text(if (relationIntent == "artist") "暂无可跳转的艺人信息" else "暂无可跳转的专辑信息",
+            Text(if (relationIntent == "artist") stringResource(R.string.library_no_related_artist) else stringResource(R.string.library_no_related_album),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
     if (media) {
-        if (saved != null && hit.kind != "song") SheetAction("置顶${catalogKindLabel(hit.kind)}", Icons.Outlined.PushPin,
-            detail = "Fantastic 未提供目录置顶")
-        if (saved == null || hit.kind == "album") SheetAction(
-            if (saved == null) "添加到资料库" else "更新资料库专辑", Icons.Outlined.LibraryAdd,
-            detail = "仅保存到本机，不同步 Apple 账号", onClick = if (resolving) null else ({
+        if (!inLibrary || hit.kind == "album") SheetAction(
+            if (!inLibrary) stringResource(R.string.library_add_to_library) else stringResource(R.string.library_update_library_album), Icons.Outlined.LibraryAdd,
+            detail = stringResource(R.string.library_only_save_locally), onClick = if (resolving) null else ({
                 when {
                     hit.kind == "album" -> saveWholeAlbum()
                     hit.kind == "song" -> runAction {
@@ -260,17 +267,28 @@ internal fun MediaActionContent(
                     else -> { library.add(hit); onDismiss() }
                 }
             }))
-        if (saved != null) {
-            SheetAction("从资料库中删除", Icons.Outlined.Delete, detail = "仅移除本机项目", destructive = true,
-                onClick = { library.remove(hit); onDismiss() })
+        if (inLibrary) {
+            SheetAction(stringResource(R.string.library_remove_from_library), Icons.Outlined.Delete, detail = stringResource(R.string.library_only_remove_local), destructive = true,
+                onClick = if (resolving) null else ({
+                    if (hit.kind == "album") confirmingAlbumRemoval = true
+                    else { library.remove(hit); onDismiss() }
+                }))
         }
-        val canAdd = snapshot.playlists.isNotEmpty() && (hit.kind in setOf("song", "music-video") || tracks.isNotEmpty())
-        SheetAction("添加到播放列表…", Icons.AutoMirrored.Outlined.PlaylistAdd,
-            detail = when {
-                snapshot.playlists.isEmpty() -> "请先在资料库新建本地播放列表"
-                hit.kind !in setOf("song", "music-video") -> "添加当前已载入的 ${tracks.size} 首歌曲"
-                else -> "本地播放列表，不同步 Apple 账号"
-            }, onClick = if (canAdd) ({ relationPending = null; playlists = true }) else null)
+        val canAdd = !snapshot.loading && snapshot.playlists.isNotEmpty() &&
+            (hit.kind in setOf("song", "music-video") || playable)
+        if (canAdd) SheetAction(
+            stringResource(R.string.library_add_to_playlist), Icons.AutoMirrored.Outlined.PlaylistAdd,
+            detail = stringResource(R.string.library_local_playlist_no_sync),
+            onClick = if (resolving) null else ({
+                relationPending = null
+                if (hit.kind == "song" || hit.kind == "music-video") playlists = true
+                else runAction(dismiss = false) {
+                    val songs = resolveTracks?.invoke() ?: tracks
+                    if (songs.isEmpty()) error(AppText.get(R.string.library_no_available_songs))
+                    playlistSongs = songs
+                    playlists = true
+                }
+            }))
     }
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null
@@ -279,29 +297,30 @@ internal fun MediaActionContent(
                 it.storefront == track.country.normalizedAppleCountry())
         } }
         when (download?.status) {
-            DownloadStatus.Ready -> SheetAction("移除下载", Icons.Outlined.Delete, onClick = {
+            DownloadStatus.Ready -> SheetAction(stringResource(R.string.library_action_remove_download), Icons.Outlined.Delete, onClick = {
                 app.downloads.remove(download.key); onDismiss()
             })
-            DownloadStatus.Downloading, DownloadStatus.Queued -> SheetAction("取消下载", Icons.Outlined.Download, onClick = {
+            DownloadStatus.Downloading, DownloadStatus.Queued -> SheetAction(stringResource(R.string.library_action_cancel_download), Icons.Outlined.Download, onClick = {
                 app.downloads.cancel(download.key); onDismiss()
             })
-            DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction("重新下载", Icons.Outlined.Download, onClick = {
+            DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
                 app.downloads.retry(download.key); onDismiss()
             })
-            null -> SheetAction("下载", Icons.Outlined.Download,
-                onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
+            null -> if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
+                SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
+                    onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
         }
         if (!nowPlaying && playerState.canEditQueue) {
             SheetDivider()
-            SheetAction("插播", Icons.AutoMirrored.Outlined.PlaylistPlay,
+            SheetAction(stringResource(R.string.library_action_play_next), Icons.AutoMirrored.Outlined.PlaylistPlay,
                 onClick = if (resolving) null else ({ withSongs { app.player.insertQueueItems(it, QueueInsertion.PlayNext) } }))
-            if (playerState.canAddToQueueSection) SheetAction("添加到队列", Icons.AutoMirrored.Outlined.PlaylistAdd,
+            if (playerState.canAddToQueueSection) SheetAction(stringResource(R.string.library_action_add_to_queue), Icons.AutoMirrored.Outlined.PlaylistAdd,
                 onClick = if (resolving) null else ({ withSongs { app.player.insertQueueItems(it, QueueInsertion.AddToQueue) } }))
         }
     }
     SheetDivider()
-    SheetAction("分享${catalogKindLabel(hit.kind)}", Icons.Outlined.Share,
-        detail = if (shareText == null) "缺少已验证的资源链接" else null,
+    SheetAction(stringResource(R.string.library_action_share_kind, catalogKindLabel(hit.kind)), Icons.Outlined.Share,
+        detail = if (shareText == null) stringResource(R.string.library_share_link_unavailable) else null,
         onClick = shareText?.let { text -> {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text)
@@ -309,23 +328,23 @@ internal fun MediaActionContent(
             onDismiss()
         } })
     if (hit.kind == "song") {
-        if (hasLyrics) SheetAction("分享歌词", Icons.Outlined.Lyrics)
+        if (hasLyrics) SheetAction(stringResource(R.string.library_action_share_lyrics), Icons.Outlined.Lyrics)
         val validId = hit.source.validSongId(hit.id)
         SheetAction(
-            "查看歌曲制作信息",
+            stringResource(R.string.library_action_song_credits),
             Icons.Outlined.Info,
-            detail = if (validId) null else "缺少有效的歌曲 ID",
+            detail = if (validId) null else stringResource(R.string.library_song_id_missing),
             onClick = if (validId) ({ relationPending = null; showCredits = true }) else null,
         )
-        if (onPronunciation != null) SheetAction(if (pronunciation) "隐藏音译" else "显示音译", Icons.Outlined.RecordVoiceOver, onClick = onPronunciation)
-        if (onTranslation != null) SheetAction(if (translation) "隐藏翻译" else "显示翻译", Icons.Outlined.Translate, onClick = onTranslation)
-        if (nowPlaying) SheetAction("睡眠定时器", Icons.Outlined.Timer, detail = "当前播放器未提供定时停止")
+        if (onPronunciation != null) SheetAction(stringResource(if (pronunciation) R.string.library_action_hide_transliteration else R.string.library_action_show_transliteration), Icons.Outlined.RecordVoiceOver, onClick = onPronunciation)
+        if (onTranslation != null) SheetAction(stringResource(if (translation) R.string.library_action_hide_translation else R.string.library_action_show_translation), Icons.Outlined.Translate, onClick = onTranslation)
+        if (nowPlaying) SheetAction(stringResource(R.string.library_action_sleep_timer), Icons.Outlined.Timer, detail = stringResource(R.string.library_sleep_timer_unavailable))
     }
     if (favoriteEntity) {
         SheetDivider()
-        SheetAction(if (saved?.isFavorite == true) "取消喜爱" else "喜爱",
+        SheetAction(stringResource(if (saved?.isFavorite == true) R.string.library_action_unfavorite else R.string.library_action_favorite),
             if (saved?.isFavorite == true) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-            detail = "仅保存到本机资料库", onClick = if (resolving) null else ({
+            detail = stringResource(R.string.library_only_local_library), onClick = if (resolving) null else ({
                 when {
                     hit.kind == "album" && saved?.isFavorite != true -> saveWholeAlbum(toggleFavorite = true)
                     hit.kind == "song" && saved?.isFavorite != true -> runAction {
@@ -336,24 +355,41 @@ internal fun MediaActionContent(
                     else -> { library.toggleFavorite(hit); onDismiss() }
                 }
             }))
-        if (saved?.isFavorite != true) SheetAction("减少推荐", Icons.Outlined.ThumbDownOffAlt,
-            detail = "Fantastic 未提供推荐偏好反馈")
     }
     if (onPlay != null || onView != null || onQuality != null || hit.kind == "artist") {
         SheetDivider()
-        if (onPlay != null) SheetAction("播放", Icons.Outlined.PlayArrow, onClick = onPlay)
-        if (onView != null) SheetAction("查看详情", Icons.Outlined.Info, onClick = onView)
-        if (onQuality != null) SheetAction("播放音质", Icons.Outlined.GraphicEq, onClick = onQuality)
-        if (hit.kind == "artist") SheetAction(if (saved == null) "添加到本机资料库" else "从本机资料库移除",
+        if (onPlay != null) SheetAction(stringResource(R.string.library_action_play), Icons.Outlined.PlayArrow, onClick = onPlay)
+        if (onView != null) SheetAction(stringResource(R.string.library_action_view_details), Icons.Outlined.Info, onClick = onView)
+        if (onQuality != null) SheetAction(stringResource(R.string.library_action_playback_quality), Icons.Outlined.GraphicEq, onClick = onQuality)
+        if (hit.kind == "artist") SheetAction(stringResource(if (saved == null) R.string.library_action_add_artist_local else R.string.library_action_remove_artist_local),
             Icons.Outlined.LibraryMusic, onClick = { if (saved == null) library.add(hit) else library.remove(hit); onDismiss() })
     }
     if (showCredits) SongCreditsDialog(app, hit) { showCredits = false }
+    if (confirmingAlbumRemoval) AlertDialog(
+        onDismissRequest = { confirmingAlbumRemoval = false },
+        title = { Text(stringResource(R.string.library_remove_from_library)) },
+        text = { Text(stringResource(R.string.library_remove_album_confirm, hit.title)) },
+        dismissButton = { TextButton(onClick = { confirmingAlbumRemoval = false }) { Text(stringResource(R.string.library_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = {
+                library.remove(hit)
+                confirmingAlbumRemoval = false
+                onDismiss()
+            }) { Text(stringResource(R.string.library_remove_from_library), color = MaterialTheme.colorScheme.error) }
+        },
+    )
 }
 
-internal fun catalogKindLabel(kind: String): String = when (kind) {
-    "song" -> "歌曲"; "album" -> "专辑"; "artist" -> "艺人"; "playlist" -> "播放列表"
-    "music-video" -> "视频"; "station" -> "电台"; "post" -> "动态"; else -> "内容"
-}
+internal fun catalogKindLabel(kind: String): String = AppText.get(when (kind) {
+    "song" -> R.string.library_kind_song
+    "album" -> R.string.library_kind_album
+    "artist" -> R.string.library_kind_artist
+    "playlist" -> R.string.library_kind_playlist
+    "music-video" -> R.string.library_kind_video
+    "station" -> R.string.library_kind_station
+    "post" -> R.string.library_kind_post
+    else -> R.string.library_kind_content
+})
 
 internal fun catalogShareText(hit: CatalogHit): String {
     val id = Uri.encode(hit.id)
@@ -364,5 +400,6 @@ internal fun catalogShareText(hit: CatalogHit): String {
         }}/$id"
         Source.Netease -> "https://music.163.com/${hit.kind}?id=$id"
     }
-    return "${hit.title}${hit.subtitle.takeIf { it.isNotBlank() }?.let { " – $it" }.orEmpty()}\n$link"
+    val title = hit.subtitle.takeIf { it.isNotBlank() }?.let { AppText.get(R.string.library_source_subtitle, hit.title, it) } ?: hit.title
+    return AppText.get(R.string.library_share_text, title, "", link)
 }

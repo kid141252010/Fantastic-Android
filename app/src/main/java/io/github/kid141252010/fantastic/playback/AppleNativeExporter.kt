@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import android.util.Base64
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.data.BackendText
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -27,9 +28,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import okhttp3.OkHttpClient
 
 /** Writes a progressive M4A from Apple's fragmented audio without re-encoding it. */
-internal class AppleNativeExporter(private val context: Context, private val api: FantasticApi) {
+internal class AppleNativeExporter(
+    private val context: Context,
+    private val api: FantasticApi,
+    private val appleMediaClient: OkHttpClient,
+) {
     suspend fun export(
         request: FullAudioRequest,
         target: File,
@@ -38,21 +44,21 @@ internal class AppleNativeExporter(private val context: Context, private val api
     ): AudioFileInfo = withContext(Dispatchers.IO) {
         request.resolvedApple?.let { resolved ->
             if (PlaybackCacheKey.from(request.server, request.storefront, io.github.kid141252010.fantastic.data.Source.Apple, request.track.id) != resolved.key) {
-                throw IOException("Apple 缓存音源与请求国家不一致")
+                throw IOException(BackendText.appleCacheSourceMismatch)
             }
             return@withContext exportResolvedAlac(request, resolved, target, reserve, progress)
         }
         val wanted = normalizeWanted(request.quality)
         val profile = applePlaybackProfile(context.applicationContext, Prefs(context.applicationContext))
-        val decrypt = AppleNativeDecrypt(context.applicationContext, api, request.server)
+        val decrypt = AppleNativeDecrypt(context.applicationContext, appleMediaClient, request.server)
         val track = try {
-            decrypt.prepare(request.track.id, wanted, profile, request.appleGroup)
+            decrypt.prepare(request.track.id, wanted, profile, request.appleGroup, request.appleSegmentPriority)
         } catch (cancelled: CancellationException) {
             throw cancelled
         }
         val encryptedSize = track.media.totalBytes
         if (encryptedSize <= 0 || encryptedSize > Long.MAX_VALUE - 1_048_576L || encryptedSize + 1_048_576L > request.maxBytes) {
-            throw IOException("下载文件过大")
+            throw IOException(BackendText.downloadFileTooLarge)
         }
         val init = decrypt.fetchInit(track)
         val source = parseInit(init)
@@ -65,7 +71,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             try {
                 FileOutputStream(payloadFile, false).use { spool ->
                     supervisorScope {
-                        val window = AppleSegmentWindow(decrypt, track, this, AppleSegmentPriority.Background)
+                        val window = AppleSegmentWindow(decrypt, track, this, request.appleSegmentPriority)
                         try {
                             for (index in track.media.segments.indices) {
                                 coroutineContext.ensureActive()
@@ -95,7 +101,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                         }
                     }
                 }
-                if (chunks.isEmpty() || totalDuration <= 0) throw IOException("Apple 音频轨道为空")
+                if (chunks.isEmpty() || totalDuration <= 0) throw IOException(BackendText.appleAudioTrackEmpty)
                 val flat = chunks.flatMap { it.samples }
                 val durationTicks = flat.fold(0L) { acc, sample -> Math.addExact(acc, sample.duration.toLong()) }
                 val mdatPlan = planMdat(chunks)
@@ -109,7 +115,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                 }
                 moov = buildMoov(source, chunks, flat, absoluteOffsets, co64, durationTicks)
                 val projected = ftyp.size.toLong() + moov.size + mdatPlan.payloadBytes + mdatPlan.headers.sum()
-                if (projected > request.maxBytes) throw IOException("下载文件过大")
+                if (projected > request.maxBytes) throw IOException(BackendText.downloadFileTooLarge)
                 target.parentFile?.mkdirs()
                 FileOutputStream(target, false).use { output ->
                     output.write(ftyp); output.write(moov)
@@ -128,7 +134,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                                     val count = minOf(remaining, buffer.size)
                                     spool.readFully(buffer, 0, count); output.write(buffer, 0, count)
                                     remaining -= count; written += count
-                                    if (written > request.maxBytes) throw IOException("下载文件过大")
+                                    if (written > request.maxBytes) throw IOException(BackendText.downloadFileTooLarge)
                                     reserve(written)
                                 }
                             }
@@ -165,15 +171,15 @@ internal class AppleNativeExporter(private val context: Context, private val api
         if (track.media.adamId != request.track.id || !track.variant.groupId.contains("alac", true) ||
             track.variant.widevine || track.variant.groupId != request.appleGroup ||
             track.variant.codecs != request.appleCodecs || request.quality != "alac") {
-            throw IOException("Apple 缓存音质已变更")
+            throw IOException(BackendText.appleCacheQualityChanged)
         }
         val encryptedSize = track.media.totalBytes
         if (encryptedSize <= 0 || encryptedSize > Long.MAX_VALUE - 1_048_576L ||
-            encryptedSize + 1_048_576L > request.maxBytes) throw IOException("下载文件过大")
+            encryptedSize + 1_048_576L > request.maxBytes) throw IOException(BackendText.downloadFileTooLarge)
         val metadata = parseInit(track.initBytes)
         if (metadata.timescale <= 0 || track.media.segments.isEmpty()) throw badMp4()
         fun reserveEnd(end: Long) {
-            if (end <= 0 || end > request.maxBytes) throw IOException("下载文件过大")
+            if (end <= 0 || end > request.maxBytes) throw IOException(BackendText.downloadFileTooLarge)
             reserve(end)
         }
         try {
@@ -187,8 +193,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                 file.write(box("ftyp", concat(bytes("M4A "), u32(1), bytes("M4A "), bytes("mp42"), bytes("isom"), bytes("iso5"))))
                 file.write(u32(1)); file.write(bytes("mdat")); file.write(u64(0))
                 supervisorScope {
-                    val window = AppleSegmentWindow(source.decrypt, track, this, AppleSegmentPriority.Background,
-                        legacyLookahead = AUDIO_LANES)
+                    val window = AppleSegmentWindow(source.decrypt, track, this, request.appleSegmentPriority)
                     try {
                         for (index in track.media.segments.indices) {
                             coroutineContext.ensureActive()
@@ -223,7 +228,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
                         window.close()
                     }
                 }
-                if (samples.isEmpty() || durationTicks <= 0) throw IOException("Apple 音频轨道为空")
+                if (samples.isEmpty() || durationTicks <= 0) throw IOException(BackendText.appleAudioTrackEmpty)
                 val payloadEnd = file.filePointer
                 file.seek(40L)
                 file.write(u64(Math.addExact(16L, payloadEnd - 48L)))
@@ -238,7 +243,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             val expected = maxOf(request.track.durationMs, request.expectedDurationMs)
             if (durationMs <= 0) throw badMp4()
             if (expected > 10_000L && durationMs + 5_000L < expected) {
-                throw IOException("音源仅返回试听片段，未保存为完整歌曲")
+                throw IOException(BackendText.previewOnly)
             }
             progress(100)
             return AudioFileInfo(target.length(), durationMs, "audio/mp4",
@@ -295,7 +300,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            throw IOException("这首歌的 Widevine 许可未被设备接受", error)
+            throw IOException(BackendText.licenseRejected, error)
         }
     }
 
@@ -330,7 +335,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             for (offset in fragment.encryptionBoxes) "free".toByteArray(Charsets.ISO_8859_1).copyInto(output, offset + 4)
             return output
         } catch (error: Throwable) {
-            throw IOException("这首歌的 Widevine 许可未被设备接受", error)
+            throw IOException(BackendText.licenseRejected, error)
         }
     }
 
@@ -372,7 +377,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             val durationAt = timescaleAt + 4
             return Source(data.copyOf(), moov, trak, patched, trackId, u32(data, timescaleAt), if (version == 1) u64(data, durationAt) else u32(data, durationAt), ivSize)
         }
-        throw IOException("Apple 音频轨道不存在")
+        throw IOException(BackendText.appleAudioTrackMissing)
     }
 
     private fun patchSampleEntry(stsd: ByteArray): ByteArray {
@@ -406,7 +411,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
             val trackId = u32(data, cursor); cursor += 4
             var defaultDuration: Long? = null
             var defaultSize: Long? = null
-            if (flags and 1 != 0) throw IOException("Apple 分片使用不支持的绝对数据偏移")
+            if (flags and 1 != 0) throw IOException(BackendText.appleAbsoluteOffsetUnsupported)
             if (flags and 2 != 0) cursor += 4
             if (flags and 8 != 0) { if (cursor + 4 > tfhd.end) throw badMp4(); defaultDuration = u32(data, cursor); cursor += 4 }
             if (flags and 16 != 0) { if (cursor + 4 > tfhd.end) throw badMp4(); defaultSize = u32(data, cursor); cursor += 4 }
@@ -416,20 +421,20 @@ internal class AppleNativeExporter(private val context: Context, private val api
                 trafChildren.filter { it.type == "sgpd" || it.type == "sbgp" }.filter {
                     it.body + 8 <= it.end && type(data, it.body + 4) in setOf("seig", "seam")
                 }.forEach { encryption += it.start }
-                val senc = trafChildren.firstOrNull { it.type == "senc" } ?: throw IOException("这首歌的 Widevine 许可未被设备接受")
-                if (u24(data, senc.body + 1) and 2 != 0) throw IOException("这首歌的 Widevine 许可未被设备接受")
+                val senc = trafChildren.firstOrNull { it.type == "senc" } ?: throw IOException(BackendText.licenseRejected)
+                if (u24(data, senc.body + 1) and 2 != 0) throw IOException(BackendText.licenseRejected)
                 var p = senc.body + 8
                 val count = u32(data, senc.body + 4).toInt()
-                if (count <= 0 || count > data.size / 8) throw IOException("这首歌的 Widevine 许可未被设备接受")
+                if (count <= 0 || count > data.size / 8) throw IOException(BackendText.licenseRejected)
                 val ivBytes = senc.end - (senc.body + 8)
                 val entryIvSize = when {
                     ivSize == 8 || ivSize == 16 -> ivSize
                     ivBytes == count * 8 -> 8
                     ivBytes == count * 16 -> 16
-                    else -> throw IOException("这首歌的 Widevine 许可未被设备接受")
+                    else -> throw IOException(BackendText.licenseRejected)
                 }
                 repeat(count) {
-                    if (p + entryIvSize > senc.end) throw IOException("这首歌的 Widevine 许可未被设备接受")
+                    if (p + entryIvSize > senc.end) throw IOException(BackendText.licenseRejected)
                     ivs += ByteArray(16).also { data.copyInto(it, 16 - entryIvSize, p, p + entryIvSize) }
                     p += entryIvSize
                 }
@@ -460,7 +465,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
         }
         if (chunks.isEmpty()) throw badMp4()
         if (widevine) {
-            if (keyId == null || ivs.size != all.size) throw IOException("这首歌的 Widevine 许可未被设备接受")
+            if (keyId == null || ivs.size != all.size) throw IOException(BackendText.licenseRejected)
             for (i in all.indices) all[i] = all[i].copy(iv = ivs[i])
             var at = 0
             for (i in chunks.indices) { val count = chunks[i].samples.size; chunks[i] = FragmentChunk(all.subList(at, at + count).toList()); at += count }
@@ -482,7 +487,7 @@ internal class AppleNativeExporter(private val context: Context, private val api
         var group = ArrayList<Chunk>(); var size = 0L
         for (chunk in chunks) {
             val chunkSize = chunk.samples.sumOf { it.size.toLong() }
-            if (chunkSize > max) throw IOException("Apple 音频分片过大")
+            if (chunkSize > max) throw IOException(BackendText.appleSegmentTooLarge)
             if (group.isNotEmpty() && size + chunkSize > max) { groups += group; group = ArrayList(); size = 0 }
             group += chunk; size += chunkSize
         }
@@ -624,5 +629,5 @@ internal class AppleNativeExporter(private val context: Context, private val api
     private fun u64(v: Long) = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(v).array()
     private fun put32(data: ByteArray, at: Int, value: Long) { u32(value).copyInto(data, at) }
     private fun put64(data: ByteArray, at: Int, value: Long) { u64(value).copyInto(data, at) }
-    private fun badMp4() = IOException("Apple 音频分片格式无效")
+    private fun badMp4() = IOException(BackendText.appleSegmentFormatInvalid)
 }

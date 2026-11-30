@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.lyrics
+import io.github.kid141252010.fantastic.data.BackendText
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,7 +14,7 @@ internal class LyricParser {
             parseNativeTtml(payload, language).takeUnless { it.lines.isEmpty() }?.toLyricSong()
         } else {
             val data = Json.parseToJsonElement(payload)
-            check(data != JsonNull) { "歌词 JSON 为空" }
+            check(data != JsonNull) { BackendText.lyricsJsonEmpty }
             (data as? JsonObject)?.let { parseCandidates(kind, it, language) }
         }
     }

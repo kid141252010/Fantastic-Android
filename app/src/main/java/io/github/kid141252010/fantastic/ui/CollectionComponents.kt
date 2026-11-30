@@ -1,4 +1,6 @@
 package io.github.kid141252010.fantastic.ui
+import androidx.compose.ui.res.stringResource
+import io.github.kid141252010.fantastic.R
 
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -23,6 +25,31 @@ import io.github.kid141252010.fantastic.playback.OfflineDownload
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
 import io.github.kid141252010.fantastic.ui.theme.appAccentColors
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+
+internal data class CollectionDownloadRemoval(val title: String, val records: List<OfflineDownload>)
+
+@Composable
+internal fun CollectionDownloadRemovalDialog(
+    request: CollectionDownloadRemoval,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.library_remove_all_downloads_title)) },
+        text = { Text(stringResource(R.string.library_remove_all_downloads_body, request.title, request.records.size)) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.library_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = onConfirm, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                Text(stringResource(R.string.library_remove_all_downloads))
+            }
+        },
+    )
+}
 
 /** A page-level projection of the existing manual-download records, not a download job. */
 internal data class CollectionDownloads(
@@ -35,6 +62,8 @@ internal data class CollectionDownloads(
     val unavailableCount: Int,
 ) {
     fun status(track: Track): DownloadStatus? = matchingStatus(track, records, selectedStorefront)
+    fun removalRequest(title: String): CollectionDownloadRemoval =
+        CollectionDownloadRemoval(title, tracks.map { records.getValue(it.mediaId) })
 }
 
 private fun matchingStatus(
@@ -81,13 +110,17 @@ internal fun rememberCollectionDownloads(
 
 @Composable
 internal fun DownloadStatusMark(status: DownloadStatus?, modifier: Modifier = Modifier) {
+    val description = when (status) {
+        DownloadStatus.Queued -> stringResource(R.string.library_status_queued)
+        DownloadStatus.Downloading -> DownloadStatus.Downloading.label
+        else -> null
+    }
     when (status) {
-        DownloadStatus.Ready -> Icon(Icons.Rounded.DownloadForOffline, "已下载", modifier.size(16.dp),
+        DownloadStatus.Ready -> Icon(Icons.Rounded.DownloadForOffline, DownloadStatus.Ready.label, modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
         DownloadStatus.Queued, DownloadStatus.Downloading -> CircularProgressIndicator(
-            modifier.size(16.dp).semantics {
-                contentDescription = if (status == DownloadStatus.Queued) "等待下载" else "正在下载"
-            }, color = appAccentColors().primary, strokeWidth = 2.dp)
+            modifier.size(16.dp).semantics { contentDescription = description.orEmpty() },
+            color = appAccentColors().primary, strokeWidth = 2.dp)
         else -> Unit
     }
 }

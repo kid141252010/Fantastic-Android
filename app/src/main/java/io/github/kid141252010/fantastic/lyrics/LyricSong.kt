@@ -32,6 +32,7 @@ internal data class LyricVoice(
     val tokens: List<LyricToken> = emptyList(),
     val translation: String = "",
     val pronunciation: String = "",
+    val agentName: String = "",
 )
 
 @Serializable

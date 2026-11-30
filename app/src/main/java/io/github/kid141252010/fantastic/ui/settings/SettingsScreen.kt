@@ -1,5 +1,13 @@
 package io.github.kid141252010.fantastic.ui.settings
 
+import android.app.Activity
+import android.os.Build
+import androidx.compose.ui.platform.LocalContext
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.QualityOption
+import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.localization.AppLanguage
+import io.github.kid141252010.fantastic.localization.AppLanguages
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +38,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +56,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.NeteaseCapabilities
 import io.github.kid141252010.fantastic.data.FontWeights
+import io.github.kid141252010.fantastic.data.LyricBlurOptions
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.SourceStatus
@@ -69,19 +78,26 @@ fun SettingsScreen(
     onClose: () -> Unit,
 ) {
     val prefs = app.prefs
+    val context = LocalContext.current
+    val activity = context as Activity
+    val selectedLanguage = AppLanguages.selected(context)
     val diag by lyrics.diag.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
+    val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
+    val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
     var storefrontEdited by remember { mutableStateOf(false) }
     val storefront = if (storefrontEdited) storefrontDraft else savedStorefront
     val savedServer = SourceStatus.normalizeBaseUrl(prefs.baseUrl)
     val regionEntry = regions.entries[savedServer]
-    val addressMatchesSaved = SourceStatus.normalizeBaseUrl(baseUrl) == savedServer
+    val cachedWrapper = regionEntry?.wrapperRegions
+    val selectedStorefront = storefront.trim().lowercase()
+    val storefrontValidationError = storefrontErrorFor(selectedStorefront, cachedWrapper)
     var qqQuality by remember { mutableStateOf(prefs.qqQuality) }
     var neteaseQuality by remember { mutableStateOf(prefs.neteaseQuality) }
     var appleDownloadQuality by remember { mutableStateOf(prefs.appleQuality) }
@@ -102,143 +118,77 @@ fun SettingsScreen(
     var wrapperStatus by remember { mutableStateOf<SourceStatus.Wrapper?>(null) }
     var wrapperError by remember { mutableStateOf<String?>(null) }
     var checkedAddress by remember { mutableStateOf<String?>(null) }
-    var refreshingRegions by remember { mutableStateOf(false) }
-    var refreshMessage by remember { mutableStateOf<String?>(null) }
-    var storefrontError by remember { mutableStateOf<String?>(null) }
     var neteaseCapabilities by remember { mutableStateOf<NeteaseCapabilities?>(null) }
     var neteaseError by remember { mutableStateOf<String?>(null) }
     var choicePanel by remember { mutableStateOf<SettingsChoicePanel?>(null) }
-    val regionRequestBusy = checking || refreshingRegions || regions.refreshingServer != null
+    var serverRequestGeneration by remember { mutableStateOf(0) }
+    val serverRequestBusy = checking
 
-    fun persistPlaybackSettings() {
-        prefs.qqQuality = qqQuality
-        prefs.neteaseQuality = neteaseQuality
-        prefs.appleQuality = appleDownloadQuality
-        prefs.appleWifiQuality = appleWifiQuality
-        prefs.appleCellularQuality = appleCellularQuality
-        prefs.appleSpatial = appleSpatial
-        prefs.appleTransition = appleTransition
-        prefs.appleCrossfade = appleCrossfade
-    }
-
-    fun closeSettings() {
-        if (checking) return
-        val language = appleLyricsLanguage.trim().ifEmpty { defaultLyricsOptions.language }
-        val script = appleLyricsScript.trim().ifEmpty { defaultLyricsOptions.script }
-        lyricsLanguageError = !isValidAppleLyricsTag(language)
-        lyricsScriptError = !isValidAppleLyricsTag(script)
-        if (lyricsLanguageError || lyricsScriptError) return
-
-        val normalized = SourceStatus.normalizeBaseUrl(baseUrl)
-        if (normalized == null) {
-            saveError = "服务器地址无效。请输入完整的 HTTP(S) 地址，不要包含账号、查询参数或片段。"
-            return
-        }
-        val selectedStorefront = storefront.trim().lowercase()
-        if (!selectedStorefront.matches(Regex("[a-z]{2}"))) {
-            saveError = "Apple Music 地区必须是两位英文字母代码，例如 ca、tr 或 jp。"
-            return
-        }
-        val addressChanged = normalized != SourceStatus.normalizeBaseUrl(prefs.baseUrl)
-        val regionChanged = selectedStorefront != prefs.storefront
-        if ((addressChanged || regionChanged) &&
-            regions.entries[normalized]?.storefronts?.none { it.id == selectedStorefront } != false
-        ) {
-            saveError = "地区不在此服务器的已缓存 AM 列表中；请检查服务器或刷新 AM 地区。"
-            return
-        }
-        if (addressChanged && (checkedAddress != normalized || wrapperStatus?.serverReachable != true)) {
-            saveError = "请先检查新服务器并确认其返回有效的 Fantastic /status。"
-            return
-        }
-        if (addressChanged) prefs.baseUrl = normalized
-        if (regionChanged) prefs.storefront = selectedStorefront
-        persistPlaybackSettings()
-        val lyricsOptions = AppleLyricsOptions(language, script)
-        if (lyricsOptions != prefs.appleLyricsOptions) {
-            prefs.appleLyricsOptions = lyricsOptions
-            lyrics.onAppleLyricsOptionsChanged()
-        }
-        onClose()
-    }
-
-    fun refreshRegions() {
-        if (regionRequestBusy || !addressMatchesSaved) return
-        val server = SourceStatus.normalizeBaseUrl(prefs.baseUrl) ?: return
-        refreshingRegions = true
-        refreshMessage = null
-        scope.launch {
-            try {
-                val result = app.appleRegions.refresh(server)
-                val wrapper = result.wrapper.getOrNull()
-                val wrapperSucceeded = wrapper != null && wrapper.httpCode in 200..299 && wrapper.serverReachable && wrapper.available
-                refreshMessage = "AM 目录：${if (result.storefronts.isSuccess) "刷新成功" else "刷新失败"}；wrapper：${if (wrapperSucceeded) "刷新成功" else "刷新失败"}"
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                refreshMessage = "刷新失败：${error.message ?: "无法获取地区"}"
-            } finally {
-                refreshingRegions = false
-            }
+    fun saveStorefrontIfValid(value: String, wrapperRegions: List<String>?) {
+        val normalized = value.trim().lowercase()
+        if (storefrontErrorFor(normalized, wrapperRegions) == null) {
+            prefs.storefront = normalized
         }
     }
 
     fun checkServer() {
-        if (regionRequestBusy) return
+        if (serverRequestBusy) return
         val normalized = SourceStatus.normalizeBaseUrl(baseUrl)
         if (normalized == null) {
-            saveError = "服务器地址无效。请输入完整的 HTTP(S) 地址，不要包含账号、查询参数或片段。"
+            saveError = AppText.get(R.string.settings_server_invalid)
             return
         }
-        val requestedStorefront = storefront.trim().lowercase()
-        if (!requestedStorefront.matches(Regex("[a-z]{2}"))) {
-            saveError = "Apple Music 地区必须是两位英文字母代码，例如 ca、tr 或 jp。"
-            return
-        }
+        val requestGeneration = ++serverRequestGeneration
         saveError = null
-        refreshMessage = null
         wrapperStatus = null
         wrapperError = null
-        storefrontError = null
         neteaseCapabilities = null
         neteaseError = null
         checkedAddress = null
         checking = true
         scope.launch {
             try {
-                val result = app.appleRegions.refresh(normalized)
-                val status = result.wrapper.getOrNull()
+                val statusResult = sourceResult { SourceStatus.wrapper(app.api.client, normalized) }
+                val status = statusResult.getOrNull()
                 wrapperStatus = status
                 if (status == null) {
-                    wrapperError = result.wrapper.exceptionOrNull()?.message ?: "无法读取 /status"
+                    wrapperError = statusResult.exceptionOrNull()?.message ?: AppText.get(R.string.settings_status_unreadable)
                     return@launch
                 }
                 if (!status.serverReachable || status.httpCode !in 200..299) {
-                    wrapperError = "此地址未返回有效的 Fantastic /status。"
+                    wrapperError = AppText.get(R.string.settings_status_invalid)
                     return@launch
                 }
-                result.storefronts.fold(
-                    onSuccess = { available ->
-                        if (available.none { it.id == requestedStorefront }) {
-                            storefrontError = "地区 $requestedStorefront 不在此服务器的 AM 列表中；未保存服务器或地区。"
-                        } else {
-                            checkedAddress = normalized
-                            prefs.baseUrl = normalized
-                            prefs.storefront = requestedStorefront
-                            storefrontDraft = requestedStorefront
-                            storefrontEdited = false
+                prefs.baseUrl = normalized
+                checkedAddress = normalized
+                app.appleRegions.refreshAfterStatusInBackground(normalized, status) { refreshResult ->
+                    scope.launch regionsUi@ {
+                        if (SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized) return@regionsUi
+                        if (serverRequestGeneration == requestGeneration) {
+                            refreshResult.exceptionOrNull()?.let {
+                                saveError = AppText.get(R.string.settings_regions_refresh_error, it.message ?: AppText.get(R.string.settings_unknown_error))
+                            }
                         }
-                    },
-                    onFailure = { storefrontError = it.message ?: "无法读取 Apple Music 地区列表" },
-                )
-                sourceResult { app.netease.capabilities(normalized) }.fold(
-                    onSuccess = { neteaseCapabilities = it },
-                    onFailure = { neteaseError = it.message ?: "无法读取 NetEase capabilities" },
-                )
+                        if (storefrontEdited) {
+                            val supported = app.appleRegions.state.value.entries[normalized]?.wrapperRegions
+                            saveStorefrontIfValid(storefrontDraft, supported)
+                        }
+                    }
+                    val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
+                    scope.launch capabilitiesUi@ {
+                        if (serverRequestGeneration != requestGeneration ||
+                            SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized
+                        ) return@capabilitiesUi
+                        capabilitiesResult.fold(
+                            onSuccess = { neteaseCapabilities = it },
+                            onFailure = { neteaseError = it.message ?: AppText.get(R.string.settings_capabilities_unreadable) },
+                        )
+                    }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                saveError = error.message ?: "服务器检查失败，未保存设置。"
+                saveError = error.message ?: AppText.get(R.string.settings_check_failed)
             } finally {
                 checking = false
             }
@@ -250,8 +200,12 @@ fun SettingsScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("设置") },
-                    actions = { TextButton(onClick = ::closeSettings, enabled = !checking) { Text("完成") } },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = AppText.get(R.string.settings_close))
+                        }
+                    },
+                    title = { Text(AppText.get(R.string.settings_title)) },
                 )
             },
         ) { innerPadding ->
@@ -260,129 +214,129 @@ fun SettingsScreen(
                 contentPadding = innerPadding,
             ) {
                 item {
-                    Md3SectionHeader("服务器")
+                    Md3SectionHeader(AppText.get(R.string.settings_language))
+                    Md3PreferenceRow(
+                        title = AppText.get(R.string.settings_language),
+                        summary = AppLanguages.label(selectedLanguage),
+                        onClick = { choicePanel = SettingsChoicePanel.Language },
+                    )
+                    Text(AppText.get(R.string.settings_language_summary),
+                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Md3SectionHeader(AppText.get(R.string.settings_server))
                     OutlinedTextField(
                         value = baseUrl,
-                        onValueChange = { baseUrl = it; saveError = null },
-                        label = { Text("Fantastic 服务器地址") },
+                        onValueChange = {
+                            baseUrl = it
+                            saveError = if (SourceStatus.normalizeBaseUrl(it) == null) {
+                                AppText.get(R.string.settings_server_invalid)
+                            } else null
+                        },
+                        label = { Text(AppText.get(R.string.settings_server_address)) },
                         singleLine = true,
                         enabled = !checking,
+                        isError = saveError != null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                         supportingText = if (baseUrl.trim().startsWith("http://", ignoreCase = true)) {
-                            { Text("HTTP 是明文传输，只建议在局域网内使用。检查会请求此地址的 /status、AM 地区与网易能力。") }
+                            { Text(AppText.get(R.string.settings_http_warning)) }
                         } else null,
                     )
                     OutlinedTextField(
                         value = storefront,
-                        onValueChange = { storefrontDraft = it; storefrontEdited = true; saveError = null },
-                        label = { Text("Apple Music 地区（默认 ca）") },
+                        onValueChange = {
+                            storefrontDraft = it
+                            storefrontEdited = true
+                            saveStorefrontIfValid(it, cachedWrapper)
+                        },
+                        label = { Text(AppText.get(R.string.settings_apple_region)) },
                         singleLine = true,
                         enabled = !checking,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        isError = storefrontValidationError != null,
+                        supportingText = if (storefrontValidationError != null) {
+                            { Text(storefrontValidationError) }
+                        } else null,
                     )
-                    TextButton(
-                        onClick = ::refreshRegions,
-                        enabled = addressMatchesSaved && !regionRequestBusy,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    ) { Text(if (refreshingRegions) "正在刷新…" else "刷新 AM 地区") }
-                    if (!addressMatchesSaved) StatusMessage("请先检查并保存服务器，再刷新地区")
-                    refreshMessage?.let { StatusMessage(it) }
                     regions.persistenceError?.let { StatusMessage(it, isError = true) }
-                    val cachedStorefronts = regionEntry?.storefronts
-                    if (cachedStorefronts == null) StatusMessage(if (regions.loading) "正在读取地区…" else "地区信息尚未获取")
-                    else StatusMessage("当前服务器 AM 地区 (${cachedStorefronts.size})：${cachedStorefronts.joinToString { "${it.id} ${it.name}" }}")
-                    val cachedWrapper = regionEntry?.wrapperRegions
-                    StatusMessage("缓存的 wrapper 支持地区：${cachedWrapper?.joinToString()?.ifEmpty { "无" } ?: "未知"}")
-                    regionEntry?.storefrontError?.let { StatusMessage("AM 地区：$it", isError = true) }
-                    regionEntry?.wrapperError?.let { StatusMessage("wrapper 地区：$it", isError = true) }
-                    if (regionEntry?.storefrontError != null || regionEntry?.wrapperError != null) {
-                        StatusMessage(if (cachedStorefronts != null || cachedWrapper != null) "刷新失败，继续使用已缓存地区" else "地区信息尚未获取", isError = true)
-                        if (regionEntry?.wrapperError != null && cachedWrapper != null) StatusMessage("wrapper 支持信息来自上次成功获取")
+                    StatusMessage(AppText.get(R.string.settings_cached_regions, cachedWrapper?.joinToString()?.ifEmpty { AppText.get(R.string.settings_none) } ?: AppText.get(R.string.settings_unknown)))
+                    regionEntry?.wrapperError?.let { StatusMessage(AppText.get(R.string.settings_wrapper_region, it), isError = true) }
+                    if (regionEntry?.wrapperError != null) {
+                        StatusMessage(if (cachedWrapper != null) AppText.get(R.string.settings_region_refresh_failed) else AppText.get(R.string.settings_region_not_loaded), isError = true)
+                        if (cachedWrapper != null) StatusMessage(AppText.get(R.string.settings_wrapper_cached))
                     }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = ::checkServer, enabled = !regionRequestBusy) {
-                            Text(if (checking) "正在检查…" else "检查并保存服务器")
+                        TextButton(onClick = ::checkServer, enabled = !serverRequestBusy) {
+                            Text(if (checking) AppText.get(R.string.settings_checking) else AppText.get(R.string.settings_check_save))
                         }
                         if (checking) CircularProgressIndicator(Modifier.size(20.dp))
                         Spacer(Modifier.weight(1f))
-                        Text("只访问填写的 Fantastic 地址，不发送凭据。", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text(AppText.get(R.string.settings_credentials_notice), color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     saveError?.let { StatusMessage(it, isError = true) }
-                    checkedAddress?.let { StatusMessage("检查地址：$it") }
+                    checkedAddress?.let { StatusMessage(AppText.get(R.string.settings_saved_server, it)) }
                     wrapperStatus?.let { status ->
-                        StatusMessage("Fantastic ${if (status.serverReachable) "可达" else "状态未知"}（HTTP ${status.httpCode}）；Apple wrapper ${if (status.available) "可用" else "不可用"}：${status.message}")
-                        StatusMessage("本次 wrapper 报告地区：${status.regions.joinToString().ifEmpty { "服务器未报告地区" }}")
+                        StatusMessage(AppText.get(R.string.settings_status_summary, AppText.get(if (status.serverReachable) R.string.settings_reachable else R.string.settings_status_unknown), status.httpCode, AppText.get(if (status.available) R.string.settings_available else R.string.settings_unavailable), status.message))
                     }
                     wrapperError?.let {
-                        StatusMessage("无法读取此 Fantastic 服务器的 /status：$it。请确认地址、网络及服务器是否允许客户端访问。", isError = true)
-                    }
-                    storefrontError?.let {
-                        StatusMessage("无法验证 Apple 地区：$it。请确认该服务器提供 /amp/v1/storefronts。", isError = true)
+                        StatusMessage(AppText.get(R.string.settings_status_error, it), isError = true)
                     }
                     neteaseCapabilities?.let { capabilities ->
                         StatusMessage(
-                            if (capabilities.enabled) "NetEase adapter：服务器已启用；能力档位：${capabilities.qualities.joinToString { it.displayName.ifBlank { it.quality } }.ifEmpty { "服务器未报告" }}"
-                            else "NetEase adapter：服务器未启用。",
+                            if (capabilities.enabled) AppText.get(R.string.settings_adapter_enabled, capabilities.qualities.joinToString { it.displayName.ifBlank { it.quality } }.ifEmpty { AppText.get(R.string.settings_server_not_reported) })
+                            else AppText.get(R.string.settings_adapter_disabled),
                             isError = !capabilities.enabled,
                         )
                     }
                     neteaseError?.let {
-                        StatusMessage("无法读取 NetEase capabilities：$it。请使用包含 /ncm/capabilities 的 Fantastic 服务器版本。", isError = true)
-                    }
-                    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-                        Text(
-                            "NetEase 登录态（如需）仅由服务器管理员通过 FANTASTIC_NCM_COOKIE 或 --ncm-cookie 配置；此应用不收集或发送 Cookie。",
-                            Modifier.padding(16.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        StatusMessage(AppText.get(R.string.settings_capabilities_error, it), isError = true)
                     }
 
-                    Md3SectionHeader("字体字重")
-                    FontWeightPreference("正文", fontWeights.body, 400) {
+                    Md3SectionHeader(AppText.get(R.string.settings_font_weights))
+                    FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
                         prefs.fontWeights = prefs.fontWeights.copy(body = it)
                     }
-                    FontWeightPreference("标题", fontWeights.title, 600) {
+                    FontWeightPreference(AppText.get(R.string.settings_heading), fontWeights.title, 600) {
                         prefs.fontWeights = prefs.fontWeights.copy(title = it)
                     }
-                    FontWeightPreference("歌词", fontWeights.lyrics, 700) {
+                    FontWeightPreference(AppText.get(R.string.settings_lyrics), fontWeights.lyrics, 700) {
                         prefs.fontWeights = prefs.fontWeights.copy(lyrics = it)
                     }
                     Text(
-                        "100–900，数值越大越粗。松手保存并生效，重启后保留；恢复默认沿用各处原样式。静态或系统字体按可用字重匹配。",
+                        AppText.get(R.string.settings_weights_notice),
                         Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    Md3SectionHeader("资料库")
+                    Md3SectionHeader(AppText.get(R.string.settings_library))
                     Md3PreferenceRow(
-                        title = "显示音源来源",
-                        summary = "在资料库专辑和歌曲中显示 Apple Music、QQ 音乐或网易云音乐",
+                        title = AppText.get(R.string.settings_show_sources),
+                        summary = AppText.get(R.string.settings_sources_summary),
                         trailing = { Switch(checked = showLibrarySources, onCheckedChange = onShowLibrarySourcesChange) },
                     )
 
-                    Md3SectionHeader("播放")
-                    QualityPreference(SettingsChoicePanel.QQ.title, Prefs.QQ_QUALITIES.firstOrNull { it.first == qqQuality }?.second.orEmpty()) {
+                    Md3SectionHeader(AppText.get(R.string.settings_playback))
+                    QualityPreference(SettingsChoicePanel.QQ.title, Prefs.QQ_QUALITIES.firstOrNull { it.id == qqQuality }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.QQ
                     }
-                    QualityPreference(SettingsChoicePanel.Netease.title, Prefs.NETEASE_QUALITIES.firstOrNull { it.first == neteaseQuality }?.second.orEmpty()) {
+                    QualityPreference(SettingsChoicePanel.Netease.title, Prefs.NETEASE_QUALITIES.firstOrNull { it.id == neteaseQuality }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.Netease
                     }
-                    QualityPreference(SettingsChoicePanel.AppleWifi.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.first == appleWifiQuality }?.second.orEmpty()) {
+                    QualityPreference(SettingsChoicePanel.AppleWifi.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleWifiQuality }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.AppleWifi
                     }
-                    QualityPreference(SettingsChoicePanel.AppleCellular.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.first == appleCellularQuality }?.second.orEmpty()) {
+                    QualityPreference(SettingsChoicePanel.AppleCellular.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleCellularQuality }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.AppleCellular
                     }
-                    QualityPreference(SettingsChoicePanel.Spatial.title, Prefs.APPLE_SPATIALS.firstOrNull { it.first == appleSpatial }?.second.orEmpty()) {
+                    QualityPreference(SettingsChoicePanel.Spatial.title, Prefs.APPLE_SPATIALS.firstOrNull { it.id == appleSpatial }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.Spatial
                     }
-                    QualityPreference(SettingsChoicePanel.Transition.title, Prefs.APPLE_TRANSITIONS.firstOrNull { it.first == appleTransition }?.second.orEmpty()) {
+                    QualityPreference(SettingsChoicePanel.Transition.title, Prefs.APPLE_TRANSITIONS.firstOrNull { it.id == appleTransition }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.Transition
                     }
                     Md3PreferenceRow(
@@ -391,45 +345,84 @@ fun SettingsScreen(
                         onClick = { choicePanel = SettingsChoicePanel.PlaybackCache },
                     )
 
-                    Md3SectionHeader("下载")
-                    QualityPreference(SettingsChoicePanel.AppleDownload.title, Prefs.APPLE_QUALITIES.firstOrNull { it.first == appleDownloadQuality }?.second.orEmpty()) {
+                    Md3SectionHeader(AppText.get(R.string.settings_downloads))
+                    QualityPreference(SettingsChoicePanel.AppleDownload.title, Prefs.APPLE_QUALITIES.firstOrNull { it.id == appleDownloadQuality }?.label.orEmpty()) {
                         choicePanel = SettingsChoicePanel.AppleDownload
                     }
 
-                    Md3SectionHeader("歌词")
+                    Md3SectionHeader(AppText.get(R.string.settings_lyrics))
+                    Md3PreferenceRow(
+                        title = AppText.get(R.string.settings_lyric_blur),
+                        summary = AppText.get(if (lyricBlurSupported) R.string.settings_lyric_blur_summary else R.string.settings_lyric_blur_android_requirement),
+                        trailing = {
+                            Switch(
+                                checked = lyricBlur.enabled,
+                                onCheckedChange = { prefs.lyricBlur = prefs.lyricBlur.copy(enabled = it) },
+                                enabled = lyricBlurSupported,
+                            )
+                        },
+                    )
+                    LyricBlurOffsetPreference(
+                        value = lyricBlur.radiusOffsetPx,
+                        enabled = lyricBlurSupported && lyricBlur.enabled,
+                    ) {
+                        prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
+                    }
                     OutlinedTextField(
                         value = appleLyricsLanguage,
-                        onValueChange = { appleLyricsLanguage = it; lyricsLanguageError = false },
-                        label = { Text("Apple Music 歌词语言") },
+                        onValueChange = {
+                            appleLyricsLanguage = it
+                            val language = it.trim().ifEmpty { defaultLyricsOptions.language }
+                            lyricsLanguageError = !isValidAppleLyricsTag(language)
+                            if (!lyricsLanguageError) {
+                                val options = prefs.appleLyricsOptions.copy(language = language)
+                                if (options != prefs.appleLyricsOptions) {
+                                    prefs.appleLyricsOptions = options
+                                    lyrics.onAppleLyricsOptionsChanged()
+                                }
+                            }
+                        },
+                        label = { Text(AppText.get(R.string.settings_lyrics_language)) },
                         singleLine = true,
                         placeholder = { Text(defaultLyricsOptions.language) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                         isError = lyricsLanguageError,
                         supportingText = if (lyricsLanguageError) {
-                            { Text("请输入最多 35 个字母、数字或连字符，例如 ${defaultLyricsOptions.language}。") }
+                            { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.language)) }
                         } else null,
                     )
                     OutlinedTextField(
                         value = appleLyricsScript,
-                        onValueChange = { appleLyricsScript = it; lyricsScriptError = false },
-                        label = { Text("Apple Music 音译字形（script）") },
+                        onValueChange = {
+                            appleLyricsScript = it
+                            val script = it.trim().ifEmpty { defaultLyricsOptions.script }
+                            lyricsScriptError = !isValidAppleLyricsTag(script)
+                            if (!lyricsScriptError) {
+                                val options = prefs.appleLyricsOptions.copy(script = script)
+                                if (options != prefs.appleLyricsOptions) {
+                                    prefs.appleLyricsOptions = options
+                                    lyrics.onAppleLyricsOptionsChanged()
+                                }
+                            }
+                        },
+                        label = { Text(AppText.get(R.string.settings_lyrics_script)) },
                         singleLine = true,
                         placeholder = { Text(defaultLyricsOptions.script) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                         isError = lyricsScriptError,
                         supportingText = if (lyricsScriptError) {
-                            { Text("请输入最多 35 个字母、数字或连字符，例如 ${defaultLyricsOptions.script}。") }
+                            { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.script)) }
                         } else null,
                     )
 
-                    Md3SectionHeader("诊断")
-                    val report = "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})\n" + diag.ifEmpty { "还没有播放过歌曲" }
+                    Md3SectionHeader(AppText.get(R.string.settings_diagnostics))
+                    val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) + diag.ifEmpty { AppText.get(R.string.settings_no_playback) }
                     OutlinedCard(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clickable {
                             clipboard.setText(AnnotatedString(report))
                         },
                     ) {
-                        Text("歌词诊断（点按复制完整版本、GIT_SHA 和当前诊断）", Modifier.padding(16.dp),
+                        Text(AppText.get(R.string.settings_diagnostics_copy), Modifier.padding(16.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         Text(report, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                             style = MaterialTheme.typography.bodySmall)
@@ -439,16 +432,18 @@ fun SettingsScreen(
             }
         }
     } else {
-        val options = when (panel) {
+        val options: List<QualityOption> = when (panel) {
+            SettingsChoicePanel.Language -> emptyList()
             SettingsChoicePanel.QQ -> Prefs.QQ_QUALITIES
             SettingsChoicePanel.Netease -> Prefs.NETEASE_QUALITIES
             SettingsChoicePanel.AppleWifi, SettingsChoicePanel.AppleCellular -> Prefs.APPLE_PLAYBACK_QUALITIES
             SettingsChoicePanel.AppleDownload -> Prefs.APPLE_QUALITIES
             SettingsChoicePanel.Spatial -> Prefs.APPLE_SPATIALS
             SettingsChoicePanel.Transition -> Prefs.APPLE_TRANSITIONS
-            SettingsChoicePanel.PlaybackCache -> PlaybackCacheLimit.entries.map { it.id to it.label }
+            SettingsChoicePanel.PlaybackCache -> PlaybackCacheLimit.entries.map { QualityOption(it.id, it.labelRes) }
         }
         val selected = when (panel) {
+            SettingsChoicePanel.Language -> selectedLanguage.tag
             SettingsChoicePanel.QQ -> qqQuality
             SettingsChoicePanel.Netease -> neteaseQuality
             SettingsChoicePanel.AppleWifi -> appleWifiQuality
@@ -460,13 +455,35 @@ fun SettingsScreen(
         }
         val select: (String) -> Unit = { value ->
             when (panel) {
-                SettingsChoicePanel.QQ -> qqQuality = value
-                SettingsChoicePanel.Netease -> neteaseQuality = value
-                SettingsChoicePanel.AppleWifi -> appleWifiQuality = value
-                SettingsChoicePanel.AppleCellular -> appleCellularQuality = value
-                SettingsChoicePanel.AppleDownload -> appleDownloadQuality = value
-                SettingsChoicePanel.Spatial -> appleSpatial = value
-                SettingsChoicePanel.Transition -> appleTransition = value
+                SettingsChoicePanel.Language -> AppLanguages.select(activity, AppLanguage.entries.first { it.tag == value })
+                SettingsChoicePanel.QQ -> {
+                    qqQuality = value
+                    prefs.qqQuality = value
+                }
+                SettingsChoicePanel.Netease -> {
+                    neteaseQuality = value
+                    prefs.neteaseQuality = value
+                }
+                SettingsChoicePanel.AppleWifi -> {
+                    appleWifiQuality = value
+                    prefs.appleWifiQuality = value
+                }
+                SettingsChoicePanel.AppleCellular -> {
+                    appleCellularQuality = value
+                    prefs.appleCellularQuality = value
+                }
+                SettingsChoicePanel.AppleDownload -> {
+                    appleDownloadQuality = value
+                    prefs.appleQuality = value
+                }
+                SettingsChoicePanel.Spatial -> {
+                    appleSpatial = value
+                    prefs.appleSpatial = value
+                }
+                SettingsChoicePanel.Transition -> {
+                    appleTransition = value
+                    prefs.appleTransition = value
+                }
                 SettingsChoicePanel.PlaybackCache -> {
                     val limit = PlaybackCacheLimit.entries.first { it.id == value }
                     app.playbackCache.setLimit(limit)
@@ -479,7 +496,7 @@ fun SettingsScreen(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = { choicePanel = null }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回设置")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = AppText.get(R.string.settings_back))
                         }
                     },
                     title = { Text(panel.title) },
@@ -488,7 +505,18 @@ fun SettingsScreen(
         ) { innerPadding ->
             LazyColumn(Modifier.fillMaxSize(), contentPadding = innerPadding) {
                 item {
-                    options.forEach { (id, label) ->
+                    if (panel == SettingsChoicePanel.Language) {
+                        AppLanguage.entries.forEach { language ->
+                            Md3PreferenceRow(
+                                title = AppLanguages.label(language),
+                                onClick = { select(language.tag) },
+                                trailing = { RadioButton(selected = selected == language.tag, onClick = null) },
+                            )
+                        }
+                    }
+                    options.forEach { option ->
+                        val id = option.id
+                        val label = option.label
                         Md3PreferenceRow(
                             title = label,
                             onClick = { select(id) },
@@ -497,7 +525,7 @@ fun SettingsScreen(
                     }
                     if (panel == SettingsChoicePanel.PlaybackCache) {
                         Text(
-                            "播放时缓存整首歌曲。空间不足时先清理最久未播放的歌曲。",
+                            AppText.get(R.string.settings_cache_summary),
                             Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -506,13 +534,19 @@ fun SettingsScreen(
                     if (panel == SettingsChoicePanel.Transition && appleTransition == "crossfade") {
                         OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                             Column(Modifier.padding(16.dp)) {
-                                Text("交叉淡化时长", style = MaterialTheme.typography.labelLarge,
+                                Text(AppText.get(R.string.settings_crossfade_duration), style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    TextButton(onClick = { appleCrossfade = (appleCrossfade - 1).coerceAtLeast(1) }, enabled = appleCrossfade > 1) { Text("−") }
-                                    Text("$appleCrossfade 秒")
-                                    TextButton(onClick = { appleCrossfade = (appleCrossfade + 1).coerceAtMost(12) }, enabled = appleCrossfade < 12) { Text("+") }
+                                    TextButton(onClick = {
+                                        appleCrossfade = (appleCrossfade - 1).coerceAtLeast(1)
+                                        prefs.appleCrossfade = appleCrossfade
+                                    }, enabled = appleCrossfade > 1) { Text("−") }
+                                    Text(AppText.quantity(R.plurals.settings_seconds, appleCrossfade, appleCrossfade))
+                                    TextButton(onClick = {
+                                        appleCrossfade = (appleCrossfade + 1).coerceAtMost(12)
+                                        prefs.appleCrossfade = appleCrossfade
+                                    }, enabled = appleCrossfade < 12) { Text("+") }
                                 }
                             }
                         }
@@ -533,26 +567,54 @@ private suspend fun <T> sourceResult(block: suspend () -> T): Result<T> = try {
     Result.failure(e)
 }
 
+private fun storefrontErrorFor(value: String, wrapperRegions: List<String>?): String? = when {
+    !value.matches(Regex("[a-z]{2}")) ->
+        AppText.get(R.string.settings_region_format)
+    wrapperRegions != null && value !in wrapperRegions ->
+        AppText.get(R.string.settings_region_unsupported, value)
+    else -> null
+}
+
 @Composable
 private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, onChange: (Int) -> Unit) {
-    var draft by remember(value) { mutableFloatStateOf((if (value == 0) initialWeight else value).toFloat()) }
-    var dragging by remember(value) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text(if (value == 0 && !dragging) "默认" else draft.roundToInt().toString(),
+            Text(if (value == 0) AppText.get(R.string.settings_default) else value.toString(),
                 style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { onChange(0) }, enabled = value != 0) { Text("恢复默认") }
+            TextButton(onClick = { onChange(0) }, enabled = value != 0) { Text(AppText.get(R.string.settings_reset)) }
         }
         Slider(
-            value = draft,
-            onValueChange = { draft = it; dragging = true },
-            onValueChangeFinished = {
-                onChange(draft.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX))
-                dragging = false
-            },
+            value = (if (value == 0) initialWeight else value).toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX)) },
             valueRange = FontWeights.MIN.toFloat()..FontWeights.MAX.toFloat(),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${title}字重" },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_weight_description, title) },
+        )
+    }
+}
+
+@Composable
+private fun LyricBlurOffsetPreference(value: Int, enabled: Boolean, onChange: (Int) -> Unit) {
+    var offset by remember(value, enabled) { mutableIntStateOf(value) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(AppText.get(R.string.settings_lyric_blur_offset), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text("$offset px", style = MaterialTheme.typography.bodyMedium)
+            TextButton(
+                onClick = { offset = 0; onChange(0) },
+                enabled = enabled && offset != 0,
+            ) { Text(AppText.get(R.string.settings_reset)) }
+        }
+        Slider(
+            value = offset.toFloat(),
+            onValueChange = {
+                offset = it.roundToInt().coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET)
+            },
+            onValueChangeFinished = { if (enabled) onChange(offset) },
+            enabled = enabled,
+            valueRange = LyricBlurOptions.MIN_OFFSET.toFloat()..LyricBlurOptions.MAX_OFFSET.toFloat(),
+            steps = LyricBlurOptions.MAX_OFFSET - LyricBlurOptions.MIN_OFFSET - 1,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_lyric_blur_offset_a11y) }
         )
     }
 }
@@ -569,22 +631,25 @@ private fun StatusMessage(message: String, isError: Boolean = false) {
     }
 }
 
-private enum class SettingsChoicePanel(val title: String) {
-    QQ("QQ 音乐音质"),
-    Netease("网易云音质"),
-    AppleWifi("Apple Music · Wi-Fi 音质"),
-    AppleCellular("Apple Music · 蜂窝网络音质"),
-    AppleDownload("Apple Music · 下载音质"),
-    Spatial("Apple Music · 全景声偏好"),
-    Transition("Apple Music · 曲目切换"),
-    PlaybackCache("播放缓存上限"),
+private enum class SettingsChoicePanel(val titleRes: Int) {
+    Language(R.string.settings_language),
+    QQ(R.string.settings_quality_qq),
+    Netease(R.string.settings_quality_netease),
+    AppleWifi(R.string.settings_quality_wifi),
+    AppleCellular(R.string.settings_quality_cellular),
+    AppleDownload(R.string.settings_quality_download),
+    Spatial(R.string.settings_spatial),
+    Transition(R.string.settings_transition),
+    PlaybackCache(R.string.settings_cache_limit);
+
+    val title: String get() = AppText.get(titleRes)
 }
 
 @Composable
 private fun QualityPreference(title: String, selectedLabel: String, onExpand: () -> Unit) {
     Md3PreferenceRow(
         title = title,
-        summary = selectedLabel.ifBlank { "选择偏好" },
+        summary = selectedLabel.ifBlank { AppText.get(R.string.settings_choose) },
         onClick = onExpand,
     )
 }

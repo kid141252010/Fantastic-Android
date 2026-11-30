@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.ui.player
 
+import io.github.kid141252010.fantastic.R
+import androidx.compose.ui.res.stringResource
+
 import androidx.core.graphics.PathParser
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.foundation.Canvas
@@ -54,7 +57,7 @@ internal fun LyricsAnnotationLauncher(
     Box(modifier) {
         HeaderAction(
             symbol = PlayerSymbol.Translations,
-            description = "歌词翻译与发音",
+            description = stringResource(R.string.player_lyrics_annotations),
             padding = PaddingValues(start = 32.dp, end = 10.dp, top = 10.dp),
             tint = PlayerSecondary,
             checked = active,
@@ -68,13 +71,13 @@ internal fun LyricsAnnotationLauncher(
                 val shape = RoundedCornerShape(10.dp)
                 Column(Modifier.width(IntrinsicSize.Max).shadow(2.5.dp, shape).clip(shape).background(Color(0xCC000000))) {
                     val showReading = pronunciationAvailable && pronunciation
-                    AnnotationRow(if (showReading) "隐藏发音" else "显示发音", true, showReading, pronunciationAvailable) {
+                    AnnotationRow(if (showReading) stringResource(R.string.player_hide_pronunciation) else stringResource(R.string.player_show_pronunciation), true, showReading, pronunciationAvailable) {
                         onPronunciationChange(!pronunciation)
                         onExpandedChange(false)
                     }
                     Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(alpha = .4f)))
                     val showTranslation = translationAvailable && translation
-                    AnnotationRow(if (showTranslation) "隐藏翻译" else "显示翻译", false, showTranslation, translationAvailable) {
+                    AnnotationRow(if (showTranslation) stringResource(R.string.player_hide_translation) else stringResource(R.string.player_show_translation), false, showTranslation, translationAvailable) {
                         onTranslationChange(!translation)
                         onExpandedChange(false)
                     }

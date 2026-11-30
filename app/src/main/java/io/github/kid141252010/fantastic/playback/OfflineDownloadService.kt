@@ -1,4 +1,7 @@
 package io.github.kid141252010.fantastic.playback
+import android.content.Context
+import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.localization.AppLanguages
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,15 +30,19 @@ class OfflineDownloadService : Service() {
     private var startId = 0
     private val notifications get() = getSystemService(NotificationManager::class.java)
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguages.wrap(newBase))
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         this.startId = startId
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "音乐下载", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, BackendText.downloadNotificationChannel, NotificationManager.IMPORTANCE_LOW))
         try {
             ServiceCompat.startForeground(this, NOTIFICATION, notification(null), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (_: IllegalStateException) {
-            downloads.failQueued("系统未允许在后台启动下载")
+            downloads.failQueued(BackendText.systemBackgroundDownloadBlocked)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -58,8 +65,8 @@ class OfflineDownloadService : Service() {
 
     private fun notification(active: OfflineDownload?): Notification = NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle(active?.track?.title ?: "音乐下载")
-        .setContentText(active?.let { "正在下载到此设备" } ?: "正在准备下载")
+        .setContentTitle(active?.track?.title ?: BackendText.downloadNotificationChannel)
+        .setContentText(active?.let { BackendText.downloadToDevice } ?: BackendText.downloadPreparing)
         .setProgress(100, active?.percent ?: 0, active?.percent == null)
         .setOngoing(true).setOnlyAlertOnce(true)
         .setContentIntent(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java),
@@ -67,7 +74,7 @@ class OfflineDownloadService : Service() {
         .build()
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        downloads.failQueued("系统暂停了后台下载，请打开应用后重试")
+        downloads.failQueued(BackendText.systemBackgroundDownloadPaused)
         stopSelf(startId)
     }
 

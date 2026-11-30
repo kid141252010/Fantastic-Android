@@ -1,5 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,14 +51,17 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
-import io.github.kid141252010.fantastic.ui.theme.appAccentColors
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 
 // Apple Music Android 7.0.0/1614: the page palette is local, not a settings/player theme.
@@ -85,8 +93,8 @@ internal fun AmSongRow(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
-    queueSwipeLabel: String? = null,
-    onQueueSwipe: (() -> Unit)? = null,
+    queueSwipeActions: List<QueueInsertion> = emptyList(),
+    onQueueSwipe: ((QueueInsertion) -> Unit)? = null,
     showDivider: Boolean = true,
 ) {
     val numbered = style == AmSongRowStyle.AlbumNumbered
@@ -120,18 +128,17 @@ internal fun AmSongRow(
         else -> 80.dp
     }
     val label = amLabelColor()
-    val accent = appAccentColors()
     val secondary = if (style == AmSongRowStyle.Library || chart) Color(0xFF8E8E93) else amSecondaryLabelColor()
     val titleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp,
         fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified).withUserFontWeight(defaultWeight = 400)
     val subtitleStyle = MaterialTheme.typography.bodySmall.copy(fontSize = if (search) 13.sp else 12.sp,
         fontWeight = FontWeight.Normal, lineHeight = TextUnit.Unspecified).withUserFontWeight(defaultWeight = 400)
-    MediaRowInteraction(modifier, playing, onClick, queueSwipeLabel, onQueueSwipe) { rowModifier ->
+    MediaRowInteraction(modifier, playing, onClick, queueSwipeActions, onQueueSwipe) { rowModifier ->
         Box(rowModifier.background(amPageBackground())) {
             Row(Modifier.fillMaxWidth().heightIn(min = if (numbered) 48.dp else artworkSize + verticalPadding * 2)
                 .padding(end = endPadding), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                    if (favorite) Icon(Icons.Rounded.Star, "喜爱", Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
+                    if (favorite) Icon(Icons.Rounded.Star, stringResource(R.string.player_favorite), Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
                 }
                 if (numbered) {
                     Text(trackNumber.orEmpty(), Modifier.widthIn(min = 24.dp), color = secondary,
@@ -151,7 +158,7 @@ internal fun AmSongRow(
                 Spacer(Modifier.width(gap))
                 Column(Modifier.weight(1f).padding(end = 16.dp)
                     .then(if (chart) Modifier.padding(top = 10.dp, bottom = 8.dp) else Modifier)) {
-                    Text(title, color = if (playing) accent.primary else label,
+                    Text(title, color = label,
                         style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!numbered && subtitle.isNotBlank()) {
                         Text(subtitle, Modifier.padding(top = if (chart) 4.dp else if (search) 2.dp else 0.dp,
@@ -179,7 +186,7 @@ internal fun AmSongRow(
 internal fun AmSongMoreButton(onClick: () -> Unit, enabled: Boolean = true) {
     val tint = amSecondaryLabelColor()
     Box(Modifier.size(28.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = "更多" }, contentAlignment = Alignment.Center) {
+        .semantics { contentDescription = AppText.get(R.string.player_more) }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(28.dp)) {
             val scale = size.width / 28f
             for (index in 0..2) {
@@ -198,17 +205,19 @@ internal fun AmCollectionHeader(
     caption: String,
     description: String,
     busy: Boolean,
+    subtitleSource: String = "",
     onSubtitle: (() -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
     onShuffle: (() -> Unit)? = null,
     onAction: (() -> Unit)? = null,
     actionLabel: String? = null,
     actionReady: Boolean = false,
+    onActionReady: (() -> Unit)? = null,
+    readyActionLabel: String? = null,
 ) {
     var expanded by rememberSaveable(title, description) { mutableStateOf(false) }
     val label = amLabelColor()
     val secondary = amSecondaryLabelColor()
-    val accent = appAccentColors()
     val onButton = amPageBackground()
     val buttonFill = if (MaterialTheme.colorScheme.background.luminance() < .5f) Color(0x3D767680) else Color(0x1F767680)
     val headingStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp,
@@ -220,10 +229,24 @@ internal fun AmCollectionHeader(
             .aspectRatio(1f), shape = RoundedCornerShape(10.dp))
         Text(title, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 15.dp),
             style = headingStyle, color = label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (subtitle.isNotBlank()) {
-            Text(subtitle, Modifier.padding(horizontal = 16.dp).then(if (onSubtitle == null) Modifier else
-                Modifier.clickable(enabled = !busy, role = Role.Button, onClick = onSubtitle)),
-                style = subtitleStyle, color = if (onSubtitle == null) label else accent.primary,
+        if (subtitle.isNotBlank() || subtitleSource.isNotBlank()) {
+            val subtitleText = remember(subtitle, subtitleSource, busy, onSubtitle) {
+                buildAnnotatedString {
+                    if (subtitle.isNotBlank()) {
+                        if (onSubtitle != null && !busy) {
+                            withLink(LinkAnnotation.Clickable(tag = "artist", linkInteractionListener = { onSubtitle() })) {
+                                append(subtitle)
+                            }
+                        } else append(subtitle)
+                    }
+                    if (subtitleSource.isNotBlank()) {
+                        if (subtitle.isNotBlank()) append(" · ")
+                        append(subtitleSource)
+                    }
+                }
+            }
+            Text(subtitleText, Modifier.padding(horizontal = 16.dp),
+                style = subtitleStyle, color = label,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (caption.isNotBlank()) Text(caption, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
@@ -238,7 +261,7 @@ internal fun AmCollectionHeader(
                         Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
                             .clickable(enabled = !busy, role = Role.Button, onClick = onShuffle),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Shuffle, "随机播放", tint = label)
+                            Icon(Icons.Rounded.Shuffle, stringResource(R.string.player_shuffle), tint = label)
                         }
                     }
                     Spacer(Modifier.width(16.dp))
@@ -250,7 +273,7 @@ internal fun AmCollectionHeader(
                             if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = onButton, strokeWidth = 2.dp)
                             else {
                                 Icon(Icons.Rounded.PlayArrow, null, tint = onButton)
-                                Text("播放", Modifier.padding(start = 5.dp), color = onButton,
+                                Text(stringResource(R.string.player_play), Modifier.padding(start = 5.dp), color = onButton,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp,
                                         lineHeight = TextUnit.Unspecified).withUserFontWeight())
                             }
@@ -258,13 +281,14 @@ internal fun AmCollectionHeader(
                     }
                     Spacer(Modifier.width(16.dp))
                     when {
-                        actionReady -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill),
+                        actionReady -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
+                            .clickable(enabled = !busy && onActionReady != null, role = Role.Button, onClick = { onActionReady?.invoke() }),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.DownloadDone, actionLabel ?: "已下载", tint = label)
+                            Icon(Icons.Rounded.DownloadDone, readyActionLabel ?: actionLabel ?: stringResource(R.string.player_downloaded), tint = label)
                         }
                         onAction != null -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
                             .clickable(enabled = !busy, role = Role.Button, onClick = onAction), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Download, actionLabel ?: "下载", tint = label)
+                            Icon(Icons.Rounded.Download, actionLabel ?: stringResource(R.string.player_download), tint = label)
                         }
                         else -> Spacer(Modifier.size(48.dp))
                     }

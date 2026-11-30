@@ -6,11 +6,14 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.localization.AppText
 
 internal data class QualityPresentation(
     val badgeLabel: String,
     val title: String,
     val lossless: Boolean,
+    val dolbyAtmos: Boolean,
 )
 
 /** Formats only the quality label and codec/format segments actually reported by playback. */
@@ -20,12 +23,42 @@ internal fun qualityPresentation(source: Source?, qualityLabel: String?, audioDe
     val codec = audioDetails?.substringBefore('·')?.trimEnd()
     val lossless = (title == "无损" || title == "高解析度无损") &&
         (codec == "PCM" || codec?.endsWith("（无损）") == true)
-    val badgeLabel = when (title) {
-        "无损", "高解析度无损" -> if (lossless) title else ""
-        "杜比全景声" -> ""
-        else -> if (source == Source.QQ || source == Source.Netease) title else ""
+    val dolbyAtmos = title == "杜比全景声"
+    val localizedTitle = when (title) {
+        "无损" -> AppText.get(R.string.quality_lossless)
+        "高解析度无损" -> AppText.get(R.string.quality_hires)
+        "杜比全景声" -> AppText.get(R.string.quality_atmos)
+        "空间音频" -> AppText.get(R.string.quality_spatial_audio)
+        else -> title
     }
-    return QualityPresentation(badgeLabel, title, lossless)
+    val badgeLabel = when (title) {
+        "无损", "高解析度无损" -> if (lossless) localizedTitle else ""
+        "杜比全景声" -> ""
+        else -> if (source == Source.QQ || source == Source.Netease) localizedTitle else ""
+    }
+    return QualityPresentation(badgeLabel, localizedTitle, lossless, dolbyAtmos)
+}
+
+/** Localize presentation only; cached format tokens and codec classification stay stable. */
+internal fun localizedAudioDetails(details: String?): String? = details?.split(" · ")?.joinToString(" · ") { part ->
+    when {
+        part.endsWith("（无损）") -> AppText.get(R.string.quality_codec_lossless, part.removeSuffix("（无损）"))
+        part.endsWith("（有损）") -> AppText.get(R.string.quality_codec_lossy, part.removeSuffix("（有损）"))
+        part == "未知" -> AppText.get(R.string.quality_unknown)
+        part == "采样率未知" -> AppText.get(R.string.quality_sample_unknown)
+        part == "位深未知" -> AppText.get(R.string.quality_bits_unknown)
+        part == "声道未知" -> AppText.get(R.string.quality_channels_unknown)
+        part.startsWith("声道 ") -> AppText.get(R.string.quality_channels, part.removePrefix("声道 "))
+        part == "码率未知" -> AppText.get(R.string.quality_bitrate_unknown)
+        part == "平均码率未知" -> AppText.get(R.string.quality_bitrate_average_unknown)
+        part == "峰值码率未知" -> AppText.get(R.string.quality_bitrate_peak_unknown)
+        part == "变体带宽未知" -> AppText.get(R.string.quality_variant_bandwidth_unknown)
+        part.startsWith("变体带宽 ") -> AppText.get(R.string.quality_variant_bandwidth, part.removePrefix("变体带宽 "))
+        part.startsWith("平均码率 ") -> AppText.get(R.string.quality_bitrate_average, part.removePrefix("平均码率 "))
+        part.startsWith("峰值码率 ") -> AppText.get(R.string.quality_bitrate_peak, part.removePrefix("峰值码率 "))
+        part.startsWith("码率 ") -> AppText.get(R.string.quality_bitrate, part.removePrefix("码率 "))
+        else -> part
+    }
 }
 
 /** Uses the selected sample format and codec metadata reported by Media3. */

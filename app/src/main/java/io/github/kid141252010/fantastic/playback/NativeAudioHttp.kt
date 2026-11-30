@@ -1,4 +1,8 @@
 package io.github.kid141252010.fantastic.playback
+import androidx.annotation.StringRes
+import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.localization.AppText
 
 import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
@@ -43,18 +47,19 @@ import okhttp3.Response
 internal const val AUDIO_LANES = 3
 private const val TAG = "FantasticAudio"
 
-internal enum class AudioStage(val label: String) {
-    Download("Fantastic 下载入口"), Play("Fantastic 播放入口"), Cdn("CDN 音源"),
+internal enum class AudioStage(@StringRes private val labelRes: Int) {
+    Download(R.string.backend_audio_stage_download), Play(R.string.backend_audio_stage_play), Cdn(R.string.backend_audio_stage_cdn);
+    val label: String get() = AppText.get(labelRes)
 }
 
 internal class AudioHttpFailure(val stage: AudioStage, val status: Int, val total: Long? = null) :
-    IOException("${stage.label}请求失败（HTTP $status）") {
+    IOException(BackendText.audioStageRequestFailed(stage.label, status)) {
     val shouldResolveAgain get() = stage == AudioStage.Cdn && status in setOf(401, 403, 404, 410)
     val rangeUnsupported get() = status == 400 || status == 405 || status == 501 || status == 416 && total == null
 }
 
-internal class AudioRangeRejected : IOException("音源不支持可核验的分段读取")
-internal class AudioChanged : IOException("音源内容已变化，需重新载入")
+internal class AudioRangeRejected : IOException(BackendText.audioRangeUnsupported)
+internal class AudioChanged : IOException(BackendText.audioChanged)
 
 internal data class AudioRange(val first: Long, val last: Long? = null) {
     init { require(first >= 0 && (last == null || last >= first)) }
@@ -72,7 +77,7 @@ internal data class AudioAddress(val url: HttpUrl, val source: Source, val stage
         }
         if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null ||
             stage == AudioStage.Cdn && (!allowed || !url.isHttps || url.port != 443)
-        ) throw IOException("音源重定向地址不受信任")
+        ) throw IOException(BackendText.audioRedirectUntrusted)
     }
 }
 
@@ -81,7 +86,7 @@ internal data class AudioObject(val address: AudioAddress, val size: Long, val e
 internal data class NativeSong(val source: Source, val id: String, val quality: String, val server: String) {
     fun route(stage: AudioStage): AudioAddress {
         require(stage != AudioStage.Cdn && source != Source.Apple && source.validSongId(id))
-        val base = SourceStatus.normalizeBaseUrl(server)?.toHttpUrl() ?: throw IOException("服务器地址无效")
+        val base = SourceStatus.normalizeBaseUrl(server)?.toHttpUrl() ?: throw IOException(BackendText.serverInvalid)
         val url = base.newBuilder().addPathSegment(source.mediaPrefix).addPathSegment("song").addPathSegment(id)
             .addPathSegment(if (stage == AudioStage.Play) "play" else "download").addQueryParameter("quality", quality).build()
         return AudioAddress(url, source, stage)
@@ -89,12 +94,12 @@ internal data class NativeSong(val source: Source, val id: String, val quality: 
 }
 
 internal fun NeteaseAudio.cdnAddress(): AudioAddress = AudioAddress(
-    url.toHttpUrlOrNull() ?: throw IOException("网易云音源地址无效"), Source.Netease, AudioStage.Cdn,
+    url.toHttpUrlOrNull() ?: throw IOException(BackendText.neteaseAudioUrlInvalid), Source.Netease, AudioStage.Cdn,
 ).also { it.validate() }
 
 internal suspend fun NeteaseApi.resolveAudio(song: NativeSong): NeteaseAudio =
     resolvePlay(song.id, song.quality, song.server).also {
-        if (it.quality.isBlank()) throw IOException("网易云播放入口未返回实际音质")
+        if (it.quality.isBlank()) throw IOException(BackendText.audioQualityMissing)
     }
 
 internal fun IOException.audioRetryable(): Boolean = when (this) {
@@ -142,7 +147,7 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                 val response = call.awaitHeaders(current.stage)
                 if (response.code in redirectCodes && etag == null) {
                     address = response.use {
-                        val next = it.header("Location")?.let(current.url::resolve) ?: throw IOException("音源重定向缺少地址")
+                        val next = it.header("Location")?.let(current.url::resolve) ?: throw IOException(BackendText.audioRedirectMissing)
                         val sameOrigin = next.scheme == current.url.scheme && next.host == current.url.host && next.port == current.url.port
                         AudioAddress(next, source, if (sameOrigin) current.stage else AudioStage.Cdn)
                     }
@@ -154,11 +159,11 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                             throw AudioHttpFailure(current.stage, response.code, size)
                         }
                         if (response.header("Content-Encoding")?.equals("identity", ignoreCase = true) == false) {
-                            throw IOException("音源未返回原始字节")
+                            throw IOException(BackendText.audioOriginalMissing)
                         }
-                        val body = response.body ?: throw IOException("音源响应为空")
+                        val body = response.body ?: throw IOException(BackendText.audioResponseEmpty)
                         val type = body.contentType()
-                        if (type?.type == "text" || type?.subtype?.endsWith("json") == true) throw IOException("音源未返回音频")
+                        if (type?.type == "text" || type?.subtype?.endsWith("json") == true) throw IOException(BackendText.audioNotReturned)
                         return AudioBody(call, response, current)
                     } catch (error: IOException) {
                         call.cancel()
@@ -167,7 +172,7 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                     }
                 }
             }
-            throw IOException("音源重定向次数过多")
+            throw IOException(BackendText.audioRedirectLimit)
         }
 
         suspend fun openRange(audio: AudioObject, bytes: AudioRange): AudioBody {
@@ -267,7 +272,7 @@ private suspend fun Call.awaitHeaders(stage: AudioStage): Response = suspendCanc
     })
 }
 
-internal class AudioReadFailure(stage: AudioStage, cause: IOException) : IOException("${stage.label}连接中断", cause)
+internal class AudioReadFailure(stage: AudioStage, cause: IOException) : IOException(BackendText.audioReadInterrupted(stage.label), cause)
 
 internal fun InputStream.readAudio(buffer: ByteArray, offset: Int, count: Int, stage: AudioStage): Int = try {
     read(buffer, offset, count)
@@ -281,7 +286,7 @@ internal suspend fun AudioBody.readExact(size: Int, exhaust: Boolean = true): By
     while (offset < size) {
         owner.ensureActive()
         val count = input.readAudio(bytes, offset, size - offset, address.stage)
-        if (count <= 0) throw AudioReadFailure(address.stage, EOFException("音源片段提前结束"))
+        if (count <= 0) throw AudioReadFailure(address.stage, EOFException(BackendText.audioSegmentEndedEarly))
         offset += count
     }
     if (exhaust && input.readAudio(ByteArray(1), 0, 1, address.stage) != -1) throw AudioRangeRejected()
