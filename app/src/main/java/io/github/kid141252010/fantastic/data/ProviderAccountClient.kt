@@ -61,7 +61,28 @@ internal data class ProviderRecommendations(
     val playlists: List<PersonalizedPlaylist> = emptyList(),
 )
 
-internal data class ProviderAudioAddress(val url: String, val quality: String)
+internal data class ProviderAudioAddress(val url: String, val quality: String, val sizeBytes: Long? = null)
+
+internal enum class ProviderAudioStage { Account, Membership, KeyExchange, Resolve, Validate }
+internal enum class ProviderAudioFailure { Network, Http, Protocol, AccountChanged, Membership, Preview, Purchase, Unavailable, Quality, Format, Origin }
+
+/** Only controlled stages/reasons and numeric statuses may cross the playback UI boundary. */
+internal class ProviderAudioException(
+    val provider: MusicProvider,
+    val stage: ProviderAudioStage,
+    val failure: ProviderAudioFailure,
+    val httpStatus: Int? = null,
+    val businessCode: Int? = null,
+) : IOException("${provider.storageKey}: $stage: $failure; HTTP=$httpStatus; code=$businessCode")
+
+internal fun ProviderLoginException.asAudioFailure(stage: ProviderAudioStage) = ProviderAudioException(
+    provider, stage, when (failure) {
+        ProviderLoginFailure.Network -> ProviderAudioFailure.Network
+        ProviderLoginFailure.Http -> ProviderAudioFailure.Http
+        ProviderLoginFailure.Protocol, ProviderLoginFailure.InvalidInput -> ProviderAudioFailure.Protocol
+        else -> ProviderAudioFailure.Unavailable
+    }, httpStatus, businessCode,
+)
 
 internal interface ProviderAccountClient {
     val provider: MusicProvider

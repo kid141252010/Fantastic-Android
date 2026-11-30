@@ -89,6 +89,8 @@
     <string name="backend_audio_stage_cdn">CDN 音源</string>
     <string name="backend_audio_stage_request_failed">%1$s请求失败（HTTP %2$d）</string>
     <string name="backend_audio_read_interrupted">%1$s连接中断</string>
+    <string name="backend_provider_audio_failed">%1$s 音频请求失败（阶段 %2$s；类型 %3$s；HTTP %4$s；业务码 %5$s）</string>
+    <string name="backend_audio_playback_failed">音频播放失败（Media3 %1$d）</string>
     <string name="backend_audio_range_unsupported">音源不支持可核验的分段读取</string>
     <string name="backend_audio_changed">音源内容已变化，需重新载入</string>
     <string name="backend_audio_redirect_untrusted">音源重定向地址不受信任</string>

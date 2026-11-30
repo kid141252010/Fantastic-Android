@@ -4,6 +4,10 @@ import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
+import io.github.kid141252010.fantastic.data.ProviderAudioException
+import io.github.kid141252010.fantastic.data.ProviderAudioStage
+import io.github.kid141252010.fantastic.data.ProviderLoginException
+import androidx.media3.common.PlaybackException
 
 import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
@@ -61,6 +65,32 @@ internal class AudioHttpFailure(val stage: AudioStage, val status: Int, val tota
 
 internal class AudioRangeRejected : IOException(BackendText.audioRangeUnsupported)
 internal class AudioChanged : IOException(BackendText.audioChanged)
+
+/** Media3 wraps source errors. Never forward arbitrary exception text or signed URLs. */
+internal fun PlaybackException.safeNativeMessage(): String {
+    var error: Throwable? = this
+    repeat(16) {
+        when (val current = error) {
+            is ProviderAudioException -> return BackendText.providerAudioFailed(
+                current.provider.storageKey, current.stage.name, current.failure.name,
+                current.httpStatus?.toString() ?: "-", current.businessCode?.toString() ?: "-",
+            )
+            is ProviderLoginException -> return BackendText.providerAudioFailed(
+                current.provider.storageKey, ProviderAudioStage.Account.name, current.failure.name,
+                current.httpStatus?.toString() ?: "-", current.businessCode?.toString() ?: "-",
+            )
+            is AudioHttpFailure -> return BackendText.audioStageRequestFailed(current.stage.label, current.status)
+            is AudioReadFailure -> return current.message ?: BackendText.audioReadFailed
+            is AudioChanged -> return BackendText.audioChanged
+            is AudioRangeRejected -> return BackendText.audioRangeUnsupported
+            is NeteasePlayFailure -> return current.status?.let { BackendText.audioStageRequestFailed(AudioStage.Play.label, it) }
+                ?: BackendText.audioPlaybackFailed(errorCode)
+            null -> return BackendText.audioPlaybackFailed(errorCode)
+        }
+        error = error?.cause
+    }
+    return BackendText.audioPlaybackFailed(errorCode)
+}
 
 internal data class AudioRange(val first: Long, val last: Long? = null) {
     init { require(first >= 0 && (last == null || last >= first)) }

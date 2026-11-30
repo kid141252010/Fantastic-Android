@@ -92,6 +92,9 @@ internal object BackendText {
     val audioResponseEmpty get() = AppText.get(R.string.backend_audio_response_empty)
     val audioNotReturned get() = AppText.get(R.string.backend_audio_not_returned)
     val audioRedirectLimit get() = AppText.get(R.string.backend_audio_redirect_limit)
+    fun providerAudioFailed(provider: String, stage: String, failure: String, http: String, code: String) =
+        AppText.get(R.string.backend_provider_audio_failed, provider, stage, failure, http, code)
+    fun audioPlaybackFailed(code: Int) = AppText.get(R.string.backend_audio_playback_failed, code)
     val audioSegmentEndedEarly get() = AppText.get(R.string.backend_audio_segment_ended_early)
     val downloadNotificationChannel get() = AppText.get(R.string.backend_download_notification_channel)
     val downloadToDevice get() = AppText.get(R.string.backend_download_to_device)

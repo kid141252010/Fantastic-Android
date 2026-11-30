@@ -467,7 +467,7 @@ internal class FantasticSessionPlayer(
             val selected = entry.uid == song?.uid
             val base = entry.track.toQueueItem(entry.quality, occurrence = entry.uid)
             val inQueueSection = queueSection.contains(index)
-            val playbackMessage = hosted.error?.takeIf { selected && appleActive }
+            val playbackMessage = if (!selected) null else if (appleActive) hosted.error else nativeError?.safeNativeMessage()
             val item = if (inQueueSection || playbackMessage != null) {
                 val extras = Bundle(checkNotNull(base.mediaMetadata.extras)).apply {
                     if (inQueueSection) putBoolean(KEY_QUEUE_SECTION, true)

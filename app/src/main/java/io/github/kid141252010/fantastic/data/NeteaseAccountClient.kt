@@ -293,64 +293,86 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     override suspend fun resolveAudio(track: Track, quality: String, accountId: String): ProviderAudioAddress =
         withContext(Dispatchers.IO) {
-            require(track.source == Source.Netease) { "Not a NetEase track" }
-            if (track.providerAccountId != null && track.providerAccountId != accountId) {
-                throw IOException("NetEase track belongs to another account")
-            }
-            val id = validId(track.id)
-            require(quality in AUDIO_QUALITIES) { "Unsupported NetEase direct audio quality" }
-            val account = authenticatedAccount(validId(accountId))
-            requireActiveMembership(account.session)
-            val data = xeapiRequest(
-                account,
-                "/api/song/enhance/player/url/v1",
-                buildJsonObject {
-                    put("ids", JsonArray(listOf(JsonPrimitive(id.toLong()))).toString())
-                    put("level", quality)
-                    put("encodeType", "flac")
-                },
-            ).arrayField("data")
-            if (data.size != 1) protocolError()
-            val audio = data.single().objectValue()
-            if (audio.text("id") != id) protocolError()
-            audio.successful()
-            if (!audio.containsKey("freeTrialInfo")) protocolError()
-            if (audio["freeTrialInfo"] != JsonNull) {
-                throw IOException("NetEase returned a preview rather than full-track playback")
-            }
-            if (audio.nonnegativeLong("size") == 0L) throw IOException("NetEase song is not playable")
-            // Album/single purchases are separate from subscription membership.
-            if (audio.nonnegativeLong("fee") == 4L && audio.nonnegativeLong("payed") == 0L) {
-                throw IOException("NetEase requires a separate purchase for this track")
-            }
-            val url = validatedCdnUrl(audio.optionalText("url") ?: throw IOException("NetEase song is not playable"))
-            val actualQuality = audio.requiredName("level")
-            if (actualQuality !in AUDIO_QUALITIES) throw IOException("NetEase returned an unsupported audio quality")
-            when (audio.requiredName("type").lowercase(java.util.Locale.ROOT)) {
-                "flac" -> if (actualQuality != "lossless" && actualQuality != "hires") protocolError()
-                "mp3", "aac", "m4a" -> {
-                    val expectedBitrate = when (actualQuality) {
-                        "standard" -> 128000L
-                        "higher" -> 192000L
-                        "exhigh" -> 320000L
-                        else -> protocolError()
-                    }
-                    if (audio.nonnegativeLong("br") != expectedBitrate) protocolError()
+            var stage = ProviderAudioStage.Account
+            try {
+                require(track.source == Source.Netease) { "Not a NetEase track" }
+                if (track.providerAccountId != null && track.providerAccountId != accountId) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
                 }
-                else -> throw IOException("NetEase returned an unsupported audio format")
+                val id = validId(track.id)
+                require(quality in AUDIO_QUALITIES) { "Unsupported NetEase direct audio quality" }
+                val account = authenticatedAccount(validId(accountId))
+                stage = ProviderAudioStage.Membership
+                requireActiveMembership(account.session)
+                stage = ProviderAudioStage.Validate
+                val data = xeapiRequest(
+                    account,
+                    AUDIO_PATH,
+                    buildJsonObject {
+                        put("ids", JsonArray(listOf(JsonPrimitive(id.toLong()))).toString())
+                        put("level", quality)
+                        put("encodeType", "flac")
+                    },
+                ).arrayField("data")
+                stage = ProviderAudioStage.Validate
+                if (data.size != 1) protocolError()
+                val audio = data.single().objectValue()
+                if (audio.text("id") != id) protocolError()
+                audio.successful()
+                if (!audio.containsKey("freeTrialInfo")) protocolError()
+                if (audio["freeTrialInfo"] != JsonNull) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.Preview)
+                }
+                val size = audio.nonnegativeLong("size")
+                if (size == 0L) throw ProviderAudioException(provider, stage, ProviderAudioFailure.Unavailable)
+                // Album/single purchases are separate from subscription membership.
+                if (audio.nonnegativeLong("fee") == 4L && audio.nonnegativeLong("payed") == 0L) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.Purchase)
+                }
+                val url = audio.optionalText("url") ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.Unavailable)
+                val address = try {
+                    validatedCdnUrl(url, upgradeHttp = true)
+                } catch (_: IOException) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.Origin)
+                }
+                val actualQuality = audio.requiredName("level")
+                if (actualQuality !in AUDIO_QUALITIES || actualQuality != quality) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.Quality)
+                }
+                when (audio.requiredName("type").lowercase(java.util.Locale.ROOT)) {
+                    "flac" -> if (actualQuality != "lossless" && actualQuality != "hires") protocolError()
+                    "mp3", "aac", "m4a" -> {
+                        val expectedBitrate = when (actualQuality) {
+                            "standard" -> 128000L
+                            "higher" -> 192000L
+                            "exhigh" -> 320000L
+                            else -> protocolError()
+                        }
+                        if (audio.nonnegativeLong("br") != expectedBitrate) protocolError()
+                    }
+                    else -> throw ProviderAudioException(provider, stage, ProviderAudioFailure.Format)
+                }
+                val current = store.session(provider) ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
+                if (current.sessionId != account.session.sessionId) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
+                }
+                requireActiveMembership(current)
+                ProviderAudioAddress(address, actualQuality, size)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ProviderAudioException) {
+                throw error
+            } catch (error: ProviderLoginException) {
+                throw error.asAudioFailure(stage)
+            } catch (_: Exception) {
+                throw ProviderAudioException(provider, stage, ProviderAudioFailure.Protocol)
             }
-            val current = store.session(provider) ?: throw IOException("NetEase login is required")
-            if (current.sessionId != account.session.sessionId) {
-                throw IOException("NetEase account changed; discard this response")
-            }
-            requireActiveMembership(current)
-            ProviderAudioAddress(url, actualQuality)
         }
 
     private fun requireActiveMembership(session: ProviderAccountSession) {
         if (session.membership != MembershipState.Active ||
             session.membershipExpiresAtMs?.let { it > System.currentTimeMillis() } != true) {
-            throw IOException("NetEase direct playback requires independently verified active membership")
+            throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
         }
     }
 
@@ -418,29 +440,32 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private fun artwork(value: String?): String? {
         if (value.isNullOrBlank()) return null
-        // Provider metadata still includes http image links. Upgrade only approved CDN origins;
-        // audio addresses, in contrast, must already be HTTPS and are never rewritten.
+        // Metadata images use the same restricted CDN origins as playback.
         val parsed = value.toHttpUrlOrNull() ?: protocolError()
         if (parsed.scheme != "http" && parsed.scheme != "https") protocolError()
         return validatedCdnUrl(parsed.newBuilder().scheme("https").build().toString())
     }
 
-    private fun validatedCdnUrl(value: String): String {
+    private fun validatedCdnUrl(value: String, upgradeHttp: Boolean = false): String {
         val url = value.toHttpUrlOrNull() ?: throw IOException("Invalid NetEase CDN address")
         val host = url.host
         val approved = host == "music.126.net" || host.endsWith(".music.126.net") ||
             host == "music.163.com" || host.endsWith(".music.163.com")
-        if (url.scheme != "https" || !approved || url.port != 443 ||
+        val upgrade = upgradeHttp && url.scheme == "http" && url.port == 80
+        if ((!url.isHttps || url.port != 443) && !upgrade || !approved ||
             url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) {
             throw IOException("Invalid NetEase CDN origin")
         }
-        return url.toString()
+        // The first-party HTTPS web player upgrades the returned audio scheme. Keep its
+        // host, encoded path and query intact; never send signed audio over cleartext.
+        return if (upgrade) url.newBuilder().scheme("https").build().toString() else url.toString()
     }
 
     /** Pinned register_xeapikey.js and crypto.js: signed bootstrap, C/S/R and encrypted response. */
     private suspend fun xeapiRequest(account: Account, path: String, input: JsonObject): JsonObject = xeapiMutex.withLock {
         require(path == AUDIO_PATH) { "Unsupported NetEase XEAPI endpoint" }
         ensureCurrent(account.session)
+        var stage = ProviderAudioStage.KeyExchange
         try {
             val generation = store.generation(provider)
             val cookies = account.cookies
@@ -449,6 +474,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             val state = xeapiState?.takeIf {
                 it.sessionId == account.session.sessionId && it.generation == generation
             } ?: bootstrapXeapi(account, deviceId, generation).also { xeapiState = it }
+            stage = ProviderAudioStage.Resolve
             val url = XEAPI.newBuilder().encodedPath(path.replaceFirst("/api/", "/xeapi/")).build()
             val osver = Build.VERSION.RELEASE
             val appver = ANDROID_APP_VERSION
@@ -495,10 +521,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         } catch (error: Exception) {
             // Cancellation/account rotation/protocol failures cannot retain a stale key exchange.
             xeapiState = null
-            if (error is GeneralSecurityException || error is IllegalArgumentException) {
-                throw IOException("NetEase encrypted response is invalid")
-            }
-            throw error
+            if (error is CancellationException || error is ProviderAudioException) throw error
+            if (error is ProviderLoginException) throw error.asAudioFailure(stage)
+            throw ProviderAudioException(provider, stage, ProviderAudioFailure.Protocol)
         }
     }
 

@@ -33,6 +33,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import io.github.kid141252010.fantastic.data.MembershipState
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
+import io.github.kid141252010.fantastic.data.ProviderAudioException
+import io.github.kid141252010.fantastic.data.ProviderAudioFailure
+import io.github.kid141252010.fantastic.data.ProviderAudioStage
+import io.github.kid141252010.fantastic.data.ProviderLoginException
+import io.github.kid141252010.fantastic.data.asAudioFailure
+import kotlinx.coroutines.CancellationException
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.musicProvider
@@ -57,22 +63,32 @@ class PlaybackService : MediaSessionService() {
             val provider = song.source.musicProvider ?: return@resolver null
             val account = app.providerAccounts.session(provider)
             if (account == null) {
-                if (song.providerAccountId != null) throw IOException("Sign in to the account that supplied this track")
+                if (song.providerAccountId != null) throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
                 return@resolver null
             }
             if (account.accountId != song.providerAccountId || account.sessionId != song.providerSessionId) {
-                throw IOException("Playback account changed; select the track again")
+                throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
             }
             val client = app.providerClient(provider)
             // Recheck for each new audio resolution. Errors/Unknown never become non-VIP.
-            val membership = client.refreshMembership(account.accountId).membership
+            val membership = try {
+                client.refreshMembership(account.accountId).membership
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ProviderAudioException) {
+                throw error
+            } catch (error: ProviderLoginException) {
+                throw error.asAudioFailure(ProviderAudioStage.Membership)
+            } catch (_: Exception) {
+                throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Protocol)
+            }
             if (app.providerAccounts.session(provider)?.sessionId != account.sessionId) {
-                throw IOException("Playback account changed; discard response")
+                throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
             }
             when (membership) {
                 MembershipState.Active -> client.resolveAudio(request.track, song.quality, account.accountId)
                 MembershipState.Inactive -> null
-                MembershipState.Unknown -> throw IOException("Unable to verify account membership")
+                MembershipState.Unknown -> throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
             }
         }
         val providerSessionCurrent: (NativeSong) -> Boolean = { song ->
