@@ -59,11 +59,11 @@ import kotlin.coroutines.resumeWithException
 /**
  * Direct, unofficial NetEase account transport; never uses the configured Fantastic service.
  * Protocol reference: api-enhanced 2db6684453297ee86dec0492842f2320b08182d9,
- * module/{login_qr_key,login_qr_check,login_status,vip_info,recommend_songs,recommend_resource,
+ * module/{login_status,vip_info,recommend_songs,recommend_resource,
  * playlist_detail,song_detail,song_url_v1}.js and util/{option,request,crypto,config}.
  * VIP expiry comes from account-level associator/musicPackage, never profile or song flags.
  */
-internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebPhoneAccountClient {
+internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebAccountClient {
     override val provider = MusicProvider.Netease
 
     // A separate client prevents ambient service cookies, interceptors, redirects or public caching.
@@ -80,112 +80,31 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private val random = SecureRandom()
     private val loginMutex = Mutex()
     private val loginStateLock = Any()
-    private var pendingLogin: PendingLogin? = null
     private var pendingWebLogin: PendingWebLogin? = null
     private val xeapiMutex = Mutex()
     private var xeapiState: XeapiState? = null
 
-    override suspend fun beginLogin(): ProviderQrChallenge = withContext(Dispatchers.IO) {
-        loginOperation("qr_create") {
-            loginMutex.withLock {
-                val initialGeneration = store.generation(provider)
-                synchronized(loginStateLock) { pendingLogin = null; pendingWebLogin = null }
-                val cookies = CookieBundle().apply { seed("__remember_me", "true") }
-                // QR is a browser authorization flow, not an Android device impersonation.
-                val response = request(
-                    "/api/login/qrcode/unikey",
-                    buildJsonObject { put("type", 1); put("noCheckToken", true) },
-                    cookies, Mode.Weapi,
-                ).successful()
-                val key = response.text("unikey")
-                if (!KEY_PATTERN.matches(key)) protocolError()
-                val chainId = "v1_unknown-${random.nextInt(1_000_000)}_web_login_${System.currentTimeMillis()}"
-                currentCoroutineContext().ensureActive()
-                if (store.generation(provider) != initialGeneration) loginExpired("qr_create")
-                synchronized(loginStateLock) { pendingLogin = PendingLogin(key, chainId, cookies, initialGeneration) }
-                ProviderQrChallenge(
-                    provider = provider,
-                    id = key,
-                    qrContent = WEB.newBuilder().encodedPath("/st/platform/scanlogin")
-                        .addQueryParameter("codekey", key).addQueryParameter("chainId", chainId)
-                        .addQueryParameter("hdw_device", "web").addQueryParameter("hdw_appid", "web")
-                        .addQueryParameter("hitExp", "1").build().toString(),
-                )
-            }
-        }
-    }
 
-    override suspend fun pollLogin(challengeId: String): ProviderLoginPoll = withContext(Dispatchers.IO) {
-        loginOperation("qr_poll") {
-            loginMutex.withLock {
-                if (!KEY_PATTERN.matches(challengeId)) loginInvalid("qr_poll")
-                val pending = synchronized(loginStateLock) { pendingLogin?.takeIf { it.key == challengeId } }
-                    ?: return@withLock ProviderLoginPoll.Expired
-                if (store.generation(provider) != pending.initialGeneration) {
-                    synchronized(loginStateLock) { if (pendingLogin === pending) pendingLogin = null }
-                    return@withLock ProviderLoginPoll.Expired
-                }
-                val response = request(
-                    "/api/login/qrcode/client/login",
-                    buildJsonObject {
-                        put("key", challengeId); put("type", 1); put("noCheckToken", true)
-                        // The official browser also permits an unavailable device token; never invent one.
-                        put("ydDeviceToken", "")
-                    },
-                    pending.cookies, Mode.Weapi, pending.chainId,
-                )
-                if (synchronized(loginStateLock) { pendingLogin !== pending } ||
-                    store.generation(provider) != pending.initialGeneration) return@withLock ProviderLoginPoll.Expired
-                when (response.code()) {
-                    800 -> {
-                        synchronized(loginStateLock) { if (pendingLogin === pending) pendingLogin = null }
-                        ProviderLoginPoll.Expired
-                    }
-                    801 -> ProviderLoginPoll.Waiting
-                    802 -> ProviderLoginPoll.Scanned
-                    803 -> loginOperation("qr_identity") identity@ {
-                        requireAuthenticationCookie(pending.cookies)
-                        val identity = validateIdentity(pending.cookies)
-                        val context = currentCoroutineContext()
-                        synchronized(loginStateLock) {
-                            context.ensureActive()
-                            if (pendingLogin !== pending || store.generation(provider) != pending.initialGeneration) {
-                                return@identity ProviderLoginPoll.Expired
-                            }
-                            val summary = store.saveIfGeneration(loginSession(identity, pending.cookies), pending.initialGeneration)
-                            pendingLogin = null
-                            ProviderLoginPoll.Complete(summary)
-                        }
-                    }
-                    else -> businessError(response.code())
-                }
-            }
-        }
-    }
-
-    override suspend fun cancelLogin(challengeId: String) {
-        // Do not wait for a polling HTTP call: cancel must invalidate its eventual save immediately.
-        synchronized(loginStateLock) {
-            if (pendingLogin?.key == challengeId) pendingLogin = null
-        }
-    }
-
-    override suspend fun beginWebPhoneLogin(): ProviderWebPhoneChallenge = loginOperation("web_create") {
+    override suspend fun beginWebLogin(mode: ProviderWebLoginMode): ProviderWebLoginChallenge = loginOperation("web_create") {
         loginMutex.withLock {
             val pending = PendingWebLogin(UUID.randomUUID().toString(), store.generation(provider))
-            synchronized(loginStateLock) { pendingLogin = null; pendingWebLogin = pending }
-            ProviderWebPhoneChallenge(
+            synchronized(loginStateLock) { pendingWebLogin = pending }
+            ProviderWebLoginChallenge(
                 provider = provider,
                 id = pending.id,
-                url = "https://y.music.163.com/m/login?redirect_url=https%3A%2F%2Fmusic.163.com%2F&needThirdlogin=false&showQQ=false",
+                url = when (mode) {
+                    ProviderWebLoginMode.Qr -> "https://music.163.com/#/login"
+                    ProviderWebLoginMode.Phone -> "https://y.music.163.com/m/login?redirect_url=https%3A%2F%2Fmusic.163.com%2F&needThirdlogin=false&showQQ=false"
+                },
                 navigationHosts = WEB_LOGIN_NAVIGATION_HOSTS,
                 resourceHosts = WEB_LOGIN_RESOURCE_HOSTS,
                 cookieOrigins = WEB_COOKIE_ORIGINS,
+                desktopMode = mode == ProviderWebLoginMode.Qr,
             )
         }
     }
 
-    override suspend fun completeWebPhoneLogin(
+    override suspend fun completeWebLogin(
         challengeId: String,
         cookiesByOrigin: Map<String, String>,
     ): ProviderAccountSummary = withContext(Dispatchers.IO) {
@@ -229,7 +148,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
-    override suspend fun cancelWebPhoneLogin(challengeId: String) {
+    override suspend fun cancelWebLogin(challengeId: String) {
         synchronized(loginStateLock) {
             if (pendingWebLogin?.id == challengeId) pendingWebLogin = null
         }
@@ -699,7 +618,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private suspend fun request(
-        path: String, input: JsonObject, cookies: CookieBundle, mode: Mode, loginChainId: String? = null,
+        path: String, input: JsonObject, cookies: CookieBundle, mode: Mode,
     ): JsonObject {
         // All callers use constants; reject arbitrary paths even if a future caller is added.
         require(path in API_PATHS) { "Unsupported NetEase account endpoint" }
@@ -742,12 +661,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store")
             .apply { cookieHeader.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
-            .apply {
-                if (loginChainId != null) {
-                    header("X-loginMethod", "QrCode")
-                    header("x-login-chain-id", loginChainId)
-                }
-            }
             .post(form.build())
             .build()
         val result = awaitResponse(request)
@@ -904,7 +817,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
-    private data class PendingLogin(val key: String, val chainId: String, val cookies: CookieBundle, val initialGeneration: Long)
     private data class PendingWebLogin(val id: String, val initialGeneration: Long)
     private data class Account(val session: ProviderAccountSession, val cookies: CookieBundle)
     private data class Identity(val id: String, val name: String)
@@ -987,11 +899,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "cstaticdun.126.net", "cstaticdun1.126.net", "acstatic-dun.126.net",
             "c.dun.163.com", "c-v6.dun.163.com", "c.dun.163yun.com",
             "ac.dun.163.com", "ac.dun.163yun.com", "ac-v6.dun.163yun.com",
+            "fp-upload.dun.163.com", "clientlogusf.music.163.com",
             "da.dun.163.com", "ye.dun.163yun.com", "pr.nss.netease.com",
         )
         val VERIFICATION_CODES = setOf(702, 703, 10004, 8810, 8820, 8821, 8830, 8860, 8870, 8880)
         val ID_PATTERN = Regex("[1-9][0-9]{0,18}")
-        val KEY_PATTERN = Regex("[A-Za-z0-9_-]{8,256}")
         const val COOKIE_KEY = "cookieJar"
         const val VIP_PATH = "/api/music-vip-membership/front/vip/info"
         const val AUDIO_PATH = "/api/song/enhance/player/url/v1"
@@ -1015,7 +927,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val EAPI_USER_AGENT = "NeteaseMusic/$ANDROID_APP_VERSION(9006035);" +
             System.getProperty("http.agent").orEmpty().filter { it.code in 32..126 }
         val API_PATHS = setOf(
-            "/api/login/qrcode/unikey", "/api/login/qrcode/client/login", "/api/w/nuser/account/get",
+            "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH,
         )

@@ -53,8 +53,10 @@ import io.github.kid141252010.fantastic.data.ProviderLoginException
 import io.github.kid141252010.fantastic.data.ProviderLoginFailure
 import io.github.kid141252010.fantastic.data.ProviderPhoneChallenge
 import io.github.kid141252010.fantastic.data.ProviderSmsAccountClient
-import io.github.kid141252010.fantastic.data.ProviderWebPhoneAccountClient
-import io.github.kid141252010.fantastic.data.ProviderWebPhoneChallenge
+import io.github.kid141252010.fantastic.data.ProviderQrAccountClient
+import io.github.kid141252010.fantastic.data.ProviderWebAccountClient
+import io.github.kid141252010.fantastic.data.ProviderWebLoginChallenge
+import io.github.kid141252010.fantastic.data.ProviderWebLoginMode
 import io.github.kid141252010.fantastic.data.ProviderLoginPoll
 import io.github.kid141252010.fantastic.data.ProviderQrChallenge
 import io.github.kid141252010.fantastic.localization.AppText
@@ -89,9 +91,10 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var phoneDialog by remember { mutableStateOf(false) }
+    var webLoginMode by remember { mutableStateOf<ProviderWebLoginMode?>(null) }
 
     LaunchedEffect(summary?.sessionId, refresh) {
-        if (summary != null) phoneDialog = false
+        if (summary != null) { phoneDialog = false; webLoginMode = null }
         val current = summary ?: return@LaunchedEffect
         try {
             withContext(Dispatchers.IO) { client.refreshMembership(current.accountId) }
@@ -101,6 +104,7 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
     }
     LaunchedEffect(challenge?.id) {
         val current = challenge ?: return@LaunchedEffect
+        val qrClient = client as ProviderQrAccountClient
         scanned = false
         image = null
         try {
@@ -108,7 +112,7 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (challenge?.id == current.id) {
                     delay(2_000L)
-                    when (withContext(Dispatchers.IO) { client.pollLogin(current.id) }) {
+                    when (withContext(Dispatchers.IO) { qrClient.pollLogin(current.id) }) {
                         ProviderLoginPoll.Waiting -> Unit
                         ProviderLoginPoll.Scanned -> scanned = true
                         ProviderLoginPoll.Expired -> {
@@ -124,7 +128,7 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
             error = providerLoginError(failure)
             challenge = null
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { client.cancelLogin(current.id) }
+            withContext(NonCancellable + Dispatchers.IO) { qrClient.cancelLogin(current.id) }
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -140,13 +144,16 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                     MembershipState.Unknown -> R.string.settings_provider_membership_unknown
                 }), style = MaterialTheme.typography.bodySmall)
             }
-            Button(enabled = !busy && challenge == null && !phoneDialog, onClick = {
+            Button(enabled = !busy && challenge == null && !phoneDialog && webLoginMode == null, onClick = {
                 busy = true
                 error = null
                 scope.launch {
                     try {
-                        if (summary == null) challenge = withContext(Dispatchers.IO) { client.beginLogin() }
-                        else withContext(Dispatchers.IO) { app.providerAccounts.clear(provider) }
+                        if (summary == null) when (client) {
+                            is ProviderWebAccountClient -> webLoginMode = ProviderWebLoginMode.Qr
+                            is ProviderQrAccountClient -> challenge = withContext(Dispatchers.IO) { client.beginLogin() }
+                            else -> throw IllegalStateException("Unsupported provider sign-in capability")
+                        } else withContext(Dispatchers.IO) { app.providerAccounts.clear(provider) }
                     } catch (cancelled: CancellationException) { throw cancelled
                     } catch (failure: Exception) { error = providerLoginError(failure)
                     } finally { busy = false }
@@ -156,18 +163,20 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                 else Text(AppText.get(if (summary == null) R.string.settings_provider_sign_in else R.string.settings_provider_sign_out))
             }
         }
-        if (summary == null) TextButton(enabled = !busy && challenge == null, onClick = {
+        if (summary == null) TextButton(enabled = !busy && challenge == null && webLoginMode == null, onClick = {
             error = null
-            phoneDialog = true
+            if (client is ProviderWebAccountClient) webLoginMode = ProviderWebLoginMode.Phone else phoneDialog = true
         }) { Text(AppText.get(R.string.provider_use_phone)) }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (summary != null) TextButton(onClick = { refresh++ }) { Text(AppText.get(R.string.provider_refresh)) }
         }
     }
-    if (phoneDialog && summary == null) when (client) {
-        is ProviderSmsAccountClient -> ProviderPhoneLoginDialog(client, onDismiss = { phoneDialog = false })
-        is ProviderWebPhoneAccountClient -> ProviderWebPhoneLoginDialog(client, onDismiss = { phoneDialog = false })
+    if (phoneDialog && summary == null && client is ProviderSmsAccountClient) {
+        ProviderPhoneLoginDialog(client, onDismiss = { phoneDialog = false })
+    }
+    if (summary == null && client is ProviderWebAccountClient) webLoginMode?.let { mode ->
+        ProviderWebLoginDialog(client, mode, onDismiss = { webLoginMode = null })
     }
     if (challenge != null) AlertDialog(
         onDismissRequest = { challenge = null },
@@ -194,7 +203,7 @@ private fun ProviderPhoneLoginDialog(client: ProviderSmsAccountClient, onDismiss
     var countryCode by remember { mutableStateOf("86") }
     var code by remember { mutableStateOf("") }
     var challenge by remember { mutableStateOf<ProviderPhoneChallenge?>(null) }
-    var verification by remember { mutableStateOf<ProviderWebPhoneChallenge?>(null) }
+    var verification by remember { mutableStateOf<ProviderWebLoginChallenge?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var resendDeadline by remember { mutableStateOf(0L) }
@@ -315,7 +324,9 @@ private fun ProviderPhoneLoginDialog(client: ProviderSmsAccountClient, onDismiss
 internal fun providerLoginError(error: Exception): String {
     val failure = error as? ProviderLoginException
         ?: return AppText.get(R.string.provider_login_local_error, error.javaClass.simpleName)
-    val reason = AppText.get(when (failure.failure) {
+    val reason = if (failure.failure == ProviderLoginFailure.VerificationRequired &&
+        failure.verification == null && failure.verificationHost != null
+    ) AppText.get(R.string.provider_login_verification_unavailable, failure.verificationHost) else AppText.get(when (failure.failure) {
         ProviderLoginFailure.Network -> R.string.provider_login_network_error
         ProviderLoginFailure.Http -> R.string.provider_login_http_error
         ProviderLoginFailure.Protocol -> R.string.provider_login_protocol_error

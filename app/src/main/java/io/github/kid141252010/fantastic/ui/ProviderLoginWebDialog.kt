@@ -44,8 +44,9 @@ import androidx.webkit.WebViewFeature
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.ProviderLoginException
 import io.github.kid141252010.fantastic.data.ProviderLoginFailure
-import io.github.kid141252010.fantastic.data.ProviderWebPhoneAccountClient
-import io.github.kid141252010.fantastic.data.ProviderWebPhoneChallenge
+import io.github.kid141252010.fantastic.data.ProviderWebAccountClient
+import io.github.kid141252010.fantastic.data.ProviderWebLoginChallenge
+import io.github.kid141252010.fantastic.data.ProviderWebLoginMode
 import io.github.kid141252010.fantastic.localization.AppText
 import java.io.ByteArrayInputStream
 import java.util.UUID
@@ -57,15 +58,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ProviderWebPhoneLoginDialog(client: ProviderWebPhoneAccountClient, onDismiss: () -> Unit) {
+internal fun ProviderWebLoginDialog(client: ProviderWebAccountClient, mode: ProviderWebLoginMode, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var challenge by remember(client) { mutableStateOf<ProviderWebPhoneChallenge?>(null) }
-    var error by remember(client) { mutableStateOf<String?>(null) }
+    var challenge by remember(client, mode) { mutableStateOf<ProviderWebLoginChallenge?>(null) }
+    var error by remember(client, mode) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(client) {
-        var active: ProviderWebPhoneChallenge? = null
+    LaunchedEffect(client, mode) {
+        var active: ProviderWebLoginChallenge? = null
         try {
-            val current = client.beginWebPhoneLogin()
+            val current = client.beginWebLogin(mode)
             active = current
             challenge = current
             awaitCancellation()
@@ -73,7 +74,7 @@ internal fun ProviderWebPhoneLoginDialog(client: ProviderWebPhoneAccountClient, 
         } catch (failure: Exception) { error = providerLoginError(failure)
         } finally {
             active?.let { current ->
-                withContext(NonCancellable + Dispatchers.IO) { client.cancelWebPhoneLogin(current.id) }
+                withContext(NonCancellable + Dispatchers.IO) { client.cancelWebLogin(current.id) }
             }
         }
     }
@@ -90,7 +91,7 @@ internal fun ProviderWebPhoneLoginDialog(client: ProviderWebPhoneAccountClient, 
                 error = null
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { client.completeWebPhoneLogin(current.id, cookies) }
+                        withContext(Dispatchers.IO) { client.completeWebLogin(current.id, cookies) }
                         onDismiss()
                     } catch (cancelled: CancellationException) { throw cancelled
                     } catch (failure: Exception) { error = providerLoginError(failure)
@@ -105,11 +106,12 @@ internal fun ProviderWebPhoneLoginDialog(client: ProviderWebPhoneAccountClient, 
 private const val LOGIN_PROFILE_PREFIX = "fantastic-provider-login-"
 private val BLOCKED_RESOURCE_BODY = ByteArray(0)
 private var staleProfilesRemoved = false
+private val WEB_PLATFORM = Regex("\\([^)]*\\)")
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun ProviderOfficialLoginDialog(
-    page: ProviderWebPhoneChallenge,
+    page: ProviderWebLoginChallenge,
     busy: Boolean,
     error: String?,
     completeLabel: String,
@@ -158,7 +160,8 @@ internal fun ProviderOfficialLoginDialog(
                     TextButton(enabled = webView?.canGoBack() == true && !busy,
                         onClick = { webView?.goBack() }) { Text(AppText.get(R.string.provider_web_back)) }
                 }
-                Text(AppText.get(R.string.provider_web_notice), style = MaterialTheme.typography.bodySmall)
+                Text(AppText.get(if (page.desktopMode) R.string.provider_web_qr_notice else R.string.provider_web_notice),
+                    style = MaterialTheme.typography.bodySmall)
                 Text(currentHost, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (allowed(Uri.parse(page.url), true)) {
                     key(profileName) {
@@ -179,6 +182,16 @@ internal fun ProviderOfficialLoginDialog(
                                     settings.javaScriptCanOpenWindowsAutomatically = false
                                     settings.setSupportMultipleWindows(false)
                                     settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                    if (page.desktopMode) {
+                                        // Request desktop presentation without claiming an official native-device identity.
+                                        // Keep the actual installed WebView engine version for the provider's own SDK.
+                                        settings.userAgentString = WEB_PLATFORM.replaceFirst(settings.userAgentString, "(Desktop)")
+                                            .replace(" Mobile", "").replace(" Version/4.0", "")
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.builtInZoomControls = true
+                                        settings.displayZoomControls = false
+                                    }
                                     settings.saveFormData = false
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onConsoleMessage(message: ConsoleMessage): Boolean = true

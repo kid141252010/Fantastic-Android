@@ -416,8 +416,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
 
     private fun loginError(
         step: String, failure: ProviderLoginFailure, httpStatus: Int? = null, businessCode: Int? = null,
-        verification: ProviderWebPhoneChallenge? = null,
-    ) = ProviderLoginException(provider, step, failure, httpStatus, businessCode, verification)
+        verification: ProviderWebLoginChallenge? = null, verificationHost: String? = null,
+    ) = ProviderLoginException(provider, step, failure, httpStatus, businessCode, verification, verificationHost)
 
     private fun requireLoginSuccess(reply: Reply, challenge: PendingLogin) {
         if (reply.status !in 200..299) throw loginError(challenge.step, ProviderLoginFailure.Http, httpStatus = reply.status)
@@ -846,10 +846,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val data = value["data"] as? JsonObject
             val securityUrl = data?.text("securityURL").orEmpty()
             if (challenge.kind == LoginKind.Phone && challenge.step == "sms_send" && securityUrl.isNotEmpty()) {
-                val verification = smsVerification(challenge, securityUrl)
+                val parsedUrl = securityUrl.takeIf { it.length <= MAX_AUDIO_URL_LENGTH }?.toHttpUrlOrNull()
+                val verification = parsedUrl?.let { smsVerification(challenge, it) }
                 challenge.awaitingSmsVerification = verification != null
                 throw loginError(challenge.step, ProviderLoginFailure.VerificationRequired,
-                    businessCode = numericCode, verification = verification)
+                    businessCode = numericCode, verification = verification, verificationHost = parsedUrl?.host)
             }
             val failure = if (numericCode == 1000) ProviderLoginFailure.Expired else ProviderLoginFailure.Rejected
             throw loginError(challenge.step, failure, businessCode = numericCode)
@@ -857,16 +858,17 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         throw IOException("QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试")
     }
 
-    private fun smsVerification(challenge: PendingLogin, value: String): ProviderWebPhoneChallenge? {
-        if (value.length !in 1..MAX_AUDIO_URL_LENGTH) return null
-        val url = value.toHttpUrlOrNull() ?: return null
-        // Conservative first-party origin policy, not a claim that this challenge's page
-        // has been observed. Unknown verification origins fail closed.
-        if (url.scheme != "https" || url.port != 443 || url.host !in SMS_NAVIGATION_HOSTS ||
-            url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null
+    private fun smsVerification(challenge: PendingLogin, url: HttpUrl): ProviderWebLoginChallenge? {
+        val firstParty = url.host == "qq.com" || url.host.endsWith(".qq.com") ||
+            url.host == "qcloud.com" || url.host.endsWith(".qcloud.com")
+        if (url.scheme != "https" || url.port != 443 || !firstParty ||
+            url.username.isNotEmpty() || url.password.isNotEmpty()
         ) return null
-        return ProviderWebPhoneChallenge(
-            provider, challenge.id, url.toString(), SMS_NAVIGATION_HOSTS, SMS_RESOURCE_HOSTS, emptyList(),
+        // Only the authenticated sign-in response may introduce one exact first-party origin.
+        // Do not grant suffix-wide WebView navigation. Hash routes do not change that origin.
+        val navigationHosts = SMS_NAVIGATION_HOSTS + url.host
+        return ProviderWebLoginChallenge(
+            provider, challenge.id, url.toString(), navigationHosts, SMS_RESOURCE_HOSTS + url.host, emptyList(),
         )
     }
 
@@ -1155,6 +1157,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val SMS_NAVIGATION_HOSTS = setOf("y.qq.com")
         val SMS_RESOURCE_HOSTS = SMS_NAVIGATION_HOSTS + setOf(
             "u.y.qq.com", "c.y.qq.com", "y.gtimg.cn", "imgcache.qq.com", "ssl.captcha.qq.com",
+            "turing.captcha.qcloud.com",
             "t.captcha.qq.com", "captcha.gtimg.com", "qq-web.cdn-go.cn", "static-res.qq.com",
         )
     }
