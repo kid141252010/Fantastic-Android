@@ -2,8 +2,12 @@ package io.github.kid141252010.fantastic.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +35,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,12 +49,19 @@ import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.MembershipState
 import io.github.kid141252010.fantastic.data.MusicProvider
 import io.github.kid141252010.fantastic.data.ProviderAccountSummary
+import io.github.kid141252010.fantastic.data.ProviderLoginException
+import io.github.kid141252010.fantastic.data.ProviderLoginFailure
+import io.github.kid141252010.fantastic.data.ProviderPhoneChallenge
+import io.github.kid141252010.fantastic.data.ProviderSmsAccountClient
+import io.github.kid141252010.fantastic.data.ProviderWebPhoneAccountClient
+import io.github.kid141252010.fantastic.data.ProviderWebPhoneChallenge
 import io.github.kid141252010.fantastic.data.ProviderLoginPoll
 import io.github.kid141252010.fantastic.data.ProviderQrChallenge
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,8 +88,10 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
+    var phoneDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(summary?.sessionId, refresh) {
+        if (summary != null) phoneDialog = false
         val current = summary ?: return@LaunchedEffect
         try {
             withContext(Dispatchers.IO) { client.refreshMembership(current.accountId) }
@@ -104,8 +120,8 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled
-        } catch (_: Exception) {
-            error = AppText.get(R.string.settings_provider_login_failed)
+        } catch (failure: Exception) {
+            error = providerLoginError(failure)
             challenge = null
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { client.cancelLogin(current.id) }
@@ -124,7 +140,7 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                     MembershipState.Unknown -> R.string.settings_provider_membership_unknown
                 }), style = MaterialTheme.typography.bodySmall)
             }
-            Button(enabled = !busy && challenge == null, onClick = {
+            Button(enabled = !busy && challenge == null && !phoneDialog, onClick = {
                 busy = true
                 error = null
                 scope.launch {
@@ -132,7 +148,7 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                         if (summary == null) challenge = withContext(Dispatchers.IO) { client.beginLogin() }
                         else withContext(Dispatchers.IO) { app.providerAccounts.clear(provider) }
                     } catch (cancelled: CancellationException) { throw cancelled
-                    } catch (_: Exception) { error = AppText.get(R.string.settings_provider_login_failed)
+                    } catch (failure: Exception) { error = providerLoginError(failure)
                     } finally { busy = false }
                 }
             }) {
@@ -140,10 +156,18 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
                 else Text(AppText.get(if (summary == null) R.string.settings_provider_sign_in else R.string.settings_provider_sign_out))
             }
         }
+        if (summary == null) TextButton(enabled = !busy && challenge == null, onClick = {
+            error = null
+            phoneDialog = true
+        }) { Text(AppText.get(R.string.provider_use_phone)) }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (summary != null) TextButton(onClick = { refresh++ }) { Text(AppText.get(R.string.provider_refresh)) }
         }
+    }
+    if (phoneDialog && summary == null) when (client) {
+        is ProviderSmsAccountClient -> ProviderPhoneLoginDialog(client, onDismiss = { phoneDialog = false })
+        is ProviderWebPhoneAccountClient -> ProviderWebPhoneLoginDialog(client, onDismiss = { phoneDialog = false })
     }
     if (challenge != null) AlertDialog(
         onDismissRequest = { challenge = null },
@@ -160,6 +184,153 @@ private fun ProviderAccountRow(app: FantasticApp, provider: MusicProvider, summa
         confirmButton = { TextButton(onClick = { challenge = null }) { Text(AppText.get(R.string.provider_cancel)) } },
     )
 }
+
+@Composable
+private fun ProviderPhoneLoginDialog(client: ProviderSmsAccountClient, onDismiss: () -> Unit) {
+    val provider = client.provider
+    val scope = rememberCoroutineScope()
+    // Deliberately not saveable: phone numbers, codes and challenges stay only in memory.
+    var phone by remember { mutableStateOf("") }
+    var countryCode by remember { mutableStateOf("86") }
+    var code by remember { mutableStateOf("") }
+    var challenge by remember { mutableStateOf<ProviderPhoneChallenge?>(null) }
+    var verification by remember { mutableStateOf<ProviderWebPhoneChallenge?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var resendDeadline by remember { mutableStateOf(0L) }
+    var remaining by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(resendDeadline) {
+        do {
+            remaining = ((resendDeadline - SystemClock.elapsedRealtime() + 999L) / 1_000L).toInt().coerceAtLeast(0)
+            if (remaining > 0) delay(1_000L)
+        } while (remaining > 0)
+    }
+    val pendingId = challenge?.id ?: verification?.id
+    LaunchedEffect(pendingId) {
+        val currentId = pendingId ?: return@LaunchedEffect
+        try { awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { client.cancelPhoneLogin(currentId) }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(provider.label()) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(AppText.get(R.string.provider_phone_notice), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(countryCode, { value ->
+                        if (value.length <= 4 && value.all { it in '0'..'9' }) countryCode = value
+                    }, Modifier.weight(0.3f), enabled = !busy && challenge == null,
+                        label = { Text(AppText.get(R.string.provider_country_code)) }, prefix = { Text("+") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
+                    OutlinedTextField(phone, { value ->
+                        if (value.length <= 18 && value.all { it in '0'..'9' }) phone = value
+                    }, Modifier.weight(0.7f), enabled = !busy && challenge == null,
+                        label = { Text(AppText.get(R.string.provider_phone_number)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
+                }
+                OutlinedTextField(code, { value ->
+                    if (value.length <= 12 && value.all { it in '0'..'9' }) code = value
+                }, Modifier.fillMaxWidth(), enabled = !busy && challenge != null,
+                    label = { Text(AppText.get(R.string.provider_sms_code)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                TextButton(enabled = !busy && remaining == 0 && phone.length >= 5 && countryCode.isNotBlank(), onClick = {
+                    busy = true
+                    error = null
+                    code = ""
+                    scope.launch {
+                        try {
+                            val previous = challenge
+                            challenge = null
+                            val current = withContext(Dispatchers.IO) {
+                                previous?.let { client.cancelPhoneLogin(it.id) }
+                                client.beginPhoneLogin(phone, countryCode)
+                            }
+                            challenge = current
+                            resendDeadline = SystemClock.elapsedRealtime() + current.resendAfterSeconds.coerceAtLeast(1) * 1_000L
+                        } catch (cancelled: CancellationException) { throw cancelled
+                        } catch (failure: Exception) {
+                            error = providerLoginError(failure)
+                            verification = (failure as? ProviderLoginException)?.verification
+                        } finally { busy = false }
+                    }
+                }) {
+                    Text(if (remaining > 0) AppText.get(R.string.provider_sms_countdown, remaining)
+                        else AppText.get(R.string.provider_send_sms))
+                }
+                if (challenge != null) TextButton(enabled = !busy, onClick = {
+                    challenge = null
+                    code = ""
+                    error = null
+                }) { Text(AppText.get(R.string.provider_change_phone)) }
+                if (busy) CircularProgressIndicator(Modifier.size(24.dp))
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && challenge != null && code.isNotBlank(), onClick = {
+                val current = challenge ?: return@TextButton
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { client.completePhoneLogin(current.id, code) }
+                        onDismiss()
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (failure: Exception) { error = providerLoginError(failure)
+                    } finally { busy = false }
+                }
+            }) { Text(AppText.get(R.string.provider_verify_phone)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(AppText.get(R.string.provider_cancel)) } },
+    )
+    verification?.let { current ->
+        ProviderOfficialLoginDialog(current, busy, error,
+            completeLabel = AppText.get(R.string.provider_web_retry_sms),
+            onComplete = {
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        val resumed = withContext(Dispatchers.IO) { client.resumePhoneLogin(current.id) }
+                        challenge = resumed
+                        verification = null
+                        resendDeadline = SystemClock.elapsedRealtime() + resumed.resendAfterSeconds.coerceAtLeast(1) * 1_000L
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (failure: Exception) {
+                        error = providerLoginError(failure)
+                        verification = (failure as? ProviderLoginException)?.verification
+                    } finally { busy = false }
+                }
+            },
+            onDismiss = { verification = null; challenge = null; code = "" },
+        )
+    }
+}
+
+internal fun providerLoginError(error: Exception): String {
+    val failure = error as? ProviderLoginException
+        ?: return AppText.get(R.string.provider_login_local_error, error.javaClass.simpleName)
+    val reason = AppText.get(when (failure.failure) {
+        ProviderLoginFailure.Network -> R.string.provider_login_network_error
+        ProviderLoginFailure.Http -> R.string.provider_login_http_error
+        ProviderLoginFailure.Protocol -> R.string.provider_login_protocol_error
+        ProviderLoginFailure.Rejected -> R.string.provider_login_rejected
+        ProviderLoginFailure.VerificationRequired -> R.string.provider_login_verification_required
+        ProviderLoginFailure.Expired -> R.string.provider_login_challenge_expired
+        ProviderLoginFailure.InvalidInput -> R.string.provider_login_invalid_input
+    })
+    return buildString {
+        append(reason).append("\n").append(failure.step)
+        failure.httpStatus?.let { append(" · HTTP ").append(it) }
+        failure.businessCode?.let { append(" · code ").append(it) }
+    }
+}
+
 
 private fun qrImage(challenge: ProviderQrChallenge): ImageBitmap {
     challenge.imageBytes?.let { bytes ->

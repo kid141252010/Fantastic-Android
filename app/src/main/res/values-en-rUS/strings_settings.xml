@@ -164,4 +164,26 @@
     <string name="provider_no_recommendations">No recommendations are available yet.</string>
     <string name="provider_playlist_failed">The complete playlist could not be loaded. Try again.</string>
     <string name="provider_playlist_empty">No playable songs are available in this playlist.</string>
+    <string name="provider_use_phone">Sign in with phone</string>
+    <string name="provider_phone_notice">The provider sends the code directly. Your number and code are used only for this sign-in and are never sent to Fantastic. Additional security verification may still be required.</string>
+    <string name="provider_country_code">Region code</string>
+    <string name="provider_phone_number">Phone number</string>
+    <string name="provider_sms_code">SMS verification code</string>
+    <string name="provider_send_sms">Send code</string>
+    <string name="provider_sms_countdown">Resend in %1$d s</string>
+    <string name="provider_change_phone">Change phone number</string>
+    <string name="provider_verify_phone">Verify and sign in</string>
+    <string name="provider_login_local_error">Sign-in did not complete (local error: %1$s). Report this error type.</string>
+    <string name="provider_login_network_error">The sign-in network request failed. Check your connection; the request stage is shown below.</string>
+    <string name="provider_login_http_error">The sign-in service returned an HTTP error.</string>
+    <string name="provider_login_protocol_error">The sign-in response does not match the expected protocol.</string>
+    <string name="provider_login_rejected">The provider rejected this sign-in request. The request stage and error codes are shown below.</string>
+    <string name="provider_login_verification_required">The provider requires additional security verification. Sign-in is not authorized until the normal verification is completed.</string>
+    <string name="provider_login_challenge_expired">This sign-in expired or was cancelled. Start again.</string>
+    <string name="provider_login_invalid_input">Check the country or region code, phone number and SMS code.</string>
+    <string name="provider_web_finish">Sign-in completed on the page</string>
+    <string name="provider_web_retry_sms">Retry SMS after verification</string>
+    <string name="provider_web_back">Back</string>
+    <string name="provider_web_notice">Complete phone, SMS and security verification on the official page below. Agreements are not accepted automatically. The provider must confirm the result after you press the button below.</string>
+    <string name="provider_web_update_required">This sign-in method requires Android System WebView with isolated profile support. Update WebView and try again, or use QR sign-in.</string>
 </resources>

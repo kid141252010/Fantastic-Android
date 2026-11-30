@@ -163,4 +163,26 @@
     <string name="provider_no_recommendations">暂时没有推荐内容。</string>
     <string name="provider_playlist_failed">无法读取完整歌单，请重试。</string>
     <string name="provider_playlist_empty">歌单暂时没有可播放的歌曲。</string>
+    <string name="provider_use_phone">手机号登录</string>
+    <string name="provider_phone_notice">验证码由平台直接发送。手机号与验证码只用于本次登录，不发送给 Fantastic；平台仍可能要求额外安全验证。</string>
+    <string name="provider_country_code">区号</string>
+    <string name="provider_phone_number">手机号</string>
+    <string name="provider_sms_code">短信验证码</string>
+    <string name="provider_send_sms">发送验证码</string>
+    <string name="provider_sms_countdown">%1$d 秒后重发</string>
+    <string name="provider_change_phone">更换手机号</string>
+    <string name="provider_verify_phone">验证并登录</string>
+    <string name="provider_login_local_error">登录未完成（本机错误：%1$s）。请反馈此错误类型。</string>
+    <string name="provider_login_network_error">登录网络请求失败，请检查网络。请求阶段见下方。</string>
+    <string name="provider_login_http_error">登录服务返回 HTTP 错误。</string>
+    <string name="provider_login_protocol_error">登录响应与预期协议不符。</string>
+    <string name="provider_login_rejected">平台拒绝了此次登录请求。请求阶段与错误码见下方。</string>
+    <string name="provider_login_verification_required">平台要求额外安全验证，此次登录尚未获准。请先完成平台提供的正常验证。</string>
+    <string name="provider_login_challenge_expired">此次登录已过期或已取消，请重新开始。</string>
+    <string name="provider_login_invalid_input">请检查国家或地区代码、手机号及短信验证码。</string>
+    <string name="provider_web_finish">已在网页完成登录</string>
+    <string name="provider_web_retry_sms">完成验证后重试发送</string>
+    <string name="provider_web_back">返回网页</string>
+    <string name="provider_web_notice">请在下方官方网页自行完成手机号、短信及所需安全验证。不会替你勾选协议；点击下方按钮后仍由平台再次确认结果。</string>
+    <string name="provider_web_update_required">此登录方式需要支持隔离配置的 Android System WebView。请更新 WebView 后重试，或改用扫码登录。</string>
 </resources>
