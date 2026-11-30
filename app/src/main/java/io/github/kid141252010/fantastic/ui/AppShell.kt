@@ -75,6 +75,7 @@ import io.github.kid141252010.fantastic.ui.player.AppleMediaScreen
 import io.github.kid141252010.fantastic.ui.player.PlayerPane
 import io.github.kid141252010.fantastic.ui.player.PlayerSheetHost
 import io.github.kid141252010.fantastic.ui.search.CatalogDetails
+import io.github.kid141252010.fantastic.ui.HomeScreen
 import io.github.kid141252010.fantastic.ui.search.SearchScreen
 import io.github.kid141252010.fantastic.ui.settings.SettingsScreen
 import io.github.kid141252010.fantastic.ui.theme.appAccentColors
@@ -225,7 +226,7 @@ fun AppShell(app: FantasticApp) {
                         Tab.Radio -> key(storefront) {
                             AppleDiscoveryScreen(app, radio = true, rootNavigationRequest = rootNavigationRequest, onOpen = ::openCatalog)
                         }
-                        Tab.Home -> Placeholder(tab, onSettings = { settings = true })
+                        Tab.Home -> HomeScreen(app, rootNavigationRequest, onSettings = { settings = true })
                     }
                 }
                 val albumEntry = librarySearchAlbum?.let { target -> libraryAlbumEntries.firstOrNull {
@@ -339,19 +340,3 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, enabled: Boolean = tr
     }
 }
 
-/** Playback-driven placeholders for the pages in the migration roadmap. */
-@Composable
-private fun Placeholder(tab: Tab, onSettings: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            LargeTitle(tab.label)
-            CircularIconButton(onClick = onSettings, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
-                Icon(Icons.Rounded.AccountCircle, contentDescription = stringResource(R.string.player_settings), tint = MaterialTheme.colorScheme.primary)
-            }
-        }
-        if (tab == Tab.Home) {
-            Text(stringResource(R.string.player_search_hint), Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}

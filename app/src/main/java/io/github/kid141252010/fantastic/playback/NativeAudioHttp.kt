@@ -3,6 +3,7 @@ import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 
 import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
@@ -83,7 +84,14 @@ internal data class AudioAddress(val url: HttpUrl, val source: Source, val stage
 
 internal data class AudioObject(val address: AudioAddress, val size: Long, val etag: String)
 
-internal data class NativeSong(val source: Source, val id: String, val quality: String, val server: String) {
+internal data class NativeSong(
+    val source: Source,
+    val id: String,
+    val quality: String,
+    val server: String,
+    val providerAccountId: String? = null,
+    val providerSessionId: String? = null,
+) {
     fun route(stage: AudioStage): AudioAddress {
         require(stage != AudioStage.Cdn && source != Source.Apple && source.validSongId(id))
         val base = SourceStatus.normalizeBaseUrl(server)?.toHttpUrl() ?: throw IOException(BackendText.serverInvalid)
@@ -95,6 +103,9 @@ internal data class NativeSong(val source: Source, val id: String, val quality: 
 
 internal fun NeteaseAudio.cdnAddress(): AudioAddress = AudioAddress(
     url.toHttpUrlOrNull() ?: throw IOException(BackendText.neteaseAudioUrlInvalid), Source.Netease, AudioStage.Cdn,
+).also { it.validate() }
+internal fun ProviderAudioAddress.cdnAddress(source: Source): AudioAddress = AudioAddress(
+    url.toHttpUrlOrNull() ?: throw IOException(BackendText.neteaseAudioUrlInvalid), source, AudioStage.Cdn,
 ).also { it.validate() }
 
 internal suspend fun NeteaseApi.resolveAudio(song: NativeSong): NeteaseAudio =
