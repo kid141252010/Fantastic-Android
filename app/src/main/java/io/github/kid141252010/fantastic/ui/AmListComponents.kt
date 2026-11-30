@@ -212,6 +212,8 @@ internal fun AmCollectionHeader(
     onAction: (() -> Unit)? = null,
     actionLabel: String? = null,
     actionReady: Boolean = false,
+    onActionReady: (() -> Unit)? = null,
+    readyActionLabel: String? = null,
 ) {
     var expanded by rememberSaveable(title, description) { mutableStateOf(false) }
     val label = amLabelColor()
@@ -279,9 +281,10 @@ internal fun AmCollectionHeader(
                     }
                     Spacer(Modifier.width(16.dp))
                     when {
-                        actionReady -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill),
+                        actionReady -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
+                            .clickable(enabled = !busy && onActionReady != null, role = Role.Button, onClick = { onActionReady?.invoke() }),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.DownloadDone, actionLabel ?: stringResource(R.string.player_downloaded), tint = label)
+                            Icon(Icons.Rounded.DownloadDone, readyActionLabel ?: actionLabel ?: stringResource(R.string.player_downloaded), tint = label)
                         }
                         onAction != null -> Box(Modifier.size(48.dp).clip(RoundedCornerShape(80.dp)).background(buttonFill)
                             .clickable(enabled = !busy, role = Role.Button, onClick = onAction), contentAlignment = Alignment.Center) {
