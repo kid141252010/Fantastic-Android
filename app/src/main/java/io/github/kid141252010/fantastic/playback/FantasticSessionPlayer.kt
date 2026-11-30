@@ -136,8 +136,8 @@ internal class FantasticSessionPlayer(
             val selected = currentNativeStream() ?: return
             PlaybackDebugDiagnostics.audio(
                 selected.song.track.source.name, selected.song.track.id, selected.requestedQuality,
-                "media3", "decoded-format", mimeType = mediaLoadData.trackFormat.sampleMimeType,
-                bitrate = mediaLoadData.trackFormat.bitrate.takeIf { it >= 0 },
+                "media3", "decoded-format", mimeType = mediaLoadData.trackFormat?.sampleMimeType,
+                bitrate = mediaLoadData.trackFormat?.bitrate?.takeIf { it >= 0 },
             )
             observeNativePlayback(selected)
             publishCurrentAudio()
