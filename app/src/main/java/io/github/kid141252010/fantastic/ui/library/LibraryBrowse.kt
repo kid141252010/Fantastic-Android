@@ -74,6 +74,7 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.compatibleLibraryCountries
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.ui.Dimens
 import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3EmptyState
@@ -105,7 +106,7 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
     for (entry in entries) {
         if (entry.hit.kind != "song") continue
         val track = entry.hit.track ?: continue
-        if (track.albumId.isBlank() || track.albumId == "0" || track.album.isBlank()) continue
+        if (!entry.isSongInAlbum(track.source, track.albumId) || track.album.isBlank()) continue
         val key = LibraryKey(track.source, "album", track.albumId)
         val album = albums[key]
         val artwork = album?.hit?.artwork ?: track.artwork(500) ?: entry.hit.artwork
@@ -124,8 +125,7 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
 }
 
 internal fun libraryAlbumTracks(album: LibraryEntry, entries: List<LibraryEntry>): List<Track> {
-    val saved = entries.asSequence().filter { it.hit.kind == "song" }.mapNotNull { it.hit.track }
-        .filter { it.source == album.hit.source && it.albumId == album.hit.id }.toList()
+    val saved = entries.asSequence().filter { it.isSongInAlbum(album.hit.source, album.hit.id) }.mapNotNull { it.hit.track }.toList()
     return orderLibraryAlbumTracks(saved, album.albumTracks)
 }
 

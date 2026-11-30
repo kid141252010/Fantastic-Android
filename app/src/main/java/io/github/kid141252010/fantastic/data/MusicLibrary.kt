@@ -56,6 +56,11 @@ data class LibraryEntry(
     val isFavorite: Boolean get() = favoriteAt > 0
 }
 
+/** Only top-level saved songs establish album membership, never reference or playlist tracks. */
+internal fun LibraryEntry.isSongInAlbum(source: Source, albumId: String): Boolean =
+    hit.kind == "song" && hit.source == source && albumId.isNotBlank() && albumId != "0" &&
+        hit.track?.let { it.source == source && it.id == hit.id && it.albumId == albumId } == true
+
 data class LibraryPlaylistTrack(val uid: String, val addedAt: Long, val hit: CatalogHit, val metadata: JsonObject? = null)
 data class LibraryPlaylist(
     val id: String,
@@ -506,7 +511,16 @@ class MusicLibrary(context: Context) {
 
     fun remove(hit: CatalogHit) {
         val key = LibraryKey(hit.source, hit.kind, hit.id)
-        commands.trySend { state -> state.copy(items = state.items.filterNot { it.key == key }) }
+        commands.trySend { state ->
+            val songAlbumId = if (hit.kind == "song") state.items.firstOrNull { it.key == key }?.hit?.track?.albumId else null
+            var items = state.items.filterNot { entry ->
+                entry.key == key || (hit.kind == "album" && entry.isSongInAlbum(hit.source, hit.id))
+            }
+            if (!songAlbumId.isNullOrBlank() && songAlbumId != "0" && items.none { it.isSongInAlbum(hit.source, songAlbumId) }) {
+                items = items.filterNot { it.hit.source == hit.source && it.hit.kind == "album" && it.hit.id == songAlbumId }
+            }
+            state.copy(items = items)
+        }
     }
 
     fun createPlaylist(name: String, folderId: String = ""): String {
