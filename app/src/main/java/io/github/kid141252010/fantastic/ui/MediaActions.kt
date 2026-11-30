@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +68,7 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.libraryAlbumForSave
 import io.github.kid141252010.fantastic.data.librarySongHit
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
@@ -136,6 +138,8 @@ internal fun MediaActionContent(
     }
     val snapshot by library.snapshot.collectAsStateWithLifecycle()
     val saved = snapshot.items.firstOrNull { it.key.source == hit.source && it.key.kind == hit.kind && it.key.id == hit.id }
+    val inLibrary = saved != null || (hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
+    var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
     var playlists by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
@@ -251,8 +255,8 @@ internal fun MediaActionContent(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
     if (media) {
-        if (saved == null || hit.kind == "album") SheetAction(
-            if (saved == null) stringResource(R.string.library_add_to_library) else stringResource(R.string.library_update_library_album), Icons.Outlined.LibraryAdd,
+        if (!inLibrary || hit.kind == "album") SheetAction(
+            if (!inLibrary) stringResource(R.string.library_add_to_library) else stringResource(R.string.library_update_library_album), Icons.Outlined.LibraryAdd,
             detail = stringResource(R.string.library_only_save_locally), onClick = if (resolving) null else ({
                 when {
                     hit.kind == "album" -> saveWholeAlbum()
@@ -263,9 +267,12 @@ internal fun MediaActionContent(
                     else -> { library.add(hit); onDismiss() }
                 }
             }))
-        if (saved != null) {
+        if (inLibrary) {
             SheetAction(stringResource(R.string.library_remove_from_library), Icons.Outlined.Delete, detail = stringResource(R.string.library_only_remove_local), destructive = true,
-                onClick = { library.remove(hit); onDismiss() })
+                onClick = if (resolving) null else ({
+                    if (hit.kind == "album") confirmingAlbumRemoval = true
+                    else { library.remove(hit); onDismiss() }
+                }))
         }
         val canAdd = !snapshot.loading && snapshot.playlists.isNotEmpty() &&
             (hit.kind in setOf("song", "music-video") || playable)
@@ -358,6 +365,19 @@ internal fun MediaActionContent(
             Icons.Outlined.LibraryMusic, onClick = { if (saved == null) library.add(hit) else library.remove(hit); onDismiss() })
     }
     if (showCredits) SongCreditsDialog(app, hit) { showCredits = false }
+    if (confirmingAlbumRemoval) AlertDialog(
+        onDismissRequest = { confirmingAlbumRemoval = false },
+        title = { Text(stringResource(R.string.library_remove_from_library)) },
+        text = { Text(stringResource(R.string.library_remove_album_confirm, hit.title)) },
+        dismissButton = { TextButton(onClick = { confirmingAlbumRemoval = false }) { Text(stringResource(R.string.library_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = {
+                library.remove(hit)
+                confirmingAlbumRemoval = false
+                onDismiss()
+            }) { Text(stringResource(R.string.library_remove_from_library), color = MaterialTheme.colorScheme.error) }
+        },
+    )
 }
 
 internal fun catalogKindLabel(kind: String): String = AppText.get(when (kind) {
