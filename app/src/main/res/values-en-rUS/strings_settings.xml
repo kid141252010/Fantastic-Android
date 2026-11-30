@@ -184,6 +184,8 @@
     <string name="provider_web_finish">Sign-in completed on the page</string>
     <string name="provider_web_retry_sms">Retry SMS after verification</string>
     <string name="provider_web_back">Back</string>
-    <string name="provider_web_notice">Complete phone, SMS and security verification on the official page below. Agreements are not accepted automatically. The provider must confirm the result after you press the button below.</string>
-    <string name="provider_web_update_required">This sign-in method requires Android System WebView with isolated profile support. Update WebView and try again, or use QR sign-in.</string>
+    <string name="provider_web_notice">Complete sign-in and any security verification on the official page below. Agreements are not accepted automatically. The provider must confirm the result after you press the button below.</string>
+    <string name="provider_web_update_required">This sign-in method requires Android System WebView with isolated profile support. Update WebView and try again.</string>
+    <string name="provider_web_qr_notice">Scan the official QR code with the NetEase Cloud Music app; pinch to zoom if needed. Complete any security checks on the page, then press the button below. The provider must still confirm your account identity.</string>
+    <string name="provider_login_verification_unavailable">The provider requires verification, but its address does not meet the security policy. Report host %1$s and the error code below, not the full URL.</string>
 </resources>

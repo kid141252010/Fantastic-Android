@@ -183,6 +183,8 @@
     <string name="provider_web_finish">已在網頁完成登入</string>
     <string name="provider_web_retry_sms">完成驗證後重試傳送</string>
     <string name="provider_web_back">返回網頁</string>
-    <string name="provider_web_notice">請在下方官方網頁自行完成手機號碼、簡訊及所需安全驗證。不會替你勾選協議；按下方按鈕後仍由平台再次確認結果。</string>
-    <string name="provider_web_update_required">此登入方式需要支援隔離設定的 Android System WebView。請更新 WebView 後重試，或改用掃碼登入。</string>
+    <string name="provider_web_notice">請在下方官方網頁自行完成登入及所需安全驗證。不會替你勾選協議；按下方按鈕後仍由平台再次確認結果。</string>
+    <string name="provider_web_update_required">此登入方式需要支援隔離設定的 Android System WebView。請更新 WebView 後重試。</string>
+    <string name="provider_web_qr_notice">請使用網易雲音樂 App 掃描官網 QR Code，可雙指放大。依網頁完成所需安全驗證後，按下方「已在網頁完成登入」；仍由平台確認帳號身分。</string>
+    <string name="provider_login_verification_unavailable">平台要求安全驗證，但傳回的網址不符合安全政策。請回報主機 %1$s 與下方錯誤碼，不必提供完整網址。</string>
 </resources>
