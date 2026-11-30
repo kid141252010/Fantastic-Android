@@ -316,7 +316,7 @@ private suspend fun Call.awaitHeaders(stage: AudioStage): Response = suspendCanc
     })
 }
 
-internal class AudioReadFailure(stage: AudioStage, cause: IOException) : IOException(BackendText.audioReadInterrupted(stage.label), cause)
+internal class AudioReadFailure(val stage: AudioStage, cause: IOException) : IOException(BackendText.audioReadInterrupted(stage.label), cause)
 
 internal fun InputStream.readAudio(buffer: ByteArray, offset: Int, count: Int, stage: AudioStage): Int = try {
     read(buffer, offset, count)
