@@ -140,4 +140,27 @@
     <string name="settings_lyric_blur_android_requirement">需要 Android 12 或以上版本；已儲存的偏好會保留</string>
     <string name="settings_lyric_blur_offset">模糊強度偏移</string>
     <string name="settings_lyric_blur_offset_a11y">歌詞模糊強度偏移（像素）</string>
+    <string name="settings_provider_accounts">音樂平台帳號</string>
+    <string name="settings_provider_qq">QQ 音樂</string>
+    <string name="settings_provider_netease">網易雲音樂</string>
+    <string name="settings_provider_signed_in">已登入：%1$s</string>
+    <string name="settings_provider_signed_out">未登入</string>
+    <string name="settings_provider_sign_in">掃碼登入</string>
+    <string name="settings_provider_sign_out">登出</string>
+    <string name="settings_provider_account_notice">帳號憑據只會加密儲存在本機，不會上傳給 Fantastic。會員使用本人帳號直連；非會員或未登入時使用 Fantastic。會員查詢失敗時會顯示錯誤，不會自動切換音源。</string>
+    <string name="settings_provider_login_expired">QR 碼已過期，請重新取得。</string>
+    <string name="settings_provider_login_failed">登入失敗</string>
+    <string name="settings_provider_qr">登入 QR 碼</string>
+    <string name="settings_provider_scan_qr">請使用對應的音樂 App 掃描 QR 碼完成登入。</string>
+    <string name="settings_provider_membership_unknown">會員狀態待確認；播放前會重新查詢，查詢失敗時不會自動切換音源。</string>
+    <string name="provider_cancel">取消</string>
+    <string name="provider_refresh">重試 / 重新整理</string>
+    <string name="provider_membership_active">會員有效 · 使用本人帳號播放</string>
+    <string name="provider_membership_inactive">非會員 · 使用 Fantastic 播放</string>
+    <string name="provider_membership_failed">暫時無法確認會員狀態，請重試。</string>
+    <string name="provider_login_scanned">已掃碼，請在官方 App 內確認登入。</string>
+    <string name="provider_scan_qq">請用另一部裝置上的 QQ 掃碼，並確認登入 QQ 音樂。</string>
+    <string name="provider_no_recommendations">暫時沒有推薦內容。</string>
+    <string name="provider_playlist_failed">無法讀取完整播放列表，請重試。</string>
+    <string name="provider_playlist_empty">播放列表暫時沒有可播放的歌曲。</string>
 </resources>

@@ -8,6 +8,11 @@ import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleRegions
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
+import io.github.kid141252010.fantastic.data.MusicProvider
+import io.github.kid141252010.fantastic.data.ProviderAccountClient
+import io.github.kid141252010.fantastic.data.ProviderAccountStore
+import io.github.kid141252010.fantastic.data.QqAccountClient
+import io.github.kid141252010.fantastic.data.NeteaseAccountClient
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqApi
@@ -42,9 +47,17 @@ class FantasticApp : Application() {
     internal val appleRegions by lazy { AppleRegions(this, apple, api.client) }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
     val netease by lazy { NeteaseApi(api, prefs) }
+    internal val providerAccounts by lazy { ProviderAccountStore(this) }
+    internal val qqAccount by lazy { QqAccountClient(providerAccounts) }
+    internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
     val library by lazy { MusicLibrary(this) }
     val lyrics by lazy { LyricsController(this, api, apple, netease, player, prefs) }
+
+    internal fun providerClient(provider: MusicProvider): ProviderAccountClient = when (provider) {
+        MusicProvider.QQ -> qqAccount
+        MusicProvider.Netease -> neteaseAccount
+    }
 
     override fun onCreate() {
         super.onCreate()

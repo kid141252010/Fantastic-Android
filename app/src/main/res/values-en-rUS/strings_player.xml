@@ -101,4 +101,8 @@
     <string name="player_automatic_translation">Automatically created translation</string>
     <string name="player_automatic_pronunciation">Automatically created pronunciation</string>
     <string name="player_a11y_separator">", "</string>
+    <string name="home_sign_in_hint">Sign in to QQ Music or NetEase Cloud Music in Settings to show a mixed personalized feed here.</string>
+    <string name="home_recommendations_failed">Some recommendations could not be loaded. Refresh to try again.</string>
+    <string name="home_recommended_songs">Recommended Songs</string>
+    <string name="home_recommended_playlists">Recommended Playlists</string>
 </resources>

@@ -101,4 +101,8 @@
     <string name="player_automatic_translation">自动生成的翻译</string>
     <string name="player_automatic_pronunciation">自动生成的发音</string>
     <string name="player_a11y_separator">"，"</string>
+    <string name="home_sign_in_hint">在设置中登录 QQ 音乐或网易云音乐后，这里会显示混合个性化推荐。</string>
+    <string name="home_recommendations_failed">部分推荐暂时无法加载，可刷新重试。</string>
+    <string name="home_recommended_songs">为你推荐的歌曲</string>
+    <string name="home_recommended_playlists">为你推荐的歌单</string>
 </resources>

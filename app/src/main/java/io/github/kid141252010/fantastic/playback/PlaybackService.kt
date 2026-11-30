@@ -31,6 +31,12 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.NeteaseAudio
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+import io.github.kid141252010.fantastic.data.MembershipState
+import io.github.kid141252010.fantastic.data.ProviderAudioAddress
+import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.Track
+import io.github.kid141252010.fantastic.data.musicProvider
+import java.io.IOException
 
 /** 后台播放服务：持有 ExoPlayer 和 MediaSession，通知栏、耳机按键、蓝牙控制都走这里。 */
 class PlaybackService : MediaSessionService() {
@@ -46,7 +52,36 @@ class PlaybackService : MediaSessionService() {
         val app = application as FantasticApp
         val cache = app.playbackCache
         val requests = NativeAudioRequests()
-        val audioSources = DefaultDataSource.Factory(this) { NativeAudioDataSource(app.audioHttp, app.netease, requests) }
+        val providerAudioResolver: suspend (NativeAudioRequests.Request) -> ProviderAudioAddress? = resolver@ { request ->
+            val song = request.song
+            val provider = song.source.musicProvider ?: return@resolver null
+            val account = app.providerAccounts.session(provider)
+            if (account == null) {
+                if (song.providerAccountId != null) throw IOException("Sign in to the account that supplied this track")
+                return@resolver null
+            }
+            if (account.accountId != song.providerAccountId || account.sessionId != song.providerSessionId) {
+                throw IOException("Playback account changed; select the track again")
+            }
+            val client = app.providerClient(provider)
+            // Recheck for each new audio resolution. Errors/Unknown never become non-VIP.
+            val membership = client.refreshMembership(account.accountId).membership
+            if (app.providerAccounts.session(provider)?.sessionId != account.sessionId) {
+                throw IOException("Playback account changed; discard response")
+            }
+            when (membership) {
+                MembershipState.Active -> client.resolveAudio(request.track, song.quality, account.accountId)
+                MembershipState.Inactive -> null
+                MembershipState.Unknown -> throw IOException("Unable to verify account membership")
+            }
+        }
+        val providerSessionCurrent: (NativeSong) -> Boolean = { song ->
+            val account = song.source.musicProvider?.let(app.providerAccounts::session)
+            account?.accountId == song.providerAccountId && account?.sessionId == song.providerSessionId
+        }
+        val audioSources = DefaultDataSource.Factory(this) {
+            NativeAudioDataSource(app.audioHttp, app.netease, requests, providerAudioResolver, providerSessionCurrent)
+        }
         val mediaSources = DefaultMediaSourceFactory(DataSource.Factory {
             CachedAudioDataSource(cache, audioSources.createDataSource())
         }).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
@@ -66,7 +101,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         val apple = ApplePlaybackEngine(this, app.api, app.prefs, app.appleMediaClient, cache, app.downloads)
-        val player = FantasticSessionPlayer(this, native, apple, app.prefs, app.downloads, cache, requests)
+        val player = FantasticSessionPlayer(this, native, apple, app.prefs, app.downloads, cache, requests, app.providerAccounts)
         val open = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -184,8 +219,9 @@ class PlaybackService : MediaSessionService() {
 
 /** A resolver can finish after the corresponding media item is removed. It updates only its own request. */
 internal class NativeAudioRequests {
-    class Request(val uri: Uri, val song: NativeSong) {
+    class Request(val uri: Uri, val song: NativeSong, val track: Track) {
         val audio = AtomicReference<NeteaseAudio?>()
+        val actualProviderQuality = AtomicReference<String?>()
     }
 
     private val requests = ConcurrentHashMap<String, Request>()

@@ -65,6 +65,7 @@ import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3PreferenceRow
 import io.github.kid141252010.fantastic.ui.Md3SectionHeader
+import io.github.kid141252010.fantastic.ui.ProviderAccountsSection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -296,6 +297,8 @@ fun SettingsScreen(
                         StatusMessage(AppText.get(R.string.settings_capabilities_error, it), isError = true)
                     }
 
+                    ProviderAccountsSection(app)
+                    
                     Md3SectionHeader(AppText.get(R.string.settings_font_weights))
                     FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
                         prefs.fontWeights = prefs.fontWeights.copy(body = it)

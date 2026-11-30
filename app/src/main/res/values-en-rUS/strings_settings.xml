@@ -141,4 +141,27 @@
     <string name="settings_lyric_blur_android_requirement">Requires Android 12 or later; saved preferences are retained</string>
     <string name="settings_lyric_blur_offset">Blur Strength Offset</string>
     <string name="settings_lyric_blur_offset_a11y">Lyric blur strength offset (pixels)</string>
+    <string name="settings_provider_accounts">Music Accounts</string>
+    <string name="settings_provider_qq">QQ Music</string>
+    <string name="settings_provider_netease">NetEase Cloud Music</string>
+    <string name="settings_provider_signed_in">Signed in: %1$s</string>
+    <string name="settings_provider_signed_out">Not signed in</string>
+    <string name="settings_provider_sign_in">Sign in with QR</string>
+    <string name="settings_provider_sign_out">Sign out</string>
+    <string name="settings_provider_account_notice">Credentials stay encrypted on this device and are never sent to Fantastic. Members play with their own account; nonmembers and signed-out users use Fantastic. Membership lookup errors do not switch audio sources.</string>
+    <string name="settings_provider_login_expired">The QR code expired. Request a new one.</string>
+    <string name="settings_provider_login_failed">Sign-in failed</string>
+    <string name="settings_provider_qr">Sign-in QR code</string>
+    <string name="settings_provider_scan_qr">Scan this QR code with the matching music app.</string>
+    <string name="settings_provider_membership_unknown">Membership is unverified. It will be checked before playback; errors do not switch audio sources.</string>
+    <string name="provider_cancel">Cancel</string>
+    <string name="provider_refresh">Retry / Refresh</string>
+    <string name="provider_membership_active">Active member · Your account</string>
+    <string name="provider_membership_inactive">Nonmember · Fantastic</string>
+    <string name="provider_membership_failed">Membership could not be verified. Try again.</string>
+    <string name="provider_login_scanned">Scanned. Confirm sign-in in the official app.</string>
+    <string name="provider_scan_qq">Scan with QQ on another device and approve QQ Music sign-in.</string>
+    <string name="provider_no_recommendations">No recommendations are available yet.</string>
+    <string name="provider_playlist_failed">The complete playlist could not be loaded. Try again.</string>
+    <string name="provider_playlist_empty">No playable songs are available in this playlist.</string>
 </resources>
