@@ -173,8 +173,11 @@ private fun TtmlElement?.inlineRole(role: String, preferred: List<String>): Ttml
     chooseLanguage(this?.elements("span")?.filter { it.role == role }.orEmpty(), preferred)
 
 private fun TtmlElement.rubyBaseText(): String = buildString {
-    for (child in children) if (child is TtmlElement && child.ruby == "base") {
-        child.appendLyricText(this)
+    for (child in children) if (child is TtmlElement) when (child.ruby) {
+        "base" -> child.appendLyricText(this)
+        "baseContainer" -> for (base in child.children) {
+            if (base is TtmlElement && base.ruby == "base") base.appendLyricText(this)
+        }
     }
 }
 
@@ -226,9 +229,10 @@ private fun TtmlElement.rubyToken(lineBegin: Long, lineEnd: Long): ParsedToken {
 private fun TtmlElement?.wordSpans(lineBegin: Long = 0L, lineEnd: Long = 0L): List<ParsedToken> {
     if (this == null) return emptyList()
     val tokens = ArrayList<ParsedToken>(children.size)
+    val hasRuby = children.any { it is TtmlElement && it.name == "span" && it.role.isEmpty() && it.ruby == "container" }
     for (child in children) when (child) {
-        is TtmlChild.Text -> if (!child.cdata && child.value.isNotEmpty() && child.value.isLyricBlank()) {
-            tokens.add(ParsedToken(0, 0, child.value, whitespace = true))
+        is TtmlChild.Text -> if (!child.cdata && child.value.isNotEmpty() && (child.value.isLyricBlank() || hasRuby)) {
+            tokens.add(ParsedToken(0, 0, child.value, whitespace = child.value.isLyricBlank()))
         } else Unit
         is TtmlElement -> if (child.name == "span" && child.role.isEmpty()) {
             if (child.ruby == "container") {
@@ -240,6 +244,42 @@ private fun TtmlElement?.wordSpans(lineBegin: Long = 0L, lineEnd: Long = 0L): Li
         } else Unit
     }
     return tokens
+}
+
+private fun TtmlElement?.hasRubyContainer(): Boolean =
+    this?.elements("span")?.any { it.role.isEmpty() && it.ruby == "container" } == true
+
+private fun TtmlElement.hasOwnTimedRubyReading(): Boolean {
+    fun timedReading(node: TtmlElement): Boolean = node.textContent().collapseLyricSpace().isNotEmpty() &&
+        optionalTime(node.attr("begin")) != null && optionalTime(node.attr("end")) != null
+
+    return children.any { child ->
+        child is TtmlElement && when (child.ruby) {
+            "text" -> timedReading(child)
+            "textContainer" -> child.children.any { reading ->
+                reading is TtmlElement && reading.ruby == "text" && timedReading(reading)
+            }
+            else -> false
+        }
+    }
+}
+
+private fun TtmlElement?.hasRubyWordTiming(lineBegin: Long, lineEnd: Long): Boolean =
+    this?.elements("span")?.any { container ->
+        container.role.isEmpty() && container.ruby == "container" &&
+            !container.rubyToken(lineBegin, lineEnd).whitespace && container.hasOwnTimedRubyReading()
+    } == true
+
+private fun TtmlElement?.hasOrdinaryWordSpan(): Boolean =
+    this?.elements("span")?.any { span ->
+        span.role.isEmpty() && span.ruby != "container" && span.ruby != "textContainer" && span.ruby != "text" &&
+            !buildString { span.appendLyricText(this) }.isLyricBlank()
+    } == true
+
+private fun TtmlElement?.hasInferredWordTiming(lineBegin: Long, lineEnd: Long): Boolean = when {
+    this == null -> false
+    hasRubyContainer() -> hasOrdinaryWordSpan() || hasRubyWordTiming(lineBegin, lineEnd)
+    else -> wordSpans(lineBegin, lineEnd).any { !it.whitespace }
 }
 
 internal fun finalLyricParenthesisGroup(text: String): IntRange? {
@@ -374,6 +414,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
 
     val lines = ArrayList<ParsedLine>()
+    val inferredWordTiming = ArrayList<Boolean>()
     val sections = body.elements("div").mapIndexed { sectionIndex, section ->
         val sectionBegin = parseTime(section.attr("begin", fallback = "0"))
         val sectionEnd = parseTime(section.attr("end", fallback = "0"))
@@ -388,6 +429,8 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
             val translationNode = translation.entries[key] ?: paragraph.inlineRole("x-translation", preferred)
             val pronunciationNode = pronunciation.entries[key] ?: paragraph.inlineRole("x-roman", preferred)
             val backgroundNode = paragraph.elements("span").firstOrNull { it.role == "x-bg" }
+            var mainTimingNode = paragraph
+            var backgroundTimingNode = backgroundNode
             val backgroundTranslations = translationNode?.elements("span")?.filter { it.role == "x-bg" }.orEmpty()
             val background = voice(
                 backgroundNode,
@@ -406,9 +449,11 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
             if (allowReplacement) replacement.entries[key]?.let { node ->
                 main.text = node.textWithoutRoles()
                 main.tokens = node.wordSpans(begin, end)
+                mainTimingNode = node
                 node.elements("span").firstOrNull { it.role == "x-bg" }?.let {
                     background.text = it.textWithoutRoles()
                     background.tokens = it.wordSpans(begin, end)
+                    backgroundTimingNode = it
                 }
             }
             background.text = unwrapBackingText(background.text)
@@ -425,6 +470,10 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     }
                 }
             }
+            inferredWordTiming.add(
+                mainTimingNode.hasInferredWordTiming(begin, end) ||
+                    backgroundTimingNode.hasInferredWordTiming(begin, end),
+            )
             ParsedLine(begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming }, key, paragraph.attr("agent", META_NS))
                 .also(lines::add)
         }
@@ -432,7 +481,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
     val timing = root.attr("timing", APPLE_NS).ifEmpty {
         when {
-            lines.any { line -> line.main.tokens.any { !it.whitespace } || line.background.tokens.any { !it.whitespace } } -> "Word"
+            inferredWordTiming.any { it } -> "Word"
             lines.any { it.begin != 0L || it.end != 0L } -> "Line"
             else -> "None"
         }

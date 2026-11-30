@@ -8,6 +8,64 @@ import org.junit.Test
 
 class NativeTtmlParserTest {
     @Test
+    fun rubyVoiceRetainsUntimedPlainTextAroundRubyContainers() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p>君の<span s:ruby="container"><span s:ruby="base">声</span><span s:ruby="textContainer"><span s:ruby="text">こえ</span></span></span>が聞こえる<span ttm:role="x-translation">I can hear you</span></p>
+            """.trimIndent(),
+        ), "ja")
+        val line = parsed.lines.single()
+        assertEquals("君の声が聞こえる", line.main.text)
+        assertEquals(listOf("君の", "声", "が聞こえる"), line.main.tokens.map { it.text })
+        assertEquals(ParsedToken(0L, 0L, "君の"), line.main.tokens.first())
+        assertEquals(listOf(LyricRubySegment(0L, 0L, "こえ")), line.main.tokens[1].ruby)
+        assertEquals("None", parsed.timing)
+    }
+
+    @Test
+    fun rubyBaseContainerPreservesBaseTextInTextAndToken() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p><span s:ruby="container"><span s:ruby="baseContainer"><span s:ruby="base">東</span><span s:ruby="base">京</span></span><span s:ruby="textContainer"><span s:ruby="text">とうきょう</span></span></span></p>
+            """.trimIndent(),
+        ), "ja")
+        val line = parsed.lines.single()
+        assertEquals("東京", line.main.text)
+        assertEquals("東京", line.main.tokens.single().text)
+        assertEquals("とうきょう", line.main.tokens.single().ruby.single().text)
+    }
+
+    @Test
+    fun untimedRubyWithoutParagraphTimingDoesNotInferWordTiming() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p><span s:ruby="container"><span s:ruby="base">恋</span><span s:ruby="textContainer"><span s:ruby="text">こい</span></span></span></p>
+            """.trimIndent(),
+        ), "ja")
+        assertEquals("None", parsed.timing)
+    }
+
+    @Test
+    fun untimedRubyWithParagraphTimingInfersLineTiming() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p begin="2" end="4"><span s:ruby="container"><span s:ruby="base">恋</span><span s:ruby="textContainer"><span s:ruby="text">こい</span></span></span></p>
+            """.trimIndent(),
+        ), "ja")
+        assertEquals("Line", parsed.timing)
+    }
+
+    @Test
+    fun rubyReadingWithOwnTimingInfersWordTiming() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p><span s:ruby="container"><span s:ruby="base">恋</span><span s:ruby="textContainer"><span s:ruby="text" begin="1.2" end="1.8">こい</span></span></span></p>
+            """.trimIndent(),
+        ), "ja")
+        assertEquals("Word", parsed.timing)
+    }
+
+    @Test
     fun rubySamplePreservesBaseTextWordTimingAndLineAnnotations() = runBlocking {
         val parsed = parseNativeTtml(document(
             """

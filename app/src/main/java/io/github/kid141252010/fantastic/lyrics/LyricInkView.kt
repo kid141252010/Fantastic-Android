@@ -762,8 +762,8 @@ internal class LyricInkView(context: Context) : View(context) {
             val mainLayoutText = mainSpaced.layoutText()
             val naturalMainWidth = ceil(Layout.getDesiredWidth(mainLayoutText, mainPaint)).toInt().coerceAtLeast(1)
             val hasRuby = rubyPaint != null && token.ruby.any { it.text.isNotBlank() }
-            // Ruby word bodies stay on one line; wrapping happens between columns, not inside them.
-            val wrapMain = rubyPaint == null && containsCjk(token.text) && naturalMainWidth > available
+            // Keep ruby word bodies together while allowing other columns to wrap within the row.
+            val wrapMain = !hasRuby && containsCjk(token.text) && naturalMainWidth > available
             val mainLayout = textLayout(mainLayoutText, mainPaint, if (wrapMain) available else naturalMainWidth,
                 staticLineHeight = isStatic)
             val readingLeading = token.pronunciation.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
@@ -776,7 +776,7 @@ internal class LyricInkView(context: Context) : View(context) {
             val readingLayoutText = LyricTextAutospace.apply(readingText).layoutText()
             val naturalReadingWidth = if (readingText.isBlank()) 1 else
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
-            val wrapReading = rubyPaint == null && containsCjk(readingText) && naturalReadingWidth > available
+            val wrapReading = !hasRuby && containsCjk(readingText) && naturalReadingWidth > available
             val readingLayout = if (readingText.isBlank()) null else textLayout(readingLayoutText, readingPaint,
                 if (wrapReading) available else naturalReadingWidth)
             val ruby = if (hasRuby) token.ruby.filter { it.text.isNotBlank() }.map { segment ->
@@ -787,7 +787,7 @@ internal class LyricInkView(context: Context) : View(context) {
             } else emptyList()
             var baseCenter = 0f
             var mainOffset = 0f
-            val width = if (rubyPaint == null) maxOf(mainLayout.width, readingLayout?.width ?: 0).toFloat() else {
+            val width = if (!hasRuby) maxOf(mainLayout.width, readingLayout?.width ?: 0).toFloat() else {
                 // Whitespace belongs to a column for wrapping, but ruby covers only its base text.
                 val first = mainText.indexOfFirst { !isSpace(it) }.coerceAtLeast(0)
                 val last = mainText.indexOfLast { !isSpace(it) } + 1
@@ -857,7 +857,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (rightToLeft) left += gap
                 fun addCell(layout: StaticLayout, baseline: Float, sweep: SweepRow): Block {
                     val reading = sweep.pronunciation
-                    val cellLeft = left + if (rubyPaint != null) {
+                    val cellLeft = left + if (column.ruby.isNotEmpty()) {
                         (column.mainOffset + if (reading) column.baseCenter - layout.width / 2f else 0f) * column.scale
                     } else if (rightToLeft) column.width - layout.width * column.scale else 0f
                     val block = Block(layout.text.toString(), layout.paint, layout, cellLeft,
