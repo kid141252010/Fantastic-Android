@@ -104,6 +104,26 @@ class AppleCatalogApi(
     suspend fun searchPage(next: String, language: String? = null): AppleSearchResult =
         searchResult(request(next, SEARCH_PAGE_PARAMS, language))
 
+    suspend fun searchTop(
+        term: String,
+        offset: Int = 0,
+        limit: Int = 30,
+        storefront: String = prefs.storefront,
+        next: String? = null,
+        language: String? = null,
+    ): AppleSearchResult {
+        require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
+        require(offset >= 0 && limit > 0)
+        val params = SEARCH_PAGE_PARAMS.toMutableMap().apply {
+            put("term", term)
+            put("types", SEARCH_TYPES.joinToString(",") { it.route })
+            put("groups", "top")
+            put("limit", limit.toString())
+            if (next == null) put("offset", offset.toString())
+        }
+        return searchResult(request(next ?: "${catalog(storefront)}/search", params, language))
+    }
+
     suspend fun suggestions(
         term: String,
         storefront: String = prefs.storefront,
