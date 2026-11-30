@@ -25,6 +25,31 @@ import io.github.kid141252010.fantastic.playback.OfflineDownload
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
 import io.github.kid141252010.fantastic.ui.theme.appAccentColors
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+
+internal data class CollectionDownloadRemoval(val title: String, val tracks: List<Track>)
+
+@Composable
+internal fun CollectionDownloadRemovalDialog(
+    request: CollectionDownloadRemoval,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.library_remove_all_downloads_title)) },
+        text = { Text(stringResource(R.string.library_remove_all_downloads_body, request.title, request.tracks.size)) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.library_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = onConfirm, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                Text(stringResource(R.string.library_remove_all_downloads))
+            }
+        },
+    )
+}
 
 /** A page-level projection of the existing manual-download records, not a download job. */
 internal data class CollectionDownloads(
