@@ -188,7 +188,7 @@ class Prefs(context: Context) {
 
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://music.1412.tech"
+        const val DEFAULT_BASE_URL = "https://music.1412520.xyz"
         const val DEFAULT_STOREFRONT = "ca"
 
         val QQ_QUALITIES = listOf(
