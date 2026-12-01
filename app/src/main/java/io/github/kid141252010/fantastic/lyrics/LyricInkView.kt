@@ -1363,8 +1363,13 @@ internal class LyricInkView(context: Context) : View(context) {
                 val alpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    // Translations and agent names share opacity; karaoke stays at rest, sentence sync is unbound.
-                    block.translation || block.agentName -> when {
+                    // Whole-line annotations stay at rest; paired readings use timed glyph bands.
+                    block.translation || block.pronunciation -> when {
+                        isStatic && block.translation -> LyricMotion.legacyTranslationAlpha
+                        isStatic -> 204
+                        else -> LyricMotion.waiting
+                    }
+                    block.agentName -> when {
                         isStatic -> LyricMotion.legacyTranslationAlpha
                         isWord -> LyricMotion.waiting
                         else -> 255
