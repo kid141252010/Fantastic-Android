@@ -129,53 +129,53 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 discardLogin(challenge)
                 return@withLock ProviderLoginPoll.Expired
             }
-            try {
-                challenge.step = "qr_poll"
-                val url = QR_POLL.toHttpUrl().newBuilder()
-                    .addQueryParameter("u1", LOGIN_JUMP)
-                    .addQueryParameter("ptqrtoken", token(challenge.signature, 0).toString())
-                    .addQueryParameter("ptredirect", "0")
-                    .addQueryParameter("h", "1")
-                    .addQueryParameter("t", "1")
-                    .addQueryParameter("g", "1")
-                    .addQueryParameter("from_ui", "1")
-                    .addQueryParameter("ptlang", "2052")
-                    .addQueryParameter("action", "0-0-${System.currentTimeMillis()}")
-                    .addQueryParameter("js_ver", challenge.jsVersion)
-                    .addQueryParameter("js_type", "1")
-                    .addQueryParameter("login_sig", challenge.loginSignature)
-                    .addQueryParameter("pt_uistyle", "40")
-                    .addQueryParameter("aid", APP_ID)
-                    .addQueryParameter("daid", DAID)
-                    .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
-                    .addQueryParameter("has_onekey", "1")
-                    .build()
-                val response = exchange(loginRequest(url), challenge.http, MAX_LOGIN_BYTES, challenge)
-                requireLoginSuccess(response, challenge)
-                ensureLogin(challenge)
-                val callback = callbackArguments(response.bytes.toString(Charsets.UTF_8))
-                when (callback[0]) {
-                    "66" -> ProviderLoginPoll.Waiting
-                    "67" -> ProviderLoginPoll.Scanned
-                    "65" -> {
-                        discardLogin(challenge)
-                        ProviderLoginPoll.Expired
-                    }
-                    "0" -> {
-                        try {
-                            ProviderLoginPoll.Complete(finishLogin(challenge, callback[2]))
-                        } finally {
-                            discardLogin(challenge)
-                        }
-                    }
-                    else -> {
-                        discardLogin(challenge)
-                        throw loginError("qr_poll", ProviderLoginFailure.Rejected, businessCode = callback[0].toIntOrNull())
-                    }
+            challenge.step = "qr_poll"
+            val url = QR_POLL.toHttpUrl().newBuilder()
+                .addQueryParameter("u1", LOGIN_JUMP)
+                .addQueryParameter("ptqrtoken", token(challenge.signature, 0).toString())
+                .addQueryParameter("ptredirect", "0")
+                .addQueryParameter("h", "1")
+                .addQueryParameter("t", "1")
+                .addQueryParameter("g", "1")
+                .addQueryParameter("from_ui", "1")
+                .addQueryParameter("ptlang", "2052")
+                .addQueryParameter("action", "0-0-${System.currentTimeMillis()}")
+                .addQueryParameter("js_ver", challenge.jsVersion)
+                .addQueryParameter("js_type", "1")
+                .addQueryParameter("login_sig", challenge.loginSignature)
+                .addQueryParameter("pt_uistyle", "40")
+                .addQueryParameter("aid", APP_ID)
+                .addQueryParameter("daid", DAID)
+                .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
+                .addQueryParameter("has_onekey", "1")
+                .build()
+            val response = exchange(loginRequest(url), challenge.http, MAX_LOGIN_BYTES, challenge)
+            requireLoginSuccess(response, challenge)
+            ensureLogin(challenge)
+            val callback = callbackArguments(response.bytes.toString(Charsets.UTF_8))
+            when (callback[0]) {
+                "66" -> ProviderLoginPoll.Waiting
+                "67" -> ProviderLoginPoll.Scanned
+                "65" -> {
+                    discardLogin(challenge)
+                    ProviderLoginPoll.Expired
                 }
-            } catch (error: CancellationException) {
-                discardLogin(challenge)
-                throw error
+                "0" -> {
+                    val account = try {
+                        finishLogin(challenge, callback[2])
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        discardLogin(challenge)
+                        throw error
+                    }
+                    discardLogin(challenge)
+                    ProviderLoginPoll.Complete(account)
+                }
+                else -> {
+                    discardLogin(challenge)
+                    throw loginError("qr_poll", ProviderLoginFailure.Rejected, businessCode = callback[0].toIntOrNull())
+                }
             }
         }
     }
@@ -890,7 +890,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             challenge?.register(call)
             continuation.invokeOnCancellation {
                 call.cancel()
-                if (challenge != null) discardLogin(challenge)
+                // Request cancellation stops this call; the login operation owns challenge cleanup.
             }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
