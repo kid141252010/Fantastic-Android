@@ -125,4 +125,5 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
 
     testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("net.sf.kxml:kxml2:2.3.0")
 }

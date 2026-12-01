@@ -443,7 +443,9 @@ class LyricsController(
     }
 
     private fun LyricVoice.hasTranslation() = translation.isNotBlank() && !translation.equals(text, ignoreCase = true)
-    private fun LyricVoice.hasPronunciation() = pronunciation.isNotBlank() || tokens.any { it.pronunciation.isNotBlank() }
+    private fun LyricVoice.hasPronunciation() = pronunciation.isNotBlank() || tokens.any { token ->
+        token.pronunciation.isNotBlank() || token.ruby.any { it.text.isNotBlank() }
+    }
 
     private fun note(id: String?, event: String) {
         val diagnostic = BackendText.lyricDiagnostic(id ?: "-", _status.value.label, event)

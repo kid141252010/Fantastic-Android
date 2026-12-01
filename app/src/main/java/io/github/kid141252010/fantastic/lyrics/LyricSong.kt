@@ -42,6 +42,15 @@ internal data class LyricToken(
     val text: String,
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
+    val ruby: List<LyricRubySegment> = emptyList(),
 ) {
     val isTimed: Boolean get() = begin != 0L || end != 0L
 }
+
+/** A reading above its token, timed in milliseconds on the same audio timeline. */
+@Serializable
+internal data class LyricRubySegment(
+    val begin: Long,
+    val end: Long,
+    val text: String,
+)

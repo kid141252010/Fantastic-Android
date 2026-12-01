@@ -18,7 +18,7 @@ internal data class CachedLyrics(val source: String, val song: LyricSong)
 
 /** Stores the complete parsed song, including the timing and annotation data used by the renderer. */
 internal class LyricsCache(context: Context) {
-    private val directory = File(context.cacheDir, "lyrics-v1")
+    private val directory = File(context.cacheDir, "lyrics-v2")
     private val disk by lazy {
         DiskCache.Builder().directory(directory.toOkioPath()).maxSizeBytes(MAX_BYTES).build()
     }
