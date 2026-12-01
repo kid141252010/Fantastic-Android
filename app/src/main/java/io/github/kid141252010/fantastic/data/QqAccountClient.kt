@@ -1157,7 +1157,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val SMS_NAVIGATION_HOSTS = setOf("y.qq.com")
         val SMS_RESOURCE_HOSTS = SMS_NAVIGATION_HOSTS + setOf(
             "u.y.qq.com", "c.y.qq.com", "y.gtimg.cn", "imgcache.qq.com", "ssl.captcha.qq.com",
-            "turing.captcha.qcloud.com",
+            "turing.captcha.qcloud.com", "captcha.tencentcloudapi.com",
             "t.captcha.qq.com", "captcha.gtimg.com", "qq-web.cdn-go.cn", "static-res.qq.com",
         )
     }
