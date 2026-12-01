@@ -249,9 +249,13 @@ private fun TtmlElement?.wordSpans(lineBegin: Long = 0L, lineEnd: Long = 0L): Li
 private fun TtmlElement?.hasRubyContainer(): Boolean =
     this?.elements("span")?.any { it.role.isEmpty() && it.ruby == "container" } == true
 
-private fun TtmlElement.hasOwnTimedRubyReading(): Boolean {
+private fun TtmlElement.hasTimedRubyReading(): Boolean {
+    // Match rubyToken's reading/container fallback without inheriting paragraph timing.
+    val fallbackBegin = optionalTime(attr("begin"))
+    val fallbackEnd = optionalTime(attr("end"))
     fun timedReading(node: TtmlElement): Boolean = node.textContent().collapseLyricSpace().isNotEmpty() &&
-        optionalTime(node.attr("begin")) != null && optionalTime(node.attr("end")) != null
+        (optionalTime(node.attr("begin")) ?: fallbackBegin) != null &&
+        (optionalTime(node.attr("end")) ?: fallbackEnd) != null
 
     return children.any { child ->
         child is TtmlElement && when (child.ruby) {
@@ -267,7 +271,7 @@ private fun TtmlElement.hasOwnTimedRubyReading(): Boolean {
 private fun TtmlElement?.hasRubyWordTiming(lineBegin: Long, lineEnd: Long): Boolean =
     this?.elements("span")?.any { container ->
         container.role.isEmpty() && container.ruby == "container" &&
-            !container.rubyToken(lineBegin, lineEnd).whitespace && container.hasOwnTimedRubyReading()
+            !container.rubyToken(lineBegin, lineEnd).whitespace && container.hasTimedRubyReading()
     } == true
 
 private fun TtmlElement?.hasOrdinaryWordSpan(): Boolean =

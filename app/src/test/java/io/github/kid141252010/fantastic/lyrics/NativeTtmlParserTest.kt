@@ -66,6 +66,34 @@ class NativeTtmlParserTest {
     }
 
     @Test
+    fun rubyContainersWithOwnTimingInferWordTiming() = runBlocking {
+        val parsed = parseNativeTtml(document(
+            """
+                <p begin="2" end="8"><span s:ruby="container" begin="3" end="4"><span s:ruby="base">恋</span><span s:ruby="textContainer"><span s:ruby="text">こい</span></span></span><span s:ruby="container" begin="5" end="6"><span s:ruby="base">文</span><span s:ruby="textContainer"><span s:ruby="text">ぶみ</span></span></span></p>
+            """.trimIndent(),
+        ), "ja")
+        assertEquals("Word", parsed.timing)
+        assertEquals(listOf(
+            ParsedToken(3_000L, 4_000L, "恋", ruby = listOf(LyricRubySegment(3_000L, 4_000L, "こい"))),
+            ParsedToken(5_000L, 6_000L, "文", ruby = listOf(LyricRubySegment(5_000L, 6_000L, "ぶみ"))),
+        ), parsed.lines.single().main.tokens)
+    }
+
+    @Test
+    fun rubyReadingAndContainerCanSupplyOppositeTimingBounds() = runBlocking {
+        for ((containerTiming, readingTiming) in listOf("end=\"4\"" to "begin=\"3\"", "begin=\"3\"" to "end=\"4\"")) {
+            val parsed = parseNativeTtml(document(
+                """
+                    <p begin="2" end="8"><span s:ruby="container" $containerTiming><span s:ruby="base">恋</span><span s:ruby="textContainer"><span s:ruby="text" $readingTiming>こい</span></span></span></p>
+                """.trimIndent(),
+            ), "ja")
+            assertEquals("Word", parsed.timing)
+            assertEquals(listOf(ParsedToken(3_000L, 4_000L, "恋", ruby = listOf(LyricRubySegment(3_000L, 4_000L, "こい")))),
+                parsed.lines.single().main.tokens)
+        }
+    }
+
+    @Test
     fun rubySamplePreservesBaseTextWordTimingAndLineAnnotations() = runBlocking {
         val parsed = parseNativeTtml(document(
             """
