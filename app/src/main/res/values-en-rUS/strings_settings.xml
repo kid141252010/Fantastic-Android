@@ -196,4 +196,13 @@
     <string name="provider_web_update_required">This sign-in method requires Android System WebView with isolated profile support. Update WebView and try again.</string>
     <string name="provider_web_qr_notice">Scan the official QR code with the NetEase Cloud Music app; pinch to zoom if needed. Complete any security checks on the page, then press the button below. The provider must still confirm your account identity.</string>
     <string name="provider_login_verification_unavailable">The provider requires verification, but its address does not meet the security policy. Report host %1$s and the error code below, not the full URL.</string>
+    <string name="settings_category_playback_title">Playback &amp; Downloads</string>
+    <string name="settings_category_appearance_title">Appearance &amp; Lyrics</string>
+    <string name="settings_category_application_title">App</string>
+    <string name="settings_category_server_summary">Server address, Apple Music region, and connection status</string>
+    <string name="settings_category_playback_summary">Source quality, track transitions, cache, and download quality</string>
+    <string name="settings_category_appearance_summary">Font weights, lyric display, and lyrics language options</string>
+    <string name="settings_category_library_summary">Show or hide source labels in the library</string>
+    <string name="settings_category_application_summary">App interface language</string>
+    <string name="settings_category_diagnostics_summary">Playback state and diagnostic log</string>
 </resources>

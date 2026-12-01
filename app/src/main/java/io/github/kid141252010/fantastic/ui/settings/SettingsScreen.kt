@@ -126,6 +126,7 @@ fun SettingsScreen(
     var neteaseCapabilities by remember { mutableStateOf<NeteaseCapabilities?>(null) }
     var neteaseError by remember { mutableStateOf<String?>(null) }
     var choicePanel by remember { mutableStateOf<SettingsChoicePanel?>(null) }
+    var settingsSection by remember { mutableStateOf<SettingsSection?>(null) }
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
@@ -206,11 +207,11 @@ fun SettingsScreen(
             topBar = {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = AppText.get(R.string.settings_close))
+                        IconButton(onClick = { if (settingsSection == null) onClose() else settingsSection = null }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = AppText.get(if (settingsSection == null) R.string.settings_close else R.string.settings_back))
                         }
                     },
-                    title = { Text(AppText.get(R.string.settings_title)) },
+                    title = { Text(settingsSection?.title ?: AppText.get(R.string.settings_title)) },
                 )
             },
         ) { innerPadding ->
@@ -219,220 +220,242 @@ fun SettingsScreen(
                 contentPadding = innerPadding,
             ) {
                 item {
-                    Md3SectionHeader(AppText.get(R.string.settings_language))
-                    Md3PreferenceRow(
-                        title = AppText.get(R.string.settings_language),
-                        summary = AppLanguages.label(selectedLanguage),
-                        onClick = { choicePanel = SettingsChoicePanel.Language },
-                    )
-                    Text(AppText.get(R.string.settings_language_summary),
-                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Md3SectionHeader(AppText.get(R.string.settings_server))
-                    OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = {
-                            baseUrl = it
-                            saveError = if (SourceStatus.normalizeBaseUrl(it) == null) {
-                                AppText.get(R.string.settings_server_invalid)
-                            } else null
-                        },
-                        label = { Text(AppText.get(R.string.settings_server_address)) },
-                        singleLine = true,
-                        enabled = !checking,
-                        isError = saveError != null,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        supportingText = if (baseUrl.trim().startsWith("http://", ignoreCase = true)) {
-                            { Text(AppText.get(R.string.settings_http_warning)) }
-                        } else null,
-                    )
-                    OutlinedTextField(
-                        value = storefront,
-                        onValueChange = {
-                            storefrontDraft = it
-                            storefrontEdited = true
-                            saveStorefrontIfValid(it, cachedWrapper)
-                        },
-                        label = { Text(AppText.get(R.string.settings_apple_region)) },
-                        singleLine = true,
-                        enabled = !checking,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        isError = storefrontValidationError != null,
-                        supportingText = if (storefrontValidationError != null) {
-                            { Text(storefrontValidationError) }
-                        } else null,
-                    )
-                    regions.persistenceError?.let { StatusMessage(it, isError = true) }
-                    StatusMessage(AppText.get(R.string.settings_cached_regions, cachedWrapper?.joinToString()?.ifEmpty { AppText.get(R.string.settings_none) } ?: AppText.get(R.string.settings_unknown)))
-                    regionEntry?.wrapperError?.let { StatusMessage(AppText.get(R.string.settings_wrapper_region, it), isError = true) }
-                    if (regionEntry?.wrapperError != null) {
-                        StatusMessage(if (cachedWrapper != null) AppText.get(R.string.settings_region_refresh_failed) else AppText.get(R.string.settings_region_not_loaded), isError = true)
-                        if (cachedWrapper != null) StatusMessage(AppText.get(R.string.settings_wrapper_cached))
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(onClick = ::checkServer, enabled = !serverRequestBusy) {
-                            Text(if (checking) AppText.get(R.string.settings_checking) else AppText.get(R.string.settings_check_save))
-                        }
-                        if (checking) CircularProgressIndicator(Modifier.size(20.dp))
-                        Spacer(Modifier.weight(1f))
-                        Text(AppText.get(R.string.settings_credentials_notice), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    saveError?.let { StatusMessage(it, isError = true) }
-                    checkedAddress?.let { StatusMessage(AppText.get(R.string.settings_saved_server, it)) }
-                    wrapperStatus?.let { status ->
-                        StatusMessage(AppText.get(R.string.settings_status_summary, AppText.get(if (status.serverReachable) R.string.settings_reachable else R.string.settings_status_unknown), status.httpCode, AppText.get(if (status.available) R.string.settings_available else R.string.settings_unavailable), status.message))
-                    }
-                    wrapperError?.let {
-                        StatusMessage(AppText.get(R.string.settings_status_error, it), isError = true)
-                    }
-                    neteaseCapabilities?.let { capabilities ->
-                        StatusMessage(
-                            if (capabilities.enabled) AppText.get(R.string.settings_adapter_enabled, capabilities.qualities.joinToString { it.displayName.ifBlank { it.quality } }.ifEmpty { AppText.get(R.string.settings_server_not_reported) })
-                            else AppText.get(R.string.settings_adapter_disabled),
-                            isError = !capabilities.enabled,
-                        )
-                    }
-                    neteaseError?.let {
-                        StatusMessage(AppText.get(R.string.settings_capabilities_error, it), isError = true)
-                    }
-
-                    ProviderAccountsSection(app)
-                    
-                    Md3SectionHeader(AppText.get(R.string.settings_font_weights))
-                    FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
-                        prefs.fontWeights = prefs.fontWeights.copy(body = it)
-                    }
-                    FontWeightPreference(AppText.get(R.string.settings_heading), fontWeights.title, 600) {
-                        prefs.fontWeights = prefs.fontWeights.copy(title = it)
-                    }
-                    FontWeightPreference(AppText.get(R.string.settings_lyrics), fontWeights.lyrics, 700) {
-                        prefs.fontWeights = prefs.fontWeights.copy(lyrics = it)
-                    }
-                    Text(
-                        AppText.get(R.string.settings_weights_notice),
-                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Md3SectionHeader(AppText.get(R.string.settings_library))
-                    Md3PreferenceRow(
-                        title = AppText.get(R.string.settings_show_sources),
-                        summary = AppText.get(R.string.settings_sources_summary),
-                        trailing = { Switch(checked = showLibrarySources, onCheckedChange = onShowLibrarySourcesChange) },
-                    )
-
-                    Md3SectionHeader(AppText.get(R.string.settings_playback))
-                    QualityPreference(SettingsChoicePanel.QQ.title, Prefs.QQ_QUALITIES.firstOrNull { it.id == qqQuality }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.QQ
-                    }
-                    QualityPreference(SettingsChoicePanel.Netease.title, Prefs.NETEASE_QUALITIES.firstOrNull { it.id == neteaseQuality }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.Netease
-                    }
-                    QualityPreference(SettingsChoicePanel.AppleWifi.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleWifiQuality }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.AppleWifi
-                    }
-                    QualityPreference(SettingsChoicePanel.AppleCellular.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleCellularQuality }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.AppleCellular
-                    }
-                    QualityPreference(SettingsChoicePanel.Spatial.title, Prefs.APPLE_SPATIALS.firstOrNull { it.id == appleSpatial }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.Spatial
-                    }
-                    QualityPreference(SettingsChoicePanel.Transition.title, Prefs.APPLE_TRANSITIONS.firstOrNull { it.id == appleTransition }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.Transition
-                    }
-                    Md3PreferenceRow(
-                        title = SettingsChoicePanel.PlaybackCache.title,
-                        summary = playbackCacheLimit.label,
-                        onClick = { choicePanel = SettingsChoicePanel.PlaybackCache },
-                    )
-
-                    Md3SectionHeader(AppText.get(R.string.settings_downloads))
-                    QualityPreference(SettingsChoicePanel.AppleDownload.title, Prefs.APPLE_QUALITIES.firstOrNull { it.id == appleDownloadQuality }?.label.orEmpty()) {
-                        choicePanel = SettingsChoicePanel.AppleDownload
-                    }
-
-                    Md3SectionHeader(AppText.get(R.string.settings_lyrics))
-                    Md3PreferenceRow(
-                        title = AppText.get(R.string.settings_lyric_blur),
-                        summary = AppText.get(if (lyricBlurSupported) R.string.settings_lyric_blur_summary else R.string.settings_lyric_blur_android_requirement),
-                        trailing = {
-                            Switch(
-                                checked = lyricBlur.enabled,
-                                onCheckedChange = { prefs.lyricBlur = prefs.lyricBlur.copy(enabled = it) },
-                                enabled = lyricBlurSupported,
+                    if (settingsSection == null) {
+                        SettingsSection.entries.forEach { destination ->
+                            Md3PreferenceRow(
+                                title = destination.title,
+                                summary = destination.summary,
+                                onClick = { settingsSection = destination },
                             )
-                        },
-                    )
-                    LyricBlurOffsetPreference(
-                        value = lyricBlur.radiusOffsetPx,
-                        enabled = lyricBlurSupported && lyricBlur.enabled,
-                    ) {
-                        prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
+                        }
                     }
-                    OutlinedTextField(
-                        value = appleLyricsLanguage,
-                        onValueChange = {
-                            appleLyricsLanguage = it
-                            val language = it.trim().ifEmpty { defaultLyricsOptions.language }
-                            lyricsLanguageError = !isValidAppleLyricsTag(language)
-                            if (!lyricsLanguageError) {
-                                val options = prefs.appleLyricsOptions.copy(language = language)
-                                if (options != prefs.appleLyricsOptions) {
-                                    prefs.appleLyricsOptions = options
-                                    lyrics.onAppleLyricsOptionsChanged()
-                                }
+                    if (settingsSection == SettingsSection.Application) {
+                        Md3SectionHeader(AppText.get(R.string.settings_language))
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_language),
+                            summary = AppLanguages.label(selectedLanguage),
+                            onClick = { choicePanel = SettingsChoicePanel.Language },
+                        )
+                        Text(AppText.get(R.string.settings_language_summary),
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (settingsSection == SettingsSection.Server) {
+                        Md3SectionHeader(AppText.get(R.string.settings_server))
+                        OutlinedTextField(
+                            value = baseUrl,
+                            onValueChange = {
+                                baseUrl = it
+                                saveError = if (SourceStatus.normalizeBaseUrl(it) == null) {
+                                    AppText.get(R.string.settings_server_invalid)
+                                } else null
+                            },
+                            label = { Text(AppText.get(R.string.settings_server_address)) },
+                            singleLine = true,
+                            enabled = !checking,
+                            isError = saveError != null,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            supportingText = if (baseUrl.trim().startsWith("http://", ignoreCase = true)) {
+                                { Text(AppText.get(R.string.settings_http_warning)) }
+                            } else null,
+                        )
+                        OutlinedTextField(
+                            value = storefront,
+                            onValueChange = {
+                                storefrontDraft = it
+                                storefrontEdited = true
+                                saveStorefrontIfValid(it, cachedWrapper)
+                            },
+                            label = { Text(AppText.get(R.string.settings_apple_region)) },
+                            singleLine = true,
+                            enabled = !checking,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            isError = storefrontValidationError != null,
+                            supportingText = if (storefrontValidationError != null) {
+                                { Text(storefrontValidationError) }
+                            } else null,
+                        )
+                        regions.persistenceError?.let { StatusMessage(it, isError = true) }
+                        StatusMessage(AppText.get(R.string.settings_cached_regions, cachedWrapper?.joinToString()?.ifEmpty { AppText.get(R.string.settings_none) } ?: AppText.get(R.string.settings_unknown)))
+                        regionEntry?.wrapperError?.let { StatusMessage(AppText.get(R.string.settings_wrapper_region, it), isError = true) }
+                        if (regionEntry?.wrapperError != null) {
+                            StatusMessage(if (cachedWrapper != null) AppText.get(R.string.settings_region_refresh_failed) else AppText.get(R.string.settings_region_not_loaded), isError = true)
+                            if (cachedWrapper != null) StatusMessage(AppText.get(R.string.settings_wrapper_cached))
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = ::checkServer, enabled = !serverRequestBusy) {
+                                Text(if (checking) AppText.get(R.string.settings_checking) else AppText.get(R.string.settings_check_save))
                             }
-                        },
-                        label = { Text(AppText.get(R.string.settings_lyrics_language)) },
-                        singleLine = true,
-                        placeholder = { Text(defaultLyricsOptions.language) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        isError = lyricsLanguageError,
-                        supportingText = if (lyricsLanguageError) {
-                            { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.language)) }
-                        } else null,
-                    )
-                    OutlinedTextField(
-                        value = appleLyricsScript,
-                        onValueChange = {
-                            appleLyricsScript = it
-                            val script = it.trim().ifEmpty { defaultLyricsOptions.script }
-                            lyricsScriptError = !isValidAppleLyricsTag(script)
-                            if (!lyricsScriptError) {
-                                val options = prefs.appleLyricsOptions.copy(script = script)
-                                if (options != prefs.appleLyricsOptions) {
-                                    prefs.appleLyricsOptions = options
-                                    lyrics.onAppleLyricsOptionsChanged()
-                                }
-                            }
-                        },
-                        label = { Text(AppText.get(R.string.settings_lyrics_script)) },
-                        singleLine = true,
-                        placeholder = { Text(defaultLyricsOptions.script) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        isError = lyricsScriptError,
-                        supportingText = if (lyricsScriptError) {
-                            { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.script)) }
-                        } else null,
-                    )
+                            if (checking) CircularProgressIndicator(Modifier.size(20.dp))
+                            Spacer(Modifier.weight(1f))
+                            Text(AppText.get(R.string.settings_credentials_notice), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        saveError?.let { StatusMessage(it, isError = true) }
+                        checkedAddress?.let { StatusMessage(AppText.get(R.string.settings_saved_server, it)) }
+                        wrapperStatus?.let { status ->
+                            StatusMessage(AppText.get(R.string.settings_status_summary, AppText.get(if (status.serverReachable) R.string.settings_reachable else R.string.settings_status_unknown), status.httpCode, AppText.get(if (status.available) R.string.settings_available else R.string.settings_unavailable), status.message))
+                        }
+                        wrapperError?.let {
+                            StatusMessage(AppText.get(R.string.settings_status_error, it), isError = true)
+                        }
+                        neteaseCapabilities?.let { capabilities ->
+                            StatusMessage(
+                                if (capabilities.enabled) AppText.get(R.string.settings_adapter_enabled, capabilities.qualities.joinToString { it.displayName.ifBlank { it.quality } }.ifEmpty { AppText.get(R.string.settings_server_not_reported) })
+                                else AppText.get(R.string.settings_adapter_disabled),
+                                isError = !capabilities.enabled,
+                            )
+                        }
+                        neteaseError?.let {
+                            StatusMessage(AppText.get(R.string.settings_capabilities_error, it), isError = true)
+                        }
 
-                    Md3SectionHeader(AppText.get(R.string.settings_diagnostics))
-                    val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) + diag.ifEmpty { AppText.get(R.string.settings_no_playback) }
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clickable {
-                            clipboard.setText(AnnotatedString(report))
-                        },
-                    ) {
-                        Text(AppText.get(R.string.settings_diagnostics_copy), Modifier.padding(16.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        Text(report, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                            style = MaterialTheme.typography.bodySmall)
+                        ProviderAccountsSection(app)
+                    }
+                    if (settingsSection == SettingsSection.Appearance) {
+                        Md3SectionHeader(AppText.get(R.string.settings_font_weights))
+                        FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
+                            prefs.fontWeights = prefs.fontWeights.copy(body = it)
+                        }
+                        FontWeightPreference(AppText.get(R.string.settings_heading), fontWeights.title, 600) {
+                            prefs.fontWeights = prefs.fontWeights.copy(title = it)
+                        }
+                        FontWeightPreference(AppText.get(R.string.settings_lyrics), fontWeights.lyrics, 700) {
+                            prefs.fontWeights = prefs.fontWeights.copy(lyrics = it)
+                        }
+                        Text(
+                            AppText.get(R.string.settings_weights_notice),
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                    }
+                    if (settingsSection == SettingsSection.Library) {
+                        Md3SectionHeader(AppText.get(R.string.settings_library))
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_show_sources),
+                            summary = AppText.get(R.string.settings_sources_summary),
+                            trailing = { Switch(checked = showLibrarySources, onCheckedChange = onShowLibrarySourcesChange) },
+                        )
+
+                    }
+                    if (settingsSection == SettingsSection.Playback) {
+                        Md3SectionHeader(AppText.get(R.string.settings_playback))
+                        QualityPreference(SettingsChoicePanel.QQ.title, Prefs.QQ_QUALITIES.firstOrNull { it.id == qqQuality }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.QQ
+                        }
+                        QualityPreference(SettingsChoicePanel.Netease.title, Prefs.NETEASE_QUALITIES.firstOrNull { it.id == neteaseQuality }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.Netease
+                        }
+                        QualityPreference(SettingsChoicePanel.AppleWifi.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleWifiQuality }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.AppleWifi
+                        }
+                        QualityPreference(SettingsChoicePanel.AppleCellular.title, Prefs.APPLE_PLAYBACK_QUALITIES.firstOrNull { it.id == appleCellularQuality }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.AppleCellular
+                        }
+                        QualityPreference(SettingsChoicePanel.Spatial.title, Prefs.APPLE_SPATIALS.firstOrNull { it.id == appleSpatial }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.Spatial
+                        }
+                        QualityPreference(SettingsChoicePanel.Transition.title, Prefs.APPLE_TRANSITIONS.firstOrNull { it.id == appleTransition }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.Transition
+                        }
+                        Md3PreferenceRow(
+                            title = SettingsChoicePanel.PlaybackCache.title,
+                            summary = playbackCacheLimit.label,
+                            onClick = { choicePanel = SettingsChoicePanel.PlaybackCache },
+                        )
+
+                        Md3SectionHeader(AppText.get(R.string.settings_downloads))
+                        QualityPreference(SettingsChoicePanel.AppleDownload.title, Prefs.APPLE_QUALITIES.firstOrNull { it.id == appleDownloadQuality }?.label.orEmpty()) {
+                            choicePanel = SettingsChoicePanel.AppleDownload
+                        }
+
+                    }
+                    if (settingsSection == SettingsSection.Appearance) {
+                        Md3SectionHeader(AppText.get(R.string.settings_lyrics))
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_blur),
+                            summary = AppText.get(if (lyricBlurSupported) R.string.settings_lyric_blur_summary else R.string.settings_lyric_blur_android_requirement),
+                            trailing = {
+                                Switch(
+                                    checked = lyricBlur.enabled,
+                                    onCheckedChange = { prefs.lyricBlur = prefs.lyricBlur.copy(enabled = it) },
+                                    enabled = lyricBlurSupported,
+                                )
+                            },
+                        )
+                        LyricBlurOffsetPreference(
+                            value = lyricBlur.radiusOffsetPx,
+                            enabled = lyricBlurSupported && lyricBlur.enabled,
+                        ) {
+                            prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
+                        }
+                        OutlinedTextField(
+                            value = appleLyricsLanguage,
+                            onValueChange = {
+                                appleLyricsLanguage = it
+                                val language = it.trim().ifEmpty { defaultLyricsOptions.language }
+                                lyricsLanguageError = !isValidAppleLyricsTag(language)
+                                if (!lyricsLanguageError) {
+                                    val options = prefs.appleLyricsOptions.copy(language = language)
+                                    if (options != prefs.appleLyricsOptions) {
+                                        prefs.appleLyricsOptions = options
+                                        lyrics.onAppleLyricsOptionsChanged()
+                                    }
+                                }
+                            },
+                            label = { Text(AppText.get(R.string.settings_lyrics_language)) },
+                            singleLine = true,
+                            placeholder = { Text(defaultLyricsOptions.language) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            isError = lyricsLanguageError,
+                            supportingText = if (lyricsLanguageError) {
+                                { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.language)) }
+                            } else null,
+                        )
+                        OutlinedTextField(
+                            value = appleLyricsScript,
+                            onValueChange = {
+                                appleLyricsScript = it
+                                val script = it.trim().ifEmpty { defaultLyricsOptions.script }
+                                lyricsScriptError = !isValidAppleLyricsTag(script)
+                                if (!lyricsScriptError) {
+                                    val options = prefs.appleLyricsOptions.copy(script = script)
+                                    if (options != prefs.appleLyricsOptions) {
+                                        prefs.appleLyricsOptions = options
+                                        lyrics.onAppleLyricsOptionsChanged()
+                                    }
+                                }
+                            },
+                            label = { Text(AppText.get(R.string.settings_lyrics_script)) },
+                            singleLine = true,
+                            placeholder = { Text(defaultLyricsOptions.script) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            isError = lyricsScriptError,
+                            supportingText = if (lyricsScriptError) {
+                                { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.script)) }
+                            } else null,
+                        )
+
+                    }
+                    if (settingsSection == SettingsSection.Diagnostics) {
+                        Md3SectionHeader(AppText.get(R.string.settings_diagnostics))
+                        val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) + diag.ifEmpty { AppText.get(R.string.settings_no_playback) }
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clickable {
+                                clipboard.setText(AnnotatedString(report))
+                            },
+                        ) {
+                            Text(AppText.get(R.string.settings_diagnostics_copy), Modifier.padding(16.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text(report, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
 
                     if (BuildConfig.DEBUG) {
@@ -605,7 +628,9 @@ fun SettingsScreen(
             }
         }
     }
-    BackHandler(enabled = choicePanel != null) { choicePanel = null }
+    BackHandler(enabled = choicePanel != null || settingsSection != null) {
+        if (choicePanel != null) choicePanel = null else settingsSection = null
+    }
 }
 
 private suspend fun <T> sourceResult(block: suspend () -> T): Result<T> = try {
@@ -678,6 +703,18 @@ private fun StatusMessage(message: String, isError: Boolean = false) {
             style = MaterialTheme.typography.bodySmall,
         )
     }
+}
+
+private enum class SettingsSection(val titleRes: Int, val summaryRes: Int) {
+    Server(R.string.settings_server, R.string.settings_category_server_summary),
+    Playback(R.string.settings_category_playback_title, R.string.settings_category_playback_summary),
+    Appearance(R.string.settings_category_appearance_title, R.string.settings_category_appearance_summary),
+    Library(R.string.settings_library, R.string.settings_category_library_summary),
+    Application(R.string.settings_category_application_title, R.string.settings_category_application_summary),
+    Diagnostics(R.string.settings_diagnostics, R.string.settings_category_diagnostics_summary);
+
+    val title: String get() = AppText.get(titleRes)
+    val summary: String get() = AppText.get(summaryRes)
 }
 
 private enum class SettingsChoicePanel(val titleRes: Int) {

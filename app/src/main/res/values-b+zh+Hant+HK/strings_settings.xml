@@ -195,4 +195,13 @@
     <string name="provider_web_update_required">此登入方式需要支援隔離設定的 Android System WebView。請更新 WebView 後重試。</string>
     <string name="provider_web_qr_notice">請使用網易雲音樂 App 掃描官網二維碼，可雙指放大。按網頁完成所需安全驗證後，按下方「已在網頁完成登入」；仍由平台確認帳戶身分。</string>
     <string name="provider_login_verification_unavailable">平台要求安全驗證，但傳回的網址不符合安全政策。請回報主機 %1$s 與下方錯誤碼，毋須提供完整網址。</string>
+    <string name="settings_category_playback_title">播放與下載</string>
+    <string name="settings_category_appearance_title">外觀與歌詞</string>
+    <string name="settings_category_application_title">App</string>
+    <string name="settings_category_server_summary">伺服器位址、Apple Music 地區與連線狀態</string>
+    <string name="settings_category_playback_summary">各音源音質、曲目切換、快取與下載音質</string>
+    <string name="settings_category_appearance_summary">字體粗幼、歌詞顯示和歌詞語言選項</string>
+    <string name="settings_category_library_summary">資料庫中歌曲音源標記的顯示方式</string>
+    <string name="settings_category_application_summary">App 介面語言設定</string>
+    <string name="settings_category_diagnostics_summary">播放狀態與診斷記錄</string>
 </resources>
