@@ -70,9 +70,14 @@ class PlaybackService : MediaSessionService() {
             if (account.accountId != song.providerAccountId || account.sessionId != song.providerSessionId) {
                 throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
             }
+            if (account.membership == MembershipState.Inactive && account.membershipCheckedAtMs > 0) {
+                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                    "route", "fantastic-confirmed-nonmember")
+                return@resolver null
+            }
             val client = app.providerClient(provider)
             PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality, "membership", "request")
-            // Recheck for each new audio resolution. Errors/Unknown never become non-VIP.
+            // Recheck direct access; a confirmed non-member already selected the server route.
             val membership = try {
                 client.refreshMembership(account.accountId).membership.also {
                     PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
@@ -258,11 +263,14 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
+internal enum class NativeAudioRoute { Fantastic, Provider }
+
 /** A resolver can finish after the corresponding media item is removed. It updates only its own request. */
 internal class NativeAudioRequests {
     class Request(val uri: Uri, val song: NativeSong, val track: Track) {
         val audio = AtomicReference<NeteaseAudio?>()
         val actualProviderQuality = AtomicReference<String?>()
+        val route = AtomicReference<NativeAudioRoute?>()
     }
 
     private val requests = ConcurrentHashMap<String, Request>()

@@ -1,6 +1,5 @@
 package io.github.kid141252010.fantastic.data
 
-import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
@@ -34,7 +33,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okio.buffer
 import okio.source
-import org.bouncycastle.math.ec.rfc7748.X25519
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.math.BigInteger
@@ -44,13 +42,10 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.X509EncodedKeySpec
-import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
@@ -58,10 +53,8 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Direct, unofficial NetEase account transport; never uses the configured Fantastic service.
- * Protocol reference: api-enhanced 2db6684453297ee86dec0492842f2320b08182d9,
- * module/{login_status,vip_info,recommend_songs,recommend_resource,
- * playlist_detail,song_detail,song_url_v1}.js and util/{option,request,crypto,config}.
- * VIP expiry comes from account-level associator/musicPackage, never profile or song flags.
+ * Membership and audio use the mobile EAPI contract without a device-attestation SDK.
+ * Membership comes from account package codes and expiry, never profile or song flags.
  */
 internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebAccountClient {
     override val provider = MusicProvider.Netease
@@ -81,8 +74,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private val loginMutex = Mutex()
     private val loginStateLock = Any()
     private var pendingWebLogin: PendingWebLogin? = null
-    private val xeapiMutex = Mutex()
-    private var xeapiState: XeapiState? = null
 
 
     override suspend fun beginWebLogin(mode: ProviderWebLoginMode): ProviderWebLoginChallenge = loginOperation("web_create") {
@@ -155,12 +146,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private fun loginSession(identity: Identity, cookies: CookieBundle): ProviderAccountSession {
-        // Local random transport IDs are not hardware identifiers or anti-abuse attestations.
-        cookies.seed("os", "android")
-        cookies.seed("osver", Build.VERSION.RELEASE)
-        cookies.seed("appver", ANDROID_APP_VERSION)
-        cookies.seed("channel", "netease")
-        cookies.seed("deviceId", UUID.randomUUID().toString().replace("-", ""))
         return ProviderAccountSession(
             provider = provider,
             accountId = identity.id,
@@ -187,36 +172,41 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private fun loginInvalid(step: String): Nothing = throw ProviderLoginException(provider, step, ProviderLoginFailure.InvalidInput)
 
     override suspend fun refreshMembership(accountId: String): ProviderAccountSummary = withContext(Dispatchers.IO) {
-        val account = authenticatedAccount(validId(accountId))
-        val membership = membershipInfo(
-            accountRequest(account, VIP_PATH, buildJsonObject { put("userId", account.session.accountId) }, Mode.Weapi),
-            account.session.accountId,
-        )
+        val account = storedAccount(validId(accountId))
+        val membership = mobileMembership(account)
         currentCoroutineContext().ensureActive()
         store.updateMembership(account.session, membership.state, membership.expiresAtMs)
     }
 
     private fun membershipInfo(response: JsonObject, accountId: String): Membership {
         val data = response.objectField("data")
-        data.optionalId("userId")?.let { if (it != accountId) protocolError() }
-        // Primary response model (not a profile/song flag):
-        // github.com/chaunsin/netease-cloud-music/blob/77f510b48f9f7956f83fcf7fe8bdb348ae6ab92b/api/weapi/vip.go
-        fun expiry(name: String): Long? = when (val value = data[name]) {
-            null, JsonNull -> null // No verified null-package absence contract: remain Unknown.
-            is JsonObject -> value.nonnegativeLong("expireTime")
-            else -> protocolError()
+        if (validId(data.text("userId")) != accountId) protocolError()
+        // A missing/null package has no rights. A present package requires its own code
+        // and unexpired timestamp; renewal flags and unrelated subscriptions do not qualify.
+        fun expiry(name: String, vararg codes: Int): Long {
+            val value = when (val entry = data[name]) {
+                null, JsonNull -> return 0L
+                is JsonObject -> entry
+                else -> protocolError()
+            }
+            val code = when (val entry = value["vipCode"]) {
+                null, JsonNull -> 0
+                is JsonPrimitive -> entry.intOrNull ?: protocolError()
+                else -> protocolError()
+            }
+            val expires = when (val entry = value["expireTime"]) {
+                null, JsonNull -> 0L
+                is JsonPrimitive -> entry.longOrNull ?: protocolError()
+                else -> protocolError()
+            }
+            return if (code in codes) expires else 0L
         }
-        val associator = expiry("associator")
-        val musicPackage = expiry("musicPackage")
-        val latestExpiry = maxOf(associator ?: 0L, musicPackage ?: 0L)
-        val now = System.currentTimeMillis()
-        val state = when {
-            latestExpiry > now -> MembershipState.Active
-            associator == null || musicPackage == null -> MembershipState.Unknown
-            // Its independent playback entitlement is unproven; do not claim known non-membership.
-            expiry("redplus")?.let { it > now } == true -> MembershipState.Unknown
-            else -> MembershipState.Inactive
-        }
+        val latestExpiry = maxOf(
+            expiry("associator", 100),
+            expiry("musicPackage", 210, 220, 230),
+            expiry("redplus", 300),
+        )
+        val state = if (latestExpiry > System.currentTimeMillis()) MembershipState.Active else MembershipState.Inactive
         return Membership(state, latestExpiry.takeIf { it > 0 })
     }
 
@@ -302,57 +292,70 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 val id = validId(track.id)
                 require(quality in AUDIO_QUALITIES) { "Unsupported NetEase direct audio quality" }
                 PlaybackDebugDiagnostics.audio(provider.storageKey, id, quality, stage.name, "resolve-start")
-                val account = authenticatedAccount(validId(accountId))
+                val account = storedAccount(validId(accountId))
                 stage = ProviderAudioStage.Membership
-                requireActiveMembership(account.session)
-                stage = ProviderAudioStage.Validate
-                val data = xeapiRequest(
+                val checked = account.session
+                if (checked.membership == MembershipState.Unknown || checked.membershipCheckedAtMs <= 0 ||
+                    checked.membership == MembershipState.Active &&
+                    checked.membershipExpiresAtMs?.let { it > System.currentTimeMillis() } != true) {
+                    val membership = mobileMembership(account)
+                    currentCoroutineContext().ensureActive()
+                    store.updateMembership(checked, membership.state, membership.expiresAtMs)
+                }
+                val currentMembership = store.session(provider)
+                    ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
+                if (currentMembership.sessionId != account.session.sessionId) {
+                    throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
+                }
+                requireActiveMembership(currentMembership)
+                stage = ProviderAudioStage.Resolve
+                val data = accountRequest(
                     account,
                     AUDIO_PATH,
                     buildJsonObject {
                         put("ids", JsonArray(listOf(JsonPrimitive(id.toLong()))).toString())
                         put("level", quality)
-                        put("encodeType", "flac")
+                        put("encodeType", "aac")
+                        put("trialMode", "1")
+                        put("faql", "0")
+                        put("supportDolby", "false")
                     },
+                    Mode.Eapi,
                 ).arrayField("data")
                 stage = ProviderAudioStage.Validate
                 if (data.size != 1) protocolError()
                 val audio = data.single().objectValue()
                 if (audio.text("id") != id) protocolError()
                 audio.successful()
-                if (!audio.containsKey("freeTrialInfo")) protocolError()
-                if (audio["freeTrialInfo"] != JsonNull) {
+                if (audio["freeTrialInfo"] != null && audio["freeTrialInfo"] != JsonNull) {
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.Preview)
                 }
                 val size = audio.nonnegativeLong("size")
                 if (size == 0L) throw ProviderAudioException(provider, stage, ProviderAudioFailure.Unavailable)
                 // Album/single purchases are separate from subscription membership.
-                if (audio.nonnegativeLong("fee") == 4L && audio.nonnegativeLong("payed") == 0L) {
+                val fee = audio.optionalNonnegativeLong("fee")
+                val paid = audio.optionalNonnegativeLong("payed")
+                if ((fee and 4L) != 0L && paid == 0L) {
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.Purchase)
                 }
-                val url = audio.optionalText("url") ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.Unavailable)
+                val url = audio.optionalText("url")?.takeIf { it.isNotBlank() }
+                    ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.Unavailable)
                 val address = try {
                     validatedCdnUrl(url, upgradeHttp = true)
                 } catch (_: IOException) {
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.Origin)
                 }
                 val actualQuality = audio.requiredName("level")
-                if (actualQuality !in AUDIO_QUALITIES || actualQuality != quality) {
+                if (actualQuality !in AUDIO_QUALITIES) {
                     throw ProviderAudioException(provider, stage, ProviderAudioFailure.Quality)
                 }
                 val format = audio.requiredName("type").lowercase(java.util.Locale.ROOT)
-                val bitrate = audio["br"]?.let { (it as? JsonPrimitive)?.intOrNull }
+                val bitrate = (audio["br"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: protocolError()
+                // The server selects the available quality and reports the encoded bitrate.
+                // AAC and variable-bitrate files need not equal a nominal MP3 bitrate.
                 when (format) {
                     "flac" -> if (actualQuality != "lossless" && actualQuality != "hires") protocolError()
-                    "mp3", "aac", "m4a" -> {
-                        val expectedBitrate = when (actualQuality) {
-                            "standard" -> 128000L
-                            "higher" -> 192000L
-                            "exhigh" -> 320000L
-                            else -> protocolError()
-                        }
-                        if (audio.nonnegativeLong("br") != expectedBitrate) protocolError()
-                    }
+                    "mp3", "aac", "m4a" -> if (actualQuality == "lossless" || actualQuality == "hires") protocolError()
                     else -> throw ProviderAudioException(provider, stage, ProviderAudioFailure.Format)
                 }
                 val current = store.session(provider) ?: throw ProviderAudioException(provider, stage, ProviderAudioFailure.AccountChanged)
@@ -392,7 +395,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
-    private suspend fun authenticatedAccount(expectedId: String? = null): Account {
+    private fun storedAccount(expectedId: String? = null): Account {
         val session = store.session(provider) ?: throw IOException("NetEase login is required")
         if (session.provider != provider || validId(session.accountId) != (expectedId ?: session.accountId)) {
             throw IOException("NetEase account does not match this request")
@@ -400,10 +403,22 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val encoded = session.credentials[COOKIE_KEY] ?: throw IOException("NetEase credentials are missing")
         val cookies = decodeCookies(encoded)
         requireAuthenticationCookie(cookies)
-        val identity = validateIdentity(cookies)
-        if (identity.id != session.accountId) throw IOException("NetEase session belongs to another account")
-        ensureCurrent(session)
         return Account(session, cookies)
+    }
+
+    private suspend fun mobileMembership(account: Account): Membership {
+        // With no userId override the endpoint describes the authenticated account.
+        // Validate that identity before treating absent packages as known non-membership.
+        val response = accountRequest(account, VIP_PATH, JsonObject(emptyMap()), Mode.Eapi)
+        return membershipInfo(response, account.session.accountId)
+    }
+
+    private suspend fun authenticatedAccount(expectedId: String? = null): Account {
+        val account = storedAccount(expectedId)
+        val identity = validateIdentity(account.cookies)
+        if (identity.id != account.session.accountId) throw IOException("NetEase session belongs to another account")
+        ensureCurrent(account.session)
+        return account
     }
 
     private suspend fun validateIdentity(cookies: CookieBundle): Identity {
@@ -472,152 +487,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) {
             throw IOException("Invalid NetEase CDN origin")
         }
-        // The first-party HTTPS web player upgrades the returned audio scheme. Keep its
-        // host, encoded path and query intact; never send signed audio over cleartext.
+        // Keep the approved host, encoded path and signed query intact when upgrading
+        // the scheme; never send signed audio over cleartext.
         return if (upgrade) url.newBuilder().scheme("https").build().toString() else url.toString()
-    }
-
-    /** Pinned register_xeapikey.js and crypto.js: signed bootstrap, C/S/R and encrypted response. */
-    private suspend fun xeapiRequest(account: Account, path: String, input: JsonObject): JsonObject = xeapiMutex.withLock {
-        require(path == AUDIO_PATH) { "Unsupported NetEase XEAPI endpoint" }
-        ensureCurrent(account.session)
-        var stage = ProviderAudioStage.KeyExchange
-        try {
-            val generation = store.generation(provider)
-            val cookies = account.cookies
-            val deviceId = cookies.value("deviceId", WEB)?.takeIf { it.isNotBlank() }
-                ?: throw IOException("NetEase session device identifier is missing")
-            val state = xeapiState?.takeIf {
-                it.sessionId == account.session.sessionId && it.generation == generation
-            } ?: bootstrapXeapi(account, deviceId, generation).also { xeapiState = it }
-            stage = ProviderAudioStage.Resolve
-            val url = XEAPI.newBuilder().encodedPath(path.replaceFirst("/api/", "/xeapi/")).build()
-            val osver = Build.VERSION.RELEASE
-            val appver = ANDROID_APP_VERSION
-            val buildver = cookies.value("buildver", WEB) ?: (System.currentTimeMillis() / 1000).toString()
-            val musicU = cookies.value("MUSIC_U", url)?.takeIf { it.isNotBlank() }
-                ?: throw IOException("NetEase authenticated session cookie is missing or expired")
-            val sDeviceId = cookies.value("sDeviceId", WEB) ?: deviceId
-            val cookieHeader = cookies.header(url, mapOf(
-                "os" to "android", "osver" to osver, "appver" to appver,
-                "buildver" to buildver, "deviceId" to deviceId, "sDeviceId" to sDeviceId,
-            ))
-            val form = xeapiEnvelope(input, state)
-            ensureCurrent(account.session)
-            if (store.generation(provider) != generation) throw IOException("NetEase account changed; discard this response")
-            val result = awaitResponse(
-                Request.Builder().url(url)
-                    .header("User-Agent", EAPI_USER_AGENT)
-                    .header("X-Client-Enc-State", "ENCRYPTED")
-                    .header("x-aeapi", "true")
-                    .header("x-deviceid", deviceId)
-                    .header("x-os", "android")
-                    .header("x-osver", osver)
-                    .header("x-appver", appver)
-                    .header("x-sdeviceid", sDeviceId)
-                    .header("x-buildver", buildver)
-                    .header("x-music-u", musicU)
-                    .header("Cookie", cookieHeader)
-                    .header("Cache-Control", "no-store")
-                    .post(form).build(),
-                encrypted = true,
-            )
-            ensureCurrent(account.session)
-            if (store.generation(provider) != generation) throw IOException("NetEase account changed; discard this response")
-            currentCoroutineContext().ensureActive()
-            cookies.merge(result.cookies)
-            if (result.encryptionSessionId != null || result.encryptionSessionKey != null) {
-                val id = result.encryptionSessionId?.takeIf { it.isNotBlank() && it.length <= 4096 } ?: protocolError()
-                val key = result.encryptionSessionKey?.toByteArray(Charsets.UTF_8) ?: protocolError()
-                if (key.size != 16 && key.size != 24 && key.size != 32) protocolError()
-                state.encryptionSessionId = id
-                state.encryptionSessionKey = key
-            }
-            result.body.successful()
-        } catch (error: Exception) {
-            // Cancellation/account rotation/protocol failures cannot retain a stale key exchange.
-            xeapiState = null
-            if (error is CancellationException || error is ProviderAudioException) throw error
-            if (error is ProviderLoginException) throw error.asAudioFailure(stage)
-            throw ProviderAudioException(provider, stage, ProviderAudioFailure.Protocol)
-        }
-    }
-
-    private suspend fun bootstrapXeapi(account: Account, deviceId: String, generation: Long): XeapiState {
-        val nonce = CharArray(16) { ('0'.code + random.nextInt(10)).toChar() }.concatToString()
-        val timestamp = System.currentTimeMillis().toString()
-        val form = FormBody.Builder()
-            .add("appVersion", ANDROID_APP_VERSION.substringBeforeLast('.')).add("currentKeyVersion", "").add("deviceId", deviceId)
-            .add("nonce", nonce).add("os", "android").add("requestType", "active")
-            .add("signature", base64(hmac(XEAPI_SIGN_KEY.toByteArray(Charsets.UTF_8), "$timestamp$nonce".toByteArray(Charsets.UTF_8))))
-            .add("t1", "").add("t2", "").add("timestamp", timestamp).add("uid", "").build()
-        ensureCurrent(account.session)
-        val response = awaitResponse(
-            Request.Builder().url(BOOTSTRAP_URL).header("User-Agent", EAPI_USER_AGENT)
-                .header("Cookie", "deviceId=${Uri.encode(deviceId)}")
-                .header("Cache-Control", "no-store").post(form).build(),
-        ).body.successful().objectField("data")
-        ensureCurrent(account.session)
-        val signedTimestamp = response.text("timestamp").takeIf { it.length in 1..32 } ?: protocolError()
-        val expectedSignature = hmac(XEAPI_SIGN_KEY.toByteArray(Charsets.UTF_8), "$signedTimestamp$nonce".toByteArray(Charsets.UTF_8))
-        val signature = decodeBase64(response.requiredName("signature"), 128)
-        if (!MessageDigest.isEqual(expectedSignature, signature)) protocolError()
-        val plain = aesEcb(Cipher.DECRYPT_MODE, XEAPI_STATIC_KEY, decodeBase64(response.requiredName("encryptedData"), 16384))
-        val key = parseObject(plain)
-        val publicKey = decodeBase64(key.requiredName("publicKey"), 128)
-        if (publicKey.size != X25519.POINT_SIZE) protocolError()
-        val sk = key.requiredName("sk").takeIf { it.length <= 4096 && '|' !in it } ?: protocolError()
-        val version = key.text("version").takeIf { it.isNotBlank() && it.length <= 256 && '|' !in it } ?: protocolError()
-        if (store.generation(provider) != generation) throw IOException("NetEase account changed; discard this response")
-        return XeapiState(account.session.sessionId, generation, publicKey, sk, version)
-    }
-
-    private fun xeapiEnvelope(input: JsonObject, state: XeapiState): FormBody {
-        val dynamicKey = state.encryptionSessionKey ?: ByteArray(16).also(random::nextBytes)
-        val content = input.entries.joinToString("&") { (name, value) ->
-            val text = (value as? JsonPrimitive)?.content ?: protocolError()
-            "${formEncode(name)}=${formEncode(text)}"
-        }
-        val plaintext = buildJsonObject { put("content", content); put("queryString", "e_r=true") }
-            .toString().toByteArray(Charsets.UTF_8)
-        val inner = aesEcb(Cipher.ENCRYPT_MODE, XEAPI_STATIC_KEY, plaintext)
-        val mask = ByteArray(16).also(random::nextBytes)
-        val rotated = ByteArray(mask.size + inner.size)
-        mask.copyInto(rotated)
-        val shift = (mask[0].toInt() and 15) % inner.size
-        for (index in inner.indices) {
-            val source = (index + shift) % inner.size
-            rotated[16 + index] = (inner[source].toInt() xor mask[source and 15].toInt()).toByte()
-        }
-        val c = aesEcb(Cipher.ENCRYPT_MODE, dynamicKey, rotated)
-        val privateKey = ByteArray(X25519.SCALAR_SIZE)
-        val publicKey = ByteArray(X25519.POINT_SIZE)
-        val shared = ByteArray(X25519.POINT_SIZE)
-        X25519.generatePrivateKey(random, privateKey)
-        try {
-            X25519.generatePublicKey(privateKey, 0, publicKey, 0)
-            if (!X25519.calculateAgreement(privateKey, 0, state.publicKey, 0, shared, 0)) protocolError()
-            val prk = hmac(ByteArray(32), shared)
-            val aesKey = hmac(prk, publicKey + byteArrayOf(1)).copyOf(16)
-            val iv = ByteArray(12).also(random::nextBytes)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, iv))
-            val sealed = cipher.doFinal("${base64(dynamicKey)}|android|${state.sk}".toByteArray(Charsets.UTF_8))
-            val s = publicKey + iv + sealed
-            val sessionId = if (state.encryptionSessionKey != null) state.encryptionSessionId else ""
-            val r = aesEcb(Cipher.ENCRYPT_MODE, XEAPI_STATIC_KEY, "${state.version}|$sessionId".toByteArray(Charsets.UTF_8))
-            return FormBody.Builder()
-                .add("C", Base64.encodeToString(c, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
-                .add("S", base64(s)).add("R", base64(r)).build()
-        } finally {
-            privateKey.fill(0)
-            shared.fill(0)
-        }
-    }
-
-    private fun hmac(key: ByteArray, input: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(key, "HmacSHA256"))
-        doFinal(input)
     }
 
     private fun aesEcb(mode: Int, key: ByteArray, input: ByteArray): ByteArray = Cipher.getInstance("AES/ECB/PKCS5Padding").run {
@@ -625,14 +497,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         doFinal(input)
     }
 
-    private fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
-
-    private fun decodeBase64(text: String, maximumLength: Int): ByteArray {
-        if (text.length > maximumLength) protocolError()
-        return try { Base64.decode(text, Base64.DEFAULT) } catch (_: IllegalArgumentException) { protocolError() }
-    }
-
-    private fun formEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun parseObject(bytes: ByteArray): JsonObject = try {
         json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject ?: protocolError()
@@ -665,7 +529,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         require(path in API_PATHS) { "Unsupported NetEase account endpoint" }
         val origin = if (mode == Mode.Weapi) WEB else EAPI
         val url = origin.newBuilder().encodedPath(path.replaceFirst("/api/", "/${mode.path}/")).build()
-        val data = input.toMutableMap().apply { put("e_r", JsonPrimitive(false)) }
+        val data = input.toMutableMap().apply { put("e_r", JsonPrimitive(mode == Mode.Eapi)) }
         val form = FormBody.Builder()
         var cookieHeader = cookies.header(url)
         if (mode == Mode.Weapi) {
@@ -677,17 +541,18 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             val rsa = BigInteger(1, reversed).modPow(RSA_KEY.publicExponent, RSA_KEY.modulus)
             form.add("encSecKey", rsa.toString(16).padStart(256, '0'))
         } else {
-            val header = buildJsonObject {
-                // Authenticate the same complete cookie set in the header and encrypted envelope.
-                for ((name, value) in cookies.requestValues(url)) put(name, value)
-                put("os", "android")
-                put("osver", Build.VERSION.RELEASE)
-                put("appver", ANDROID_APP_VERSION)
-                put("versioncode", "9006035")
-                put("requestId", "${System.currentTimeMillis()}_${random.nextInt(1000).toString().padStart(4, '0')}")
-            }
-            data["header"] = header
-            cookieHeader = cookies.header(url, header.mapValues { (_, value) -> (value as JsonPrimitive).content })
+            // The mobile SDK's EAPI branch carries identity in cookies and an empty
+            // serialized header. No random device IDs or fabricated attestation tickets.
+            data["header"] = JsonPrimitive("{}")
+            cookieHeader = cookies.header(
+                url,
+                mapOf(
+                    "os" to "android", "osver" to Build.VERSION.RELEASE,
+                    "appver" to ANDROID_APP_VERSION, "buildver" to ANDROID_BUILD_VERSION,
+                    "versioncode" to ANDROID_VERSION_CODE, "channel" to "netease",
+                ),
+                excluded = setOf("deviceId", "sDeviceId", "requestId"),
+            )
             val text = JsonObject(data).toString()
             val digest = MessageDigest.getInstance("MD5").digest("nobody${path}use${text}md5forencrypt".toByteArray(Charsets.UTF_8)).hex()
             val plain = "$path-36cd479b6b5-$text-36cd479b6b5-$digest"
@@ -704,7 +569,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .apply { cookieHeader.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
             .post(form.build())
             .build()
-        val result = awaitResponse(request)
+        val result = awaitResponse(request, encrypted = mode == Mode.Eapi)
         cookies.merge(result.cookies)
         return result.body
     }
@@ -739,7 +604,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                         if (bytes.isEmpty()) throw IOException("NetEase response is empty")
                         val parsed = responseObject(bytes, encrypted)
                         val received = Cookie.parseAll(request.url, it.headers).map { cookie -> StoredCookie(request.url, cookie) }
-                        ApiResponse(parsed, received, it.header("x-encr-ssid"), it.header("x-encr-sskey"))
+                        ApiResponse(parsed, received)
                     }
                     if (continuation.isActive) continuation.resume(result)
                 } catch (error: IOException) {
@@ -799,10 +664,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private class CookieBundle {
         private val values = LinkedHashMap<Triple<String, String, String>, StoredCookie>()
 
-        fun seed(name: String, value: String) {
-            merge(listOf(StoredCookie(WEB, Cookie.Builder().name(name).value(value).domain("music.163.com").path("/").secure().build())))
-        }
-
         fun merge(incoming: List<StoredCookie>) {
             val now = System.currentTimeMillis()
             values.entries.removeAll { it.value.cookie.expiresAt <= now }
@@ -826,9 +687,13 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             for (cookie in applicable(url)) if (cookie.name !in this) put(cookie.name, cookie.value)
         }
 
-        fun header(url: HttpUrl, overrides: Map<String, String> = emptyMap()): String = buildString {
+        fun header(
+            url: HttpUrl,
+            overrides: Map<String, String> = emptyMap(),
+            excluded: Set<String> = emptySet(),
+        ): String = buildString {
             for ((name, value) in requestValues(url)) {
-                if (name in overrides) continue
+                if (name in overrides || name in excluded) continue
                 if (isNotEmpty()) append("; ")
                 append(name).append('=').append(value)
             }
@@ -863,20 +728,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private data class Identity(val id: String, val name: String)
     private data class Membership(val state: MembershipState, val expiresAtMs: Long?)
     private data class StoredCookie(val origin: HttpUrl, val cookie: Cookie)
-    private class XeapiState(
-        val sessionId: String,
-        val generation: Long,
-        val publicKey: ByteArray,
-        val sk: String,
-        val version: String,
-        var encryptionSessionId: String = "",
-        var encryptionSessionKey: ByteArray? = null,
-    )
     private data class ApiResponse(
         val body: JsonObject,
         val cookies: List<StoredCookie>,
-        val encryptionSessionId: String? = null,
-        val encryptionSessionKey: String? = null,
     )
     private enum class Mode(val path: String) { Weapi("weapi"), Eapi("eapi") }
 
@@ -894,6 +748,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private fun JsonObject.requiredName(name: String): String = optionalText(name)?.takeIf { it.isNotBlank() } ?: protocolError()
     private fun JsonObject.nonnegativeLong(name: String): Long =
         (this[name] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 } ?: protocolError()
+    private fun JsonObject.optionalNonnegativeLong(name: String): Long = when (this[name]) {
+        null, JsonNull -> 0L
+        else -> nonnegativeLong(name)
+    }
     private fun JsonObject.optionalId(name: String): String? = when (val value = this[name]) {
         null, JsonNull -> null
         is JsonPrimitive -> value.content.takeIf { it != "0" }?.let(::validId)
@@ -922,9 +780,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val WEB = "https://music.163.com/".toHttpUrl()
         val EAPI = "https://interface3.music.163.com/".toHttpUrl()
         val LEGACY_EAPI = "https://interfacepc.music.163.com/".toHttpUrl()
-        val XEAPI = "https://interface3.music.163.com/".toHttpUrl()
-        val BOOTSTRAP_URL = "https://interface.music.163.com/api/bsr/sk/get".toHttpUrl()
-        val API_HOSTS = setOf(WEB.host, EAPI.host, XEAPI.host, LEGACY_EAPI.host)
+        val API_HOSTS = setOf(WEB.host, EAPI.host, LEGACY_EAPI.host)
         val WEB_COOKIE_ORIGINS = listOf(WEB.toString(), EAPI.toString())
         val WEB_SESSION_COOKIE_NAMES = setOf("MUSIC_U", "__csrf", "NMTID", "MUSIC_A")
         val WEB_LOGIN_NAVIGATION_HOSTS = setOf(
@@ -946,7 +802,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val VERIFICATION_CODES = setOf(702, 703, 10004, 8810, 8820, 8821, 8830, 8860, 8870, 8880)
         val ID_PATTERN = Regex("[1-9][0-9]{0,18}")
         const val COOKIE_KEY = "cookieJar"
-        const val VIP_PATH = "/api/music-vip-membership/front/vip/info"
+        const val VIP_PATH = "/api/music-vip-membership/client/vip/info"
         const val AUDIO_PATH = "/api/song/enhance/player/url/v1"
         val AUDIO_QUALITIES = setOf("standard", "higher", "exhigh", "lossless", "hires")
         const val MAX_COOKIES = 128
@@ -956,21 +812,16 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val BASE62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         const val WEAPI_KEY = "0CoJUm6Qyw8W8jud"
         const val EAPI_KEY = "e82ckenh8dichen8"
-        const val XEAPI_SIGN_KEY = "mUHCwVNWJbunMqAHf5MImuirT6plvs6VSFW62MGHstFQxhBGdEoIhLItH3djc4+FB/OKty3+lL2rGeoFBpVe5g=="
-        val XEAPI_STATIC_KEY = byteArrayOf(
-            0xab.toByte(), 0x1d, 0x5a, 0x43, 0x0f, 0x6b, 0xb0.toByte(), 0x4a,
-            0x3f, 0x01, 0xe8.toByte(), 0x1d, 0xdd.toByte(), 0x72, 0xbd.toByte(), 0x91.toByte(),
-            0x6d, 0x5c, 0xe5.toByte(), 0x91.toByte(), 0x24, 0x8a.toByte(), 0xc1.toByte(), 0x28,
-            0x71, 0x48, 0x06, 0xd7.toByte(), 0xf8.toByte(), 0xfb.toByte(), 0x1b, 0x84.toByte(),
-        )
         const val WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        const val ANDROID_APP_VERSION = "9.6.35.261123203144"
-        val EAPI_USER_AGENT = "NeteaseMusic/$ANDROID_APP_VERSION(9006035);" +
+        const val ANDROID_APP_VERSION = "9.6.35"
+        const val ANDROID_BUILD_VERSION = "261123203144"
+        const val ANDROID_VERSION_CODE = "9006035"
+        val EAPI_USER_AGENT = "NeteaseMusic/$ANDROID_APP_VERSION.$ANDROID_BUILD_VERSION($ANDROID_VERSION_CODE);" +
             System.getProperty("http.agent").orEmpty().filter { it.code in 32..126 }
         val API_PATHS = setOf(
             "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
-            "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH,
+            "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
         )
         val RSA_KEY = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.decode(

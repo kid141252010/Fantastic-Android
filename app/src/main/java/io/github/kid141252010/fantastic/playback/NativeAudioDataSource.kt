@@ -12,6 +12,7 @@ import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderAudioException
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseAudio
+import io.github.kid141252010.fantastic.data.NeteasePlayFailure
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 import java.io.EOFException
@@ -115,8 +116,13 @@ internal class NativeAudioDataSource(
         val prior = version
         val cached = prior?.takeUnless { force }
         val song = request.song
+        request.route.set(null)
         if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
         val direct = if (cached != null) cached.providerAudio else providerAudioResolver(request)
+        if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
+        request.route.set(if (direct == null) NativeAudioRoute.Fantastic else NativeAudioRoute.Provider)
+        PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+            "route", if (direct == null) "fantastic" else "provider")
         val audio = cached?.audio ?: if (direct == null && song.source == Source.Netease) netease.resolveAudio(song) else null
         val address = cached?.address ?: direct?.cdnAddress(song.source) ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
         val position = spec.position
@@ -305,6 +311,8 @@ internal class NativeAudioDataSource(
                 error.stage.name, "failure-${error.failure.name}", error.httpStatus, error.businessCode)
             is AudioHttpFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
                 error.stage.name, "http-failure", httpStatus = error.status)
+            is NeteasePlayFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                "fantastic-resolve", "failure", httpStatus = error.status)
             is AudioReadFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
                 error.stage.name, "read-failure")
             is AudioChanged -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "entity", "changed")
