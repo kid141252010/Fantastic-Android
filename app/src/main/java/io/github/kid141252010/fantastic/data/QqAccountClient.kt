@@ -964,9 +964,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val input = text.trim()
         if (!input.startsWith("ptuiCB(")) throw protocolError()
         var index = 7
-        val args = ArrayList<String>(6)
+        val args = ArrayList<String>(7)
         fun skipSpaces() { while (index < input.length && input[index].isWhitespace()) index++ }
-        while (args.size < 6) {
+        while (args.size < 7) {
             skipSpaces()
             if (index >= input.length || input[index++] != '\'') throw protocolError()
             val value = StringBuilder()
@@ -1000,8 +1000,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             if (!closed) throw protocolError()
             args += value.toString()
             skipSpaces()
-            if (args.size < 6 && (index >= input.length || input[index++] != ',')) throw protocolError()
+            if (index < input.length && input[index] == ')') break
+            if (index >= input.length || input[index++] != ',') throw protocolError()
         }
+        if (args.size !in 6..7) throw protocolError()
         val ending = input.substring(index).trim()
         if (ending != ")" && ending != ");") throw protocolError()
         return args
