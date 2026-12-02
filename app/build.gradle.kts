@@ -42,9 +42,9 @@ android {
         targetSdk = 35
         // Keep dependency translations within the languages supported by the app.
         resourceConfigurations += listOf("zh", "en")
-        val releaseVersionCode = 42
+        val releaseVersionCode = 43
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
-        versionName = "1.9.14"
+        versionName = "1.10.0"
         // 设置页「歌词诊断」显示构建对应的提交，便于确认手机上装的是哪个 nightly
         buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
     }
