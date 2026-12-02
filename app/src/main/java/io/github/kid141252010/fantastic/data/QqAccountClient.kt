@@ -2,6 +2,14 @@ package io.github.kid141252010.fantastic.data
 
 import android.os.SystemClock
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.security.SecureRandom
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -428,7 +436,27 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private fun loginError(
         step: String, failure: ProviderLoginFailure, httpStatus: Int? = null, businessCode: Int? = null,
         verification: ProviderWebLoginChallenge? = null, verificationHost: String? = null,
-    ) = ProviderLoginException(provider, step, failure, httpStatus, businessCode, verification, verificationHost)
+        networkIssue: ProviderLoginNetworkIssue? = null,
+    ) = ProviderLoginException(provider, step, failure, httpStatus, businessCode, verification, verificationHost, networkIssue)
+
+    private fun networkIssue(error: IOException): ProviderLoginNetworkIssue {
+        var cause: Throwable? = error
+        while (cause != null) {
+            when (cause) {
+                is UnknownHostException -> return ProviderLoginNetworkIssue.Dns
+                is SocketTimeoutException, is InterruptedIOException -> return ProviderLoginNetworkIssue.Timeout
+                is SSLException -> return ProviderLoginNetworkIssue.Tls
+                is NoRouteToHostException, is ConnectException -> return ProviderLoginNetworkIssue.Connect
+                is SocketException -> return ProviderLoginNetworkIssue.Socket
+                is ProtocolException -> return ProviderLoginNetworkIssue.HttpProtocol
+            }
+            cause = cause.cause
+        }
+        return ProviderLoginNetworkIssue.Other
+    }
+
+    private fun responseReadIssue(error: IOException): ProviderLoginNetworkIssue =
+        networkIssue(error).takeUnless { it == ProviderLoginNetworkIssue.Other } ?: ProviderLoginNetworkIssue.ResponseRead
 
     private fun requireLoginSuccess(reply: Reply, challenge: PendingLogin) {
         if (reply.status !in 200..299) throw loginError(challenge.step, ProviderLoginFailure.Http, httpStatus = reply.status)
@@ -908,8 +936,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     challenge?.unregister(call)
                     // OkHttp exceptions may contain a ticket-bearing URL. Do not propagate it.
                     if (continuation.isActive) continuation.resumeWithException(
-                        if (challenge != null) loginError(challenge.step, ProviderLoginFailure.Network)
-                        else IOException("QQ 网络请求失败，请检查网络后重试"),
+                        if (challenge != null) loginError(
+                            challenge.step, ProviderLoginFailure.Network, networkIssue = networkIssue(e),
+                        ) else IOException("QQ 网络请求失败，请检查网络后重试"),
                     )
                 }
 
@@ -925,10 +954,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                             Reply(it.code, it.headers, source.buffer.readByteArray())
                         }
                         if (continuation.isActive) continuation.resume(reply)
-                    } catch (_: IOException) {
+                    } catch (error: IOException) {
                         if (continuation.isActive) continuation.resumeWithException(
-                            if (challenge != null) loginError(challenge.step, ProviderLoginFailure.Network)
-                            else IOException("QQ 响应读取失败或超过安全大小限制"),
+                            if (challenge != null) loginError(
+                                challenge.step, ProviderLoginFailure.Network, networkIssue = responseReadIssue(error),
+                            ) else IOException("QQ 响应读取失败或超过安全大小限制"),
                         )
                     } finally {
                         challenge?.unregister(call)

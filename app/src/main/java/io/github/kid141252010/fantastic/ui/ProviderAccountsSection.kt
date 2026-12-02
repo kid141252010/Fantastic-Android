@@ -331,6 +331,7 @@ internal fun providerLoginError(error: Exception): String {
         failure = failure.failure.name,
         httpStatus = failure.httpStatus,
         businessCode = failure.businessCode,
+        transport = failure.networkIssue?.name,
     )
     val reason = if (failure.failure == ProviderLoginFailure.VerificationRequired &&
         failure.verification == null && failure.verificationHost != null
