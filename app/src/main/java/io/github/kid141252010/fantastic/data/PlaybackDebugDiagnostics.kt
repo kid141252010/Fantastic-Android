@@ -96,6 +96,7 @@ internal object PlaybackDebugDiagnostics {
         failure: String,
         httpStatus: Int? = null,
         businessCode: Int? = null,
+        transport: String? = null,
     ) {
         if (!BuildConfig.DEBUG) return
         add(buildString {
@@ -105,6 +106,7 @@ internal object PlaybackDebugDiagnostics {
             field("failure", token(failure))
             field("http", httpStatus?.takeIf { it in 100..599 }?.toString())
             field("business", businessCode?.toString())
+            field("transport", token(transport))
         })
     }
 
@@ -129,7 +131,7 @@ internal object PlaybackDebugDiagnostics {
             appendLine("Fantastic playback diagnostics (${filter.name.lowercase(Locale.ROOT)})")
             appendLine("App=${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA}); SDK=${Build.VERSION.SDK_INT}; WebView=$webView")
             appendLine("Captured events=${snapshot.size}; bufferLimit=$MAX_EVENTS; process-local DEBUG buffer")
-            appendLine("Privacy: login provider/stage/failure and numeric HTTP/business codes; public track IDs, quality, MIME and CDN/WebView hosts only. No account IDs, phone numbers, cookies, tokens, full URLs, signed queries, headers, response bodies or exception messages.")
+            appendLine("Privacy: login provider/stage/failure, fixed transport category and numeric HTTP/business codes; public track IDs, quality, MIME and CDN/WebView hosts only. No account IDs, phone numbers, cookies, tokens, full URLs, signed queries, headers, response bodies or exception messages.")
             appendLine("ExportedAt=${DateTimeFormatter.ISO_INSTANT.format(Instant.now())}")
             appendLine("--- events ---")
             snapshot.forEach(::appendLine)

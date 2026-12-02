@@ -29,6 +29,8 @@ internal data class ProviderWebLoginChallenge(
 
 internal enum class ProviderLoginFailure { Network, Http, Protocol, Rejected, VerificationRequired, Expired, InvalidInput }
 
+internal enum class ProviderLoginNetworkIssue { Dns, Timeout, Tls, Connect, Socket, HttpProtocol, ResponseRead, Other }
+
 /** Only fixed stages, numeric codes and a parsed verification hostname may cross the sign-in UI boundary. */
 internal class ProviderLoginException(
     val provider: MusicProvider,
@@ -38,6 +40,7 @@ internal class ProviderLoginException(
     val businessCode: Int? = null,
     val verification: ProviderWebLoginChallenge? = null,
     val verificationHost: String? = null,
+    val networkIssue: ProviderLoginNetworkIssue? = null,
 ) : IOException("${provider.storageKey}: $step: $failure; HTTP=$httpStatus; code=$businessCode")
 
 internal sealed interface ProviderLoginPoll {
