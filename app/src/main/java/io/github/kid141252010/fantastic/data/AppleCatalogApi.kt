@@ -592,7 +592,7 @@ class AppleCatalogApi(
             "fields[artists]" to "name,url,artwork", "extend" to "extendedAssetUrls",
         )
         private val ALBUM_PARAMS = TRACK_PARAMS + mapOf(
-            "fields[albums]" to "name,artistName,artwork,playParams,url,trackCount",
+            "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount",
             "platform" to "web", "extend" to "offers,editorialArtwork,editorialVideo,extendedAssetUrls",
             "art[url]" to "f", "include" to "record-labels,artists", "meta[albums:tracks]" to "popularity",
             "include[songs]" to "artists,composers,albums", "include[music-videos]" to "artists",
