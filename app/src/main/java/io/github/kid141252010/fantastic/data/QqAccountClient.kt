@@ -116,9 +116,16 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             currentCoroutineContext().ensureActive()
             ensureLogin(challenge)
             ProviderQrChallenge(provider, challenge.id, qrContent = "", imageBytes = image)
-        } catch (error: Exception) {
+        } catch (cancelled: CancellationException) {
+            discardLogin(challenge)
+            throw cancelled
+        } catch (error: ProviderLoginException) {
             discardLogin(challenge)
             throw error
+        } catch (_: Exception) {
+            val failedAt = challenge.step
+            discardLogin(challenge)
+            throw loginError(failedAt, ProviderLoginFailure.Protocol)
         }
     }
 
@@ -165,9 +172,13 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                         finishLogin(challenge, callback[2])
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (error: Exception) {
+                    } catch (error: ProviderLoginException) {
                         discardLogin(challenge)
                         throw error
+                    } catch (_: Exception) {
+                        val failedAt = challenge.step
+                        discardLogin(challenge)
+                        throw loginError(failedAt, ProviderLoginFailure.Protocol)
                     }
                     discardLogin(challenge)
                     ProviderLoginPoll.Complete(account)
