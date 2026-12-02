@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -592,7 +593,7 @@ class AppleCatalogApi(
             "fields[artists]" to "name,url,artwork", "extend" to "extendedAssetUrls",
         )
         private val ALBUM_PARAMS = TRACK_PARAMS + mapOf(
-            "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount",
+            "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount,genreNames,releaseDate,recordLabel,copyright,editorialNotes,audioTraits,contentRating",
             "platform" to "web", "extend" to "offers,editorialArtwork,editorialVideo,extendedAssetUrls",
             "art[url]" to "f", "include" to "record-labels,artists", "meta[albums:tracks]" to "popularity",
             "include[songs]" to "artists,composers,albums", "include[music-videos]" to "artists",
@@ -770,6 +771,45 @@ data class AppleMotionArtwork(val tall: AppleMotionVariant?, val square: AppleMo
 
 @Serializable
 data class AppleMotionVariant(val hlsMasterUrl: String, val previewArtworkUri: String?)
+
+internal data class AppleArtistArtwork(
+    val squareArtwork: String?,
+    val wideArtwork: String?,
+    val squareMotion: AppleMotionVariant?,
+    val wideMotion: AppleMotionVariant?,
+    val logo: AppleArtistLogo?,
+)
+
+internal data class AppleArtistLogo(val url: String, val aspectRatio: Float?)
+
+internal fun AppleCatalogResource.artistArtwork(): AppleArtistArtwork? {
+    if (type != "artists") return null
+    val editorial = attributes["editorialArtwork"] as? JsonObject
+    val video = attributes["editorialVideo"] as? JsonObject
+    val hero = when (val value = attributes["hero"]) {
+        is JsonObject -> value.takeIf { it.nonBlankString("url") != null }
+        is JsonArray -> value.asSequence().mapNotNull { it as? JsonObject }.flatMap {
+            (it["content"] as? JsonArray).orEmpty().asSequence()
+        }.mapNotNull { (it as? JsonObject)?.get("artwork") as? JsonObject }.firstOrNull()
+        else -> null
+    }
+    fun image(value: JsonObject?, width: Int, height: Int, format: String = "jpg"): String? =
+        value?.nonBlankString("url")?.expandArtworkUrl(width, height, "bb", format)?.takeIf(String::isTrustedMotionPreviewUrl)
+    val squareMotion = video?.motionVariant(listOf("motionArtistSquare1x1"), 1080)?.takeIf { it.previewArtworkUri != null }
+    val wideMotion = video?.motionVariant(listOf("motionArtistFullscreen16x9", "motionArtistWide16x9", "motionArtistSingular16x9"), 608)
+        ?.takeIf { it.previewArtworkUri != null }
+    val logoArtwork = editorial?.get("musicContentColorLogoTrimmed") as? JsonObject
+    val width = (logoArtwork?.get("width") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+    val height = (logoArtwork?.get("height") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+    val ratio = if (width != null && height != null) width.toFloat() / height.toFloat() else null
+    val logo = image(logoArtwork, 1080, ratio?.let { (1080 / it).roundToInt().coerceAtLeast(1) } ?: 1080, "png")
+        ?.let { AppleArtistLogo(it, ratio) }
+    return AppleArtistArtwork(
+        squareArtwork = image(editorial?.get("vipSquare") as? JsonObject, 1080, 1080) ?: image(hero, 1080, 1080),
+        wideArtwork = image(editorial?.get("centeredFullscreenBackground") as? JsonObject, 1080, 608),
+        squareMotion = squareMotion, wideMotion = wideMotion, logo = logo,
+    )
+}
 
 @Serializable
 private data class CachedMotionArtwork(val key: String, val artwork: AppleMotionArtwork)
