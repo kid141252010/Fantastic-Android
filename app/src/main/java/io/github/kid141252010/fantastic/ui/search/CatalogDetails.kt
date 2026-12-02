@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -66,6 +69,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
@@ -220,8 +226,11 @@ internal fun CatalogDetails(
         Box(Modifier.fillMaxSize()) {
             val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
             Column(Modifier.fillMaxSize().statusBarsPadding().nestedScroll(scrollBehavior.nestedScrollConnection)) {
+                val appleCatalogPage = current.kind == "album" || current.kind == "artist"
                 TopAppBar(
-                    title = { Text(kindLabel(current.kind), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        if (!appleCatalogPage) Text(kindLabel(current.kind), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     navigationIcon = { Md3BackButton(back) },
                     actions = {
                         IconButton(enabled = interactive && moreActionState.value != null,
@@ -229,6 +238,9 @@ internal fun CatalogDetails(
                             Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.catalog_action_more, kindLabel(current.kind)))
                         }
                     },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = if (appleCatalogPage) amPageBackground() else MaterialTheme.colorScheme.surface,
+                    ),
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     scrollBehavior = scrollBehavior,
                 )
@@ -518,28 +530,48 @@ private fun DetailBody(
                     val caption = remember(loaded.facts) {
                         loaded.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                     }
-                    AmCollectionHeader(
-                        artworkUrl = loaded.artwork,
-                        title = loaded.title,
-                        subtitle = loaded.subtitle,
-                        caption = caption,
-                        description = loaded.description,
+                    val headerBusy = collectionPlayBusy != null || !interactive
+                    val onAlbumArtist = if (interactive && target.kind == "album") {
+                        artists.singleOrNull()?.let { entry -> { navigate(entry.target) } }
+                    } else null
+                    if (target.kind == "album") {
+                        AlbumDetailHeader(
+                            page = loaded,
+                            caption = caption,
+                            busy = headerBusy,
+                            onArtist = onAlbumArtist,
+                            onPlay = onPlay,
+                            onShuffle = onShuffle,
+                            onDownload = onDownload,
+                            actionReady = collectionActionReady,
+                        )
+                    } else {
+                        AmCollectionHeader(
+                            artworkUrl = loaded.artwork,
+                            title = loaded.title,
+                            subtitle = loaded.subtitle,
+                            caption = caption,
+                            description = loaded.description,
+                            busy = headerBusy,
+                            onPlay = onPlay,
+                            onShuffle = onShuffle,
+                            onAction = onDownload,
+                            actionLabel = stringResource(R.string.catalog_download),
+                            actionReady = collectionActionReady,
+                        )
+                    }
+                } else if (artistPage) {
+                    ArtistDetailHero(
+                        page = loaded,
                         busy = collectionPlayBusy != null || !interactive,
-                        onSubtitle = if (interactive && target.kind == "album")
-                            artists.singleOrNull()?.let { entry -> { navigate(entry.target) } } else null,
                         onPlay = onPlay,
-                        onShuffle = onShuffle,
-                        onAction = onDownload,
-                        actionLabel = stringResource(R.string.catalog_download),
-                        actionReady = collectionActionReady,
                     )
                 } else {
                     DetailHero(
                         page = loaded,
-                        artist = artistPage,
                         video = target.kind == "music-video",
                         busy = collectionPlayBusy != null || !interactive,
-                        onArtist = if (interactive) artists.singleOrNull()?.takeUnless { artistPage }?.let { entry -> { navigate(entry.target) } } else null,
+                        onArtist = if (interactive) artists.singleOrNull()?.let { entry -> { navigate(entry.target) } } else null,
                         onPlay = onPlay,
                         onShuffle = onShuffle,
                         onDownload = onDownload,
@@ -593,6 +625,7 @@ private fun DetailBody(
             val artistPreview = isArtistSongSection && !showArtistSongsPage
             val visibleEntries = if (artistPreview) section.entries.take(5) else section.entries
             val firstSong = visibleEntries.indexOfFirst { it.track != null }
+            val artistShelf = artistPage && !isArtistSongSection && visibleEntries.isNotEmpty() && visibleEntries.none { it.track != null }
             val sectionIndex = loaded.sections.indexOfFirst { it.key == section.key }
             val hideHeading = (collectionHeader && section.key == entityTracksKey) ||
                 (showArtistSongsPage && isArtistSongSection)
@@ -618,40 +651,56 @@ private fun DetailBody(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            itemsIndexed(visibleEntries, key = { index, entry ->
-                "${section.key}:$index:${entry.target.kind}:${entry.target.id}"
-            }) { index, entry ->
-                val track = entry.track
-                if (track != null) {
-                    val number = track.trackNumber.takeIf { numberedAlbumSection && it > 0 }?.let {
-                        if (multipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
+            if (artistShelf) {
+                item("${section.key}:shelf") {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = Dimens.Page),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(visibleEntries, key = { index, entry ->
+                            "${section.key}:$index:${entry.target.kind}:${entry.target.id}"
+                        }) { _, entry ->
+                            ArtistDetailCard(entry, if (interactive) ({ navigate(entry.target) }) else null)
+                        }
                     }
-                    AmSongRow(
-                        title = track.title,
-                        subtitle = if (numberedAlbumSection) "" else track.artist,
-                        style = if (numberedAlbumSection) AmSongRowStyle.AlbumNumbered else AmSongRowStyle.Collection,
-                        artworkUrl = entry.artwork ?: track.artwork(120),
-                        trackNumber = number,
-                        favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
-                        playing = player.mediaId == track.mediaId,
-                        onClick = { if (interactive) playCollection(section, index, false) },
-                        queueSwipeActions = if (interactive) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
-                        onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                DownloadStatusMark(collectionDownloads.status(track))
-                                AmSongMoreButton(onClick = {
-                                    if (interactive) {
-                                        moreEntry = entry
-                                        moreSection = section
-                                        moreIndex = index
-                                    }
-                                }, enabled = interactive)
-                            }
-                        },
-                    )
-                } else {
-                    DetailRelationRow(entry) { if (interactive) navigate(entry.target) }
+                }
+            } else {
+                itemsIndexed(visibleEntries, key = { index, entry ->
+                    "${section.key}:$index:${entry.target.kind}:${entry.target.id}"
+                }) { index, entry ->
+                    val track = entry.track
+                    if (track != null) {
+                        val number = track.trackNumber.takeIf { numberedAlbumSection && it > 0 }?.let {
+                            if (multipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
+                        }
+                        AmSongRow(
+                            title = track.title,
+                            subtitle = if (numberedAlbumSection) "" else track.artist,
+                            style = if (numberedAlbumSection) AmSongRowStyle.AlbumNumbered else AmSongRowStyle.Collection,
+                            artworkUrl = entry.artwork ?: track.artwork(120),
+                            trackNumber = number,
+                            favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
+                            playing = player.mediaId == track.mediaId,
+                            onClick = { if (interactive) playCollection(section, index, false) },
+                            queueSwipeActions = if (interactive) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
+                            onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    DownloadStatusMark(collectionDownloads.status(track))
+                                    AmSongMoreButton(onClick = {
+                                        if (interactive) {
+                                            moreEntry = entry
+                                            moreSection = section
+                                            moreIndex = index
+                                        }
+                                    }, enabled = interactive)
+                                }
+                            },
+                        )
+                    } else {
+                        DetailRelationRow(entry) { if (interactive) navigate(entry.target) }
+                    }
                 }
             }
             val showFooter = section.notice != null || sectionErrors[section.key] != null || (section.next != null && !artistPreview)
@@ -765,9 +814,83 @@ private fun heroFactNames(): Set<String> = setOf(
 )
 
 @Composable
+private fun AlbumDetailHeader(
+    page: DetailPage,
+    caption: String,
+    busy: Boolean,
+    onArtist: (() -> Unit)?,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    onDownload: (() -> Unit)?,
+    actionReady: Boolean,
+) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+            AmCollectionHeader(
+                artworkUrl = page.artwork,
+                title = page.title,
+                subtitle = page.subtitle,
+                caption = caption,
+                description = page.description,
+                busy = busy,
+                onSubtitle = onArtist,
+                onPlay = onPlay,
+                onShuffle = onShuffle,
+                onAction = onDownload,
+                actionLabel = stringResource(R.string.catalog_download),
+                actionReady = actionReady,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistDetailHero(
+    page: DetailPage,
+    busy: Boolean,
+    onPlay: (() -> Unit)?,
+) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val artworkShape = RoundedCornerShape(8.dp)
+            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(artworkShape)) {
+                Md3MediaArtwork(page.artwork, Modifier.fillMaxSize(), shape = artworkShape, icon = Icons.Rounded.Person)
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(0.18f to Color.Transparent, 1f to Color.Black.copy(alpha = .78f)),
+                    ),
+                )
+                Column(
+                    Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(page.title, color = Color.White, style = MaterialTheme.typography.headlineLarge,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (page.subtitle.isNotBlank()) Text(page.subtitle, color = Color.White.copy(alpha = .82f),
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (onPlay != null) Button(
+                onClick = onPlay,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = amLabelColor(), contentColor = amPageBackground()),
+            ) {
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = amPageBackground(), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(stringResource(R.string.catalog_play), Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun DetailHero(
     page: DetailPage,
-    artist: Boolean,
     video: Boolean,
     busy: Boolean,
     onArtist: (() -> Unit)?,
@@ -776,42 +899,37 @@ private fun DetailHero(
     onDownload: (() -> Unit)?,
 ) {
     Box(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 12.dp), Alignment.Center) {
-        val heroContent: @Composable () -> Unit = {
+        Surface(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (artist) {
-                    Md3MediaArtwork(page.artwork, Modifier.fillMaxWidth().aspectRatio(1f),
-                        shape = MaterialTheme.shapes.extraLarge, icon = Icons.Rounded.Person)
-                } else {
-                    Md3MediaArtwork(
-                        page.artwork,
-                        Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth(.72f)
-                            .aspectRatio(if (video) 16f / 9f else 1f),
-                        shape = MaterialTheme.shapes.large,
-                    )
-                }
+                Md3MediaArtwork(
+                    page.artwork,
+                    Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth(.72f)
+                        .aspectRatio(if (video) 16f / 9f else 1f),
+                    shape = MaterialTheme.shapes.large,
+                )
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(page.title, style = MaterialTheme.typography.headlineMedium,
-                        color = if (artist) amLabelColor() else MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center)
+                        color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                     if (page.subtitle.isNotBlank()) {
                         if (onArtist != null) TextButton(onClick = onArtist) {
                             Text(page.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         } else Text(page.subtitle, style = MaterialTheme.typography.bodyLarge,
-                            color = if (artist) amSecondaryLabelColor() else MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
-                    if (!artist) {
-                        val caption = remember(page.facts) {
-                            page.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
-                        }
-                        if (caption.isNotBlank()) Text(caption, style = MaterialTheme.typography.labelMedium,
-                            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val caption = remember(page.facts) {
+                        page.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                     }
+                    if (caption.isNotBlank()) Text(caption, style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (onPlay != null) Row(
                         Modifier.padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -832,15 +950,28 @@ private fun DetailHero(
                 }
             }
         }
-        if (artist) {
-            Box(Modifier.widthIn(max = 480.dp).fillMaxWidth()) { heroContent() }
-        } else {
-            Surface(
-                Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) { heroContent() }
-        }
+    }
+}
+
+@Composable
+private fun ArtistDetailCard(entry: DetailEntry, onClick: (() -> Unit)?) {
+    val artist = entry.target.kind == "artist"
+    val video = entry.target.kind == "music-video"
+    val shape = if (artist) CircleShape else RoundedCornerShape(8.dp)
+    Column(
+        Modifier.width(152.dp).then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Md3MediaArtwork(
+            entry.artwork,
+            Modifier.fillMaxWidth().aspectRatio(if (video) 16f / 9f else 1f),
+            shape = shape,
+            icon = if (artist) Icons.Rounded.Person else Icons.Rounded.MusicNote,
+        )
+        Text(entry.title, color = amLabelColor(), style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(entry.subtitle.ifBlank { kindLabel(entry.target.kind) }, color = amSecondaryLabelColor(),
+            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
