@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -39,10 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.CatalogHit
+import io.github.kid141252010.fantastic.data.MusicProvider
+import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.PersonalizedPlaylist
 import io.github.kid141252010.fantastic.data.ProviderRecommendations
 import io.github.kid141252010.fantastic.data.Track
@@ -91,7 +96,6 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
     if (playlist != null) {
         val accountId = summaries[playlist.provider]?.accountId ?: return
         RecommendationPlaylist(app, playlist, accountId, onBack = { selected = null })
-        BackHandler { selected = null }
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -190,39 +194,112 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
+    var moreOpen by remember(playlist, accountId) { mutableStateOf(false) }
+    var collectionRemoval by remember(playlist, accountId) { mutableStateOf<CollectionDownloadRemoval?>(null) }
     LaunchedEffect(playlist, accountId, refresh) {
         loading = true
         error = false
         tracks = emptyList()
-        try { tracks = app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
-        } catch (cancelled: CancellationException) { throw cancelled
-        } catch (_: Exception) { error = true
-        } finally { loading = false }
+        try {
+            tracks = app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = true
+        } finally {
+            loading = false
+        }
     }
+    val downloads = rememberCollectionDownloads(app, tracks)
+    val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 &&
+        downloads.readyCount == downloads.tracks.size
+    val source = when (playlist.provider) {
+        MusicProvider.QQ -> Source.QQ
+        MusicProvider.Netease -> Source.Netease
+    }
+    val hit = remember(playlist, source) {
+        CatalogHit(source, "playlist", playlist.id, playlist.title, playlist.creator, playlist.artworkUrl)
+    }
+    BackHandler(enabled = moreOpen) { moreOpen = false }
+    BackHandler(enabled = collectionRemoval != null) { collectionRemoval = null }
+    BackHandler(enabled = !moreOpen && collectionRemoval == null, onBack = onBack)
+
+    val count = (if (loading || error) playlist.trackCount else tracks.size.toLong())
+        .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val countLabel = if (count > 0) pluralStringResource(R.plurals.library_count_songs, count, count) else ""
+    val caption = listOf(playlist.provider.label(), countLabel).filter { it.isNotBlank() }.joinToString(" · ")
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Md3BackButton(onBack)
-            Text(playlist.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            IconButton(enabled = tracks.isNotEmpty(), onClick = { app.player.playQueue(tracks, 0) }) {
-                Icon(Icons.Rounded.PlayArrow, AppText.get(R.string.player_play))
+            Text(playlist.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            IconButton(onClick = { moreOpen = true }) {
+                Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.catalog_action_more, playlist.title))
             }
         }
-        Text(playlist.provider.label(), Modifier.padding(horizontal = Dimens.Page, vertical = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = LocalBarsPadding.current) {
-            if (loading) item { CircularProgressIndicator(Modifier.padding(Dimens.Page)) }
-            if (error) item {
+            item(key = "playlist-header") {
+                AmCollectionHeader(
+                    artworkUrl = playlist.artworkUrl,
+                    title = playlist.title,
+                    subtitle = playlist.creator,
+                    caption = caption,
+                    description = "",
+                    busy = loading,
+                    onPlay = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0) } },
+                    onShuffle = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0, shuffle = true) } },
+                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    actionLabel = stringResource(R.string.catalog_download),
+                    actionReady = allReady,
+                    onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(playlist.title) }) else null,
+                    readyActionLabel = stringResource(R.string.library_remove_all_downloads_accessibility),
+                )
+            }
+            if (loading) item(key = "playlist-loading") {
+                CircularProgressIndicator(Modifier.padding(Dimens.Page))
+            }
+            if (error) item(key = "playlist-error") {
                 FeedMessage(AppText.get(R.string.provider_playlist_failed), error = true)
                 TextButton(onClick = { refresh++ }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
                     Text(AppText.get(R.string.provider_refresh))
                 }
             }
-            if (!loading && !error && tracks.isEmpty()) item { FeedMessage(AppText.get(R.string.provider_playlist_empty)) }
-            // Index is the occurrence identity; repeated songs must remain selectable.
+            if (!loading && !error && tracks.isEmpty()) item(key = "playlist-empty") {
+                FeedMessage(AppText.get(R.string.provider_playlist_empty))
+            }
             itemsIndexed(tracks, key = { index, _ -> index }) { index, track ->
-                RecommendationSongRow(track) { app.player.playQueue(tracks, index) }
+                AmSongRow(
+                    title = track.title,
+                    subtitle = track.artist,
+                    style = AmSongRowStyle.Collection,
+                    artworkUrl = track.artwork(120),
+                    onClick = { app.player.playQueue(tracks, index) },
+                    trailing = { DownloadStatusMark(downloads.status(track)) },
+                )
             }
         }
+    }
+    if (moreOpen) {
+        val dismiss = { moreOpen = false }
+        GlassSheet(playlist.title, onDismissRequest = dismiss, showHeader = false) {
+            MediaActionContent(
+                hit = hit,
+                library = app.library,
+                tracks = tracks,
+                onPlay = if (tracks.isNotEmpty()) ({ dismiss(); app.player.playQueue(tracks, 0) }) else null,
+                resolveTracks = {
+                    if (tracks.isNotEmpty()) tracks
+                    else app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+                },
+                onDismiss = dismiss,
+            )
+        }
+    }
+    collectionRemoval?.let { request ->
+        CollectionDownloadRemovalDialog(request, onDismiss = { collectionRemoval = null }, onConfirm = {
+            app.downloads.removeAll(request.records)
+            collectionRemoval = null
+        })
     }
 }
 
