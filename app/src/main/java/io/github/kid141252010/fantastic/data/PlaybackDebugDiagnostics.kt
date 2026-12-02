@@ -7,7 +7,7 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
 import java.util.Locale
-/** Bounded, in-memory, DEBUG-only playback and WebView diagnostics. Never stores URLs or credentials. */
+/** Bounded, in-memory, DEBUG-only playback, login and WebView diagnostics. Never stores URLs or credentials. */
 internal object PlaybackDebugDiagnostics {
 
     enum class Filter { All, Audio, Web }
@@ -90,6 +90,26 @@ internal object PlaybackDebugDiagnostics {
     }
 
     @Synchronized
+    fun login(
+        provider: String,
+        stage: String,
+        failure: String,
+        httpStatus: Int? = null,
+        businessCode: Int? = null,
+    ) {
+        if (!BuildConfig.DEBUG) return
+        add(buildString {
+            append("LOGIN")
+            field("provider", token(provider))
+            field("stage", token(stage))
+            field("failure", token(failure))
+            field("http", httpStatus?.takeIf { it in 100..599 }?.toString())
+            field("business", businessCode?.toString())
+        })
+    }
+
+
+    @Synchronized
     fun clear() {
         if (BuildConfig.DEBUG) events.clear()
     }
@@ -109,7 +129,7 @@ internal object PlaybackDebugDiagnostics {
             appendLine("Fantastic playback diagnostics (${filter.name.lowercase(Locale.ROOT)})")
             appendLine("App=${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA}); SDK=${Build.VERSION.SDK_INT}; WebView=$webView")
             appendLine("Captured events=${snapshot.size}; bufferLimit=$MAX_EVENTS; process-local DEBUG buffer")
-            appendLine("Privacy: public provider track IDs, quality, stages, numeric statuses, MIME, CDN/WebView hosts only. No account IDs, phone numbers, cookies, tokens, full URLs, signed queries, headers, response bodies or exception messages.")
+            appendLine("Privacy: login provider/stage/failure and numeric HTTP/business codes; public track IDs, quality, MIME and CDN/WebView hosts only. No account IDs, phone numbers, cookies, tokens, full URLs, signed queries, headers, response bodies or exception messages.")
             appendLine("ExportedAt=${DateTimeFormatter.ISO_INSTANT.format(Instant.now())}")
             appendLine("--- events ---")
             snapshot.forEach(::appendLine)

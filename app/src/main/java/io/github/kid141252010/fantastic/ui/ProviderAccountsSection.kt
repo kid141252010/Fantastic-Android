@@ -50,6 +50,7 @@ import io.github.kid141252010.fantastic.data.MembershipState
 import io.github.kid141252010.fantastic.data.MusicProvider
 import io.github.kid141252010.fantastic.data.ProviderAccountSummary
 import io.github.kid141252010.fantastic.data.ProviderLoginException
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderLoginFailure
 import io.github.kid141252010.fantastic.data.ProviderPhoneChallenge
 import io.github.kid141252010.fantastic.data.ProviderSmsAccountClient
@@ -324,6 +325,13 @@ private fun ProviderPhoneLoginDialog(client: ProviderSmsAccountClient, onDismiss
 internal fun providerLoginError(error: Exception): String {
     val failure = error as? ProviderLoginException
         ?: return AppText.get(R.string.provider_login_local_error, error.javaClass.simpleName)
+    PlaybackDebugDiagnostics.login(
+        provider = failure.provider.storageKey,
+        stage = failure.step,
+        failure = failure.failure.name,
+        httpStatus = failure.httpStatus,
+        businessCode = failure.businessCode,
+    )
     val reason = if (failure.failure == ProviderLoginFailure.VerificationRequired &&
         failure.verification == null && failure.verificationHost != null
     ) AppText.get(R.string.provider_login_verification_unavailable, failure.verificationHost) else AppText.get(when (failure.failure) {
