@@ -82,6 +82,7 @@ fun SettingsScreen(
     val activity = context as Activity
     val selectedLanguage = AppLanguages.selected(context)
     val diag by lyrics.diag.collectAsStateWithLifecycle()
+    val motionDiag by app.apple.motionDiagnostics.report.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
@@ -439,7 +440,13 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Diagnostics) {
                         Md3SectionHeader(AppText.get(R.string.settings_diagnostics))
-                        val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) + diag.ifEmpty { AppText.get(R.string.settings_no_playback) }
+                        val details = when {
+                            diag.isBlank() -> motionDiag
+                            motionDiag.isBlank() -> diag
+                            else -> "$diag\n$motionDiag"
+                        }
+                        val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) +
+                            details.ifBlank { AppText.get(R.string.settings_no_playback) }
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clickable {
                                 clipboard.setText(AnnotatedString(report))

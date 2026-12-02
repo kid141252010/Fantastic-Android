@@ -57,6 +57,7 @@ class AppleCatalogApi(
     private val motionArtworkFile = AtomicFile(motionArtworkIndex)
     private val motionArtworkMutex = Mutex()
     private var loadedMotionArtwork: LinkedHashMap<String, AppleMotionArtwork>? = null
+    internal val motionDiagnostics = AppleMotionDiagnostics()
     private val lyricsClient: OkHttpClient = api.client.newBuilder()
         .readTimeout(api.client.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
         .build()
@@ -324,28 +325,48 @@ class AppleCatalogApi(
         val baseUrl = prefs.baseUrl
         val storefront = track.country.normalizedAppleCountry() ?: prefs.storefront
         val knownAlbumId = track.albumId.takeIf(String::isMotionCatalogId)
+        motionDiagnostics.record("lookup start album_known=${knownAlbumId != null}")
         val songKey = if (knownAlbumId == null) {
-            if (!track.id.isMotionCatalogId()) return null
+            if (!track.id.isMotionCatalogId()) {
+                motionDiagnostics.record("lookup unavailable reason=invalid_song_id")
+                return null
+            }
             val key = motionArtworkKey(baseUrl, storefront, "song", track.id)
-            readMotionArtwork(key)?.let { return it }
+            readMotionArtwork(key)?.let { cached ->
+                motionDiagnostics.record("lookup result=cache scope=song tall=${cached.tall != null} square=${cached.square != null}")
+                return cached
+            }
             key
         } else null
         val albumId = knownAlbumId ?: run {
             val song = entity(Entity.Song, track.id, storefront, baseUrl = baseUrl)
             song.relationships["albums"]?.data?.firstOrNull { it.id.isMotionCatalogId() }?.id
-        } ?: return null
+        } ?: run {
+            motionDiagnostics.record("lookup unavailable reason=album_id_missing")
+            return null
+        }
         val albumKey = motionArtworkKey(baseUrl, storefront, "album", albumId)
         val cachedAlbum = readMotionArtwork(albumKey)
-        if (cachedAlbum != null && songKey == null) return cachedAlbum
+        if (cachedAlbum != null && songKey == null) {
+            motionDiagnostics.record("lookup result=cache scope=album tall=${cachedAlbum.tall != null} square=${cachedAlbum.square != null}")
+            return cachedAlbum
+        }
 
         val artwork = cachedAlbum ?: run {
             val album = entity(Entity.Album, albumId, storefront, baseUrl = baseUrl)
-            val editorial = album.attributes["editorialVideo"] as? JsonObject ?: return null
+            val editorial = album.attributes["editorialVideo"] as? JsonObject ?: run {
+                motionDiagnostics.record("lookup empty reason=editorial_video_missing")
+                return null
+            }
             val tall = editorial.motionVariant(MOTION_TALL_KEYS, previewHeight = 1440)
             val square = editorial.motionVariant(MOTION_SQUARE_KEYS, previewHeight = 1080)
-            if (tall == null && square == null) return null
+            if (tall == null && square == null) {
+                motionDiagnostics.record("lookup empty reason=no_trusted_variant")
+                return null
+            }
             AppleMotionArtwork(tall, square)
         }
+        motionDiagnostics.record("lookup result=available source=${if (cachedAlbum == null) "api" else "cache"} tall=${artwork.tall != null} square=${artwork.square != null}")
         saveMotionArtwork(baseUrl, albumKey, songKey, artwork)
         return artwork
     }

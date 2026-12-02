@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
+import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleMotionArtwork
 import io.github.kid141252010.fantastic.data.AppleMotionVariant
 import io.github.kid141252010.fantastic.data.CatalogHit
@@ -548,6 +549,16 @@ internal fun PlayerSheetHost(
     var motionArtwork by remember(track, apple) { mutableStateOf<AppleMotionArtwork?>(null) }
     var motionArtworkLoaded by remember(track, apple) { mutableStateOf(false) }
     var failedMotionUrls by remember(track, apple) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(track, pane) {
+        if (track?.source == Source.Apple) {
+            val paneName = when (pane) {
+                PlayerPane.Cover -> "cover"
+                PlayerPane.Lyrics -> "lyrics"
+                PlayerPane.Queue -> "queue"
+            }
+            apple.motionDiagnostics.record("surface pane=$paneName")
+        }
+    }
     LaunchedEffect(track, apple, pane) {
         if (pane == PlayerPane.Cover && track?.source == Source.Apple && !motionArtworkLoaded) {
             try {
@@ -558,7 +569,10 @@ internal fun PlayerSheetHost(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w("FantasticMotion", "Apple motion lookup failed for ${track.id}", error)
+                val httpStatus = (error as? AppleCatalogHttpException)?.statusCode?.let { " http=$it" }.orEmpty()
+                val event = "lookup error type=${error.javaClass.simpleName}$httpStatus"
+                apple.motionDiagnostics.record(event)
+                Log.w("FantasticMotion", event)
             }
         }
     }
