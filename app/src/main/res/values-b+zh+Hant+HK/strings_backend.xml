@@ -89,6 +89,8 @@
     <string name="backend_audio_stage_cdn">CDN 音源</string>
     <string name="backend_audio_stage_request_failed">%1$s請求失敗（HTTP %2$d）</string>
     <string name="backend_audio_read_interrupted">%1$s連線中斷</string>
+    <string name="backend_provider_audio_failed">%1$s 音訊請求失敗（階段 %2$s；類型 %3$s；HTTP %4$s；業務碼 %5$s）</string>
+    <string name="backend_audio_playback_failed">音訊播放失敗（Media3 %1$d）</string>
     <string name="backend_download_notification_channel">音樂下載</string>
     <string name="backend_download_to_device">正在下載到此裝置</string>
     <string name="backend_download_preparing">正在準備下載</string>

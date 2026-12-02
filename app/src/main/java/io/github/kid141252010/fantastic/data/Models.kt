@@ -28,6 +28,8 @@ data class Track(
     val discNumber: Int = 0,
     val trackNumber: Int = 0,
     val country: String? = null,
+    /** Non-secret provider account namespace for account-scoped recommendations and playback. */
+    val providerAccountId: String? = null,
     /** Apple relation resource evidence; never the song or preference fallback. */
     val artistCountry: String? = null,
     val albumCountry: String? = null,

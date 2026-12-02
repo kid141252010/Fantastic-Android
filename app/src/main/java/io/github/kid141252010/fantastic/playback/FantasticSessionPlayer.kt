@@ -23,12 +23,18 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
+import io.github.kid141252010.fantastic.data.ProviderAccountStore
+import io.github.kid141252010.fantastic.data.musicProvider
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +63,7 @@ internal class FantasticSessionPlayer(
     private val downloads: OfflineDownloads,
     private val cache: PlaybackCache,
     private val requests: NativeAudioRequests,
+    private val accounts: ProviderAccountStore,
 ) : SimpleBasePlayer(context.mainLooper) {
     private data class Stream(
         val song: QueuedSong,
@@ -67,11 +74,14 @@ internal class FantasticSessionPlayer(
         val offline: OfflineAudio?,
         val cached: PlaybackCacheEntry?,
         val requestId: String? = null,
+        val providerAccountId: String? = null,
+        val providerSessionId: String? = null,
     ) {
         val onlineApple get() = song.track.source == Source.Apple && offline == null && cached == null
         val usesAppleEngine get() = song.track.source == Source.Apple &&
             (onlineApple || offline != null || cached?.isCompleteAppleAlac == true)
         fun matches(other: Stream) = song == other.song && server == other.server && key == other.key &&
+            providerAccountId == other.providerAccountId && providerSessionId == other.providerSessionId &&
             (onlineApple && other.onlineApple || requestedQuality == other.requestedQuality && quality == other.quality) &&
             offline == other.offline && cached?.fileId == other.cached?.fileId
     }
@@ -120,11 +130,15 @@ internal class FantasticSessionPlayer(
             val eventItem = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
             val playing = native.currentMediaItem ?: return
             val request = eventItem.localConfiguration?.customCacheKey ?: return
-            if (request != playing.localConfiguration?.customCacheKey || eventItem.occurrence() != playing.occurrence()) return
             actualNativeRequest = request
             actualNativeFormat = mediaLoadData.trackFormat
             audioRecovery = null
             val selected = currentNativeStream() ?: return
+            PlaybackDebugDiagnostics.audio(
+                selected.song.track.source.name, selected.song.track.id, selected.requestedQuality,
+                "media3", "decoded-format", mimeType = mediaLoadData.trackFormat?.sampleMimeType,
+                bitrate = mediaLoadData.trackFormat?.bitrate?.takeIf { it >= 0 },
+            )
             observeNativePlayback(selected)
             publishCurrentAudio()
         }
@@ -148,6 +162,12 @@ internal class FantasticSessionPlayer(
             if (error != null) {
                 clearNativeFormat()
                 if (events.contains(Player.EVENT_PLAYER_ERROR)) {
+                    currentNativeStream()?.let { selected ->
+                        PlaybackDebugDiagnostics.audio(
+                            selected.song.track.source.name, selected.song.track.id, selected.requestedQuality,
+                            "media3", error.errorCodeName, errorCode = error.errorCode,
+                        )
+                    }
                     val changed = generateSequence<Throwable>(error) { it.cause?.takeUnless { cause -> cause === it } }
                         .any { it is AudioChanged }
                     if (retryCachedStream() || (if (changed) retryChangedAudio() else retryNativeQuality())) return
@@ -176,6 +196,29 @@ internal class FantasticSessionPlayer(
     init {
         native.addListener(nativeListener)
         native.addAnalyticsListener(analyticsListener)
+        scope.launch {
+            var previous = accounts.summaries.value.mapValues { it.value.sessionId }
+            accounts.summaries.map { summaries -> summaries.mapValues { it.value.sessionId } }
+                .distinctUntilChanged().drop(1).collect { latest ->
+                    val changed = (previous.keys + latest.keys).filter { previous[it] != latest[it] }.toSet()
+                    previous = latest
+                    val active = current
+                    val affected = active?.track?.source?.musicProvider?.let { it in changed } == true
+                    val at = if (affected) position() else 0L
+                    if (affected) handleStop()
+                    // Remove only departed accounts' personal entries; preserve unrelated queue items.
+                    for (index in traversal.indices.reversed()) {
+                        val track = traversal[index].track
+                        val owner = track.providerAccountId ?: continue
+                        if (track.source.musicProvider?.let(accounts::session)?.accountId != owner) {
+                            editQueue(index, index + 1, emptyList())
+                        }
+                    }
+                    if (affected && current?.uid == active?.uid) current?.let { start(it, at, false) }
+                    else syncUpcoming()
+                    publish()
+                }
+        }
         scope.launch { cache.runPending() }
         scope.launch(Dispatchers.Main) { cache.revision.collect { if (!released && !switching) syncUpcoming() } }
         scope.launch { apple.cacheSource.collect { if (it != null) observeApplePlayback(it) } }
@@ -339,10 +382,11 @@ internal class FantasticSessionPlayer(
                     nativePresentation = format?.let(::nativeAudioPresentation)
                 }
                 nativePresentation?.let { (label, details) ->
-                    val actual = stream.cached?.actualQuality ?: stream.offline?.quality ?: when (song.track.source) {
-                        Source.Netease -> stream.requestId?.let(requests::get)?.audio?.get()?.quality
-                        else -> stream.quality
-                    }
+                    val actual = stream.cached?.actualQuality ?: stream.offline?.quality ?:
+                        stream.requestId?.let(requests::get)?.actualProviderQuality?.get() ?: when (song.track.source) {
+                            Source.Netease -> stream.requestId?.let(requests::get)?.audio?.get()?.quality
+                            else -> stream.quality
+                        }
                     CurrentAudio(song.track.mediaId, indexOfCurrent(), song.uid, song.track.source,
                         stream.requestedQuality, actual, label, details)
                 }
@@ -359,10 +403,11 @@ internal class FantasticSessionPlayer(
         val format = nativeAudioFormat(stream) ?: return
         val source = stream.song.track.source
         val resolution = if (source == Source.Netease) stream.requestId?.let(requests::get)?.audio?.get() else null
-        val quality = stream.cached?.actualQuality ?: stream.offline?.quality ?: when (source) {
-            Source.Netease -> resolution?.quality ?: return
-            else -> stream.quality
-        }
+        val quality = stream.cached?.actualQuality ?: stream.offline?.quality ?:
+            stream.requestId?.let(requests::get)?.actualProviderQuality?.get() ?: when (source) {
+                Source.Netease -> resolution?.quality ?: return
+                else -> stream.quality
+            }
         val signature = PlaybackStart(stream.song.uid, stream.requestId, quality, format.codecs ?: format.sampleMimeType, null)
         if (lastStart == signature) return
         lastStart = signature
@@ -433,7 +478,7 @@ internal class FantasticSessionPlayer(
             val selected = entry.uid == song?.uid
             val base = entry.track.toQueueItem(entry.quality, occurrence = entry.uid)
             val inQueueSection = queueSection.contains(index)
-            val playbackMessage = hosted.error?.takeIf { selected && appleActive }
+            val playbackMessage = if (!selected) null else if (appleActive) hosted.error else nativeError?.safeNativeMessage()
             val item = if (inQueueSection || playbackMessage != null) {
                 val extras = Bundle(checkNotNull(base.mediaMetadata.extras)).apply {
                     if (inQueueSection) putBoolean(KEY_QUEUE_SECTION, true)
@@ -751,6 +796,14 @@ internal class FantasticSessionPlayer(
     private fun stream(song: QueuedSong): Stream {
         val track = song.track
         val storefront = if (track.source == Source.Apple) track.country.normalizedAppleCountry() ?: prefs.storefront else prefs.storefront
+        val account = track.source.musicProvider?.let(accounts::session)
+        val owner = track.providerAccountId ?: account?.accountId
+        if (owner != null) {
+            // Account playback must resolve membership before any old server cache/download can win.
+            val preferred = song.quality ?: prefs.preferredQuality(track.source)
+            return Stream(song, prefs.baseUrl, null, preferred, preferred, null, null,
+                providerAccountId = owner, providerSessionId = account?.takeIf { it.accountId == owner }?.sessionId)
+        }
         val key = PlaybackCacheKey.from(prefs.baseUrl, storefront, track.source, track.id)
         val server = key?.server ?: prefs.baseUrl
         val offline = downloads.audio(track, song.quality)
@@ -789,8 +842,8 @@ internal class FantasticSessionPlayer(
         val track = stream.song.track
         if (local == null && track.source != Source.Apple) {
             val uri = checkNotNull(item.localConfiguration).uri
-            val song = NativeSong(track.source, track.id, stream.quality, stream.server)
-            requests.add(checkNotNull(stream.requestId), NativeAudioRequests.Request(uri, song))
+            val song = NativeSong(track.source, track.id, stream.quality, stream.server, stream.providerAccountId, stream.providerSessionId)
+            requests.add(checkNotNull(stream.requestId), NativeAudioRequests.Request(uri, song, track))
         }
         return item
     }
@@ -933,7 +986,7 @@ internal class FantasticSessionPlayer(
     private fun retryNativeQuality(): Boolean {
         val currentStream = currentNativeStream() ?: return false
         val source = currentStream.song.track.source
-        if (!wantsPlay() || source == Source.Apple || currentStream.offline != null) return false
+        if (!wantsPlay() || source == Source.Apple || currentStream.offline != null || currentStream.providerAccountId != null) return false
         val quality = currentStream.quality
         val next = if (source == Source.QQ) when (quality) {
             "RS", "RA360", "DTS", "DTSX", "DAEAC3", "DA", "DA448", "DA1500" -> "SQ"

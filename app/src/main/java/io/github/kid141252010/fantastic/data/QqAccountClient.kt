@@ -1,0 +1,1207 @@
+package io.github.kid141252010.fantastic.data
+
+import android.os.SystemClock
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.security.SecureRandom
+import java.time.DateTimeException
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+
+/**
+ * Independent protocol implementation; no upstream implementation code is incorporated.
+ * Playback facts: Personal-Kanade 1c649bce6b455a92aeac795573de48f76e3b59aa,
+ * rust/src/qq/{client,music,quality}.rs. Account VIP: QQMusicApi
+ * 76c79f1438cc8d87b4d42d2bafcdef9fd8c50ec0, qqmusic_api/{modules,models}/user.py;
+ * identity.overdate: qqmusic-api-py cfb72427b0173be544abcb6b050111b4be98c85a,
+ * qqmusic/apis/user.py. Source evidence is not live-account or device validation.
+ * No credential, login ticket, or private response goes to Fantastic.
+ */
+internal class QqAccountClient(private val store: ProviderAccountStore) : ProviderSmsAccountClient {
+    override val provider = MusicProvider.QQ
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val random = SecureRandom()
+    private val deviceId = buildString(10) { repeat(10) { append(random.nextInt(10)) } }
+    private val loginMutex = Mutex()
+    private val loginStateLock = Any()
+    private var pending: PendingLogin? = null
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    override suspend fun beginLogin(): ProviderQrChallenge = loginOperation("qr_begin") {
+        createChallenge(store.generation(provider))
+    }
+
+    private suspend fun createChallenge(startGeneration: Long): ProviderQrChallenge = loginMutex.withLock {
+        val challenge = newLogin(startGeneration, LoginKind.Qr)
+        try {
+            challenge.step = "qr_bootstrap"
+            val bootstrap = XLOGIN.toHttpUrl().newBuilder()
+                .addQueryParameter("appid", APP_ID)
+                .addQueryParameter("daid", DAID)
+                .addQueryParameter("style", "40")
+                .addQueryParameter("target", "self")
+                .addQueryParameter("s_url", LOGIN_JUMP)
+                .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
+                .build()
+            val initialized = exchange(loginRequest(bootstrap), challenge.http, MAX_BOOTSTRAP_BYTES, challenge)
+            requireLoginSuccess(initialized, challenge)
+            challenge.loginSignature = challenge.cookies.value(QR_SHOW.toHttpUrl(), "pt_login_sig")
+                ?.takeIf(::cookieValue) ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            challenge.jsVersion = LOGIN_VERSION.find(initialized.bytes.toString(Charsets.UTF_8))?.groupValues?.get(1)
+                ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            challenge.step = "qr_image"
+            val url = QR_SHOW.toHttpUrl().newBuilder()
+                .addQueryParameter("appid", APP_ID)
+                .addQueryParameter("e", "2")
+                .addQueryParameter("l", "M")
+                .addQueryParameter("s", "3")
+                .addQueryParameter("d", "72")
+                .addQueryParameter("v", "4")
+                .addQueryParameter("t", "0.${random.nextInt(Int.MAX_VALUE)}")
+                .addQueryParameter("daid", DAID)
+                .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
+                .addQueryParameter("u1", LOGIN_JUMP)
+                .build()
+            val response = exchange(loginRequest(url), challenge.http, MAX_QR_BYTES, challenge)
+            requireLoginSuccess(response, challenge)
+            challenge.signature = challenge.cookies.value(QR_SHOW.toHttpUrl(), "qrsig")
+                ?.takeIf(::cookieValue) ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            val image = response.bytes
+            if (image.size < PNG_SIGNATURE.size || !PNG_SIGNATURE.indices.all { image[it] == PNG_SIGNATURE[it] }) {
+                throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            }
+            currentCoroutineContext().ensureActive()
+            ensureLogin(challenge)
+            ProviderQrChallenge(provider, challenge.id, qrContent = "", imageBytes = image)
+        } catch (cancelled: CancellationException) {
+            discardLogin(challenge)
+            throw cancelled
+        } catch (error: ProviderLoginException) {
+            discardLogin(challenge)
+            throw error
+        } catch (_: Exception) {
+            val failedAt = challenge.step
+            discardLogin(challenge)
+            throw loginError(failedAt, ProviderLoginFailure.Protocol)
+        }
+    }
+
+    override suspend fun pollLogin(challengeId: String): ProviderLoginPoll = loginOperation("qr_poll") {
+        loginMutex.withLock {
+            val challenge = currentLogin(challengeId, LoginKind.Qr)
+            if (SystemClock.elapsedRealtime() - challenge.createdAt >= QR_LIFETIME_MS) {
+                discardLogin(challenge)
+                return@withLock ProviderLoginPoll.Expired
+            }
+            challenge.step = "qr_poll"
+            val url = QR_POLL.toHttpUrl().newBuilder()
+                .addQueryParameter("u1", LOGIN_JUMP)
+                .addQueryParameter("ptqrtoken", token(challenge.signature, 0).toString())
+                .addQueryParameter("ptredirect", "0")
+                .addQueryParameter("h", "1")
+                .addQueryParameter("t", "1")
+                .addQueryParameter("g", "1")
+                .addQueryParameter("from_ui", "1")
+                .addQueryParameter("ptlang", "2052")
+                .addQueryParameter("action", "0-0-${System.currentTimeMillis()}")
+                .addQueryParameter("js_ver", challenge.jsVersion)
+                .addQueryParameter("js_type", "1")
+                .addQueryParameter("login_sig", challenge.loginSignature)
+                .addQueryParameter("pt_uistyle", "40")
+                .addQueryParameter("aid", APP_ID)
+                .addQueryParameter("daid", DAID)
+                .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
+                .addQueryParameter("has_onekey", "1")
+                .build()
+            val response = exchange(loginRequest(url), challenge.http, MAX_LOGIN_BYTES, challenge)
+            requireLoginSuccess(response, challenge)
+            ensureLogin(challenge)
+            val callback = callbackArguments(response.bytes.toString(Charsets.UTF_8))
+            when (callback[0]) {
+                "66" -> ProviderLoginPoll.Waiting
+                "67" -> ProviderLoginPoll.Scanned
+                "65" -> {
+                    discardLogin(challenge)
+                    ProviderLoginPoll.Expired
+                }
+                "0" -> {
+                    val account = try {
+                        finishLogin(challenge, callback[2])
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: ProviderLoginException) {
+                        discardLogin(challenge)
+                        throw error
+                    } catch (_: Exception) {
+                        val failedAt = challenge.step
+                        discardLogin(challenge)
+                        throw loginError(failedAt, ProviderLoginFailure.Protocol)
+                    }
+                    discardLogin(challenge)
+                    ProviderLoginPoll.Complete(account)
+                }
+                else -> {
+                    discardLogin(challenge)
+                    throw loginError("qr_poll", ProviderLoginFailure.Rejected, businessCode = callback[0].toIntOrNull())
+                }
+            }
+        }
+    }
+
+    override suspend fun cancelLogin(challengeId: String) = cancelPending(challengeId, LoginKind.Qr)
+
+    override suspend fun beginPhoneLogin(phone: String, countryCode: String): ProviderPhoneChallenge = loginOperation("sms_send") {
+        val number = phone.trim()
+        val area = countryCode.trim().removePrefix("+")
+        if (area != "86" || number.length != 11 || number.firstOrNull() != '1' || number.any { it !in '0'..'9' }) {
+            throw loginError("sms_send", ProviderLoginFailure.InvalidInput)
+        }
+        loginMutex.withLock {
+            val challenge = newLogin(store.generation(provider), LoginKind.Phone, number, area)
+            sendPhoneChallenge(challenge)
+        }
+    }
+
+    override suspend fun resumePhoneLogin(challengeId: String): ProviderPhoneChallenge = loginOperation("sms_send") {
+        loginMutex.withLock {
+            val challenge = currentLogin(challengeId, LoginKind.Phone)
+            if (!challenge.awaitingSmsVerification) throw loginError("sms_send", ProviderLoginFailure.InvalidInput)
+            sendPhoneChallenge(challenge)
+        }
+    }
+
+    private suspend fun sendPhoneChallenge(challenge: PendingLogin): ProviderPhoneChallenge {
+        try {
+            challenge.step = "sms_send"
+            musicu(
+                "music.login.LoginServer", "SendPhoneAuthCode",
+                buildJsonObject {
+                    put("tmeAppid", "qqmusic")
+                    put("phoneNo", challenge.phone)
+                    put("areaCode", challenge.countryCode)
+                },
+                session = null, context = GatewayContext.Phone, challenge = challenge,
+            )
+            currentCoroutineContext().ensureActive()
+            ensureLogin(challenge)
+            challenge.awaitingSmsVerification = false
+            return ProviderPhoneChallenge(provider, challenge.id)
+        } catch (error: Exception) {
+            if (error !is ProviderLoginException || error.verification == null) discardLogin(challenge)
+            throw error
+        }
+    }
+
+    override suspend fun completePhoneLogin(challengeId: String, code: String): ProviderAccountSummary = loginOperation("sms_verify") {
+        val verificationCode = code.trim()
+        if (verificationCode.length !in 4..8 || verificationCode.any { it !in '0'..'9' }) {
+            throw loginError("sms_verify", ProviderLoginFailure.InvalidInput)
+        }
+        loginMutex.withLock {
+            val challenge = currentLogin(challengeId, LoginKind.Phone)
+            try {
+                challenge.step = "sms_verify"
+                val data = musicu(
+                    "music.login.LoginServer", "Login",
+                    buildJsonObject {
+                        put("code", verificationCode)
+                        put("phoneNo", challenge.phone)
+                        put("loginMode", 1)
+                    },
+                    session = null, context = GatewayContext.Phone, challenge = challenge,
+                )
+                val loginType = data.number("loginType")?.toString()?.takeIf { it == "1" || it == "2" }
+                    ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+                saveLogin(challenge, data, loginType, "3")
+            } catch (error: CancellationException) {
+                discardLogin(challenge)
+                throw error
+            } catch (error: ProviderLoginException) {
+                if (error.failure == ProviderLoginFailure.Expired || error.failure == ProviderLoginFailure.VerificationRequired) {
+                    discardLogin(challenge)
+                }
+                throw error
+            } finally {
+                // Successful publication changes generation. An invalid code remains retryable.
+                if (store.generation(provider) != challenge.startGeneration) discardLogin(challenge)
+            }
+        }
+    }
+
+    override suspend fun cancelPhoneLogin(challengeId: String) = cancelPending(challengeId, LoginKind.Phone)
+
+    private fun newLogin(generation: Long, kind: LoginKind, phone: String = "", countryCode: String = ""): PendingLogin {
+        val cookies = LoginCookies()
+        val challenge = PendingLogin(
+            UUID.randomUUID().toString(), http.newBuilder().cookieJar(cookies).build(), cookies,
+            SystemClock.elapsedRealtime(), generation, kind, phone, countryCode,
+        )
+        synchronized(loginStateLock) {
+            pending?.cancel()
+            pending = challenge
+        }
+        return challenge
+    }
+
+    private fun currentLogin(id: String, kind: LoginKind): PendingLogin {
+        val challenge = synchronized(loginStateLock) { pending?.takeIf { it.id == id && it.kind == kind } }
+            ?: throw loginError(if (kind == LoginKind.Phone) "sms_verify" else "qr_poll", ProviderLoginFailure.Expired)
+        ensureLogin(challenge)
+        return challenge
+    }
+
+    private fun cancelPending(id: String, kind: LoginKind) = synchronized(loginStateLock) {
+        pending?.takeIf { it.id == id && it.kind == kind }?.let {
+            it.cancel()
+            pending = null
+        }
+        Unit
+    }
+
+    private fun ensureLogin(challenge: PendingLogin) = synchronized(loginStateLock) {
+        if (pending !== challenge || challenge.cancelled || store.generation(provider) != challenge.startGeneration) {
+            throw loginError(challenge.step, ProviderLoginFailure.Expired)
+        }
+    }
+
+    private fun discardLogin(challenge: PendingLogin) = synchronized(loginStateLock) {
+        challenge.cancel()
+        if (pending === challenge) pending = null
+    }
+
+    private suspend fun finishLogin(challenge: PendingLogin, callbackUrl: String): ProviderAccountSummary {
+        challenge.step = "qr_ticket"
+        val callback = checkedUrl(callbackUrl, "ssl.ptlogin2.graph.qq.com", "/check_sig")
+        val uin = callback.queryParameter("uin")?.takeIf { positiveId(it) != null }
+            ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        val signature = callback.queryParameter("ptsigx")?.takeIf { ticket(it, 2048) }
+            ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        val checkUrl = CHECK_SIG.toHttpUrl().newBuilder()
+            .addQueryParameter("uin", uin)
+            .addQueryParameter("pttype", "1")
+            .addQueryParameter("service", "ptqrlogin")
+            .addQueryParameter("nodirect", "0")
+            .addQueryParameter("ptsigx", signature)
+            .addQueryParameter("s_url", LOGIN_JUMP)
+            .addQueryParameter("ptlang", "2052")
+            .addQueryParameter("ptredirect", "100")
+            .addQueryParameter("aid", APP_ID)
+            .addQueryParameter("daid", DAID)
+            .addQueryParameter("j_later", "0")
+            .addQueryParameter("low_login_hour", "0")
+            .addQueryParameter("regmaster", "0")
+            .addQueryParameter("pt_login_type", "3")
+            .addQueryParameter("pt_aid", "0")
+            .addQueryParameter("pt_aaid", "16")
+            .addQueryParameter("pt_light", "0")
+            .addQueryParameter("pt_3rd_aid", THIRD_APP_ID)
+            .build()
+        val checked = exchange(loginRequest(checkUrl), challenge.http, MAX_LOGIN_BYTES, challenge)
+        if (checked.status !in 200..299 && checked.status !in REDIRECT_STATUSES) {
+            throw loginError(challenge.step, ProviderLoginFailure.Http, httpStatus = checked.status)
+        }
+        val key = challenge.cookies.value(AUTHORIZE.toHttpUrl(), "p_skey")
+            ?.takeIf(::cookieValue) ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        challenge.step = "qr_authorize"
+        val state = UUID.randomUUID().toString()
+        val form = FormBody.Builder()
+            .add("response_type", "code")
+            .add("client_id", THIRD_APP_ID)
+            .add("redirect_uri", MUSIC_REDIRECT)
+            .add("scope", "get_user_info,get_app_friends")
+            .add("state", state)
+            .add("switch", "")
+            .add("from_ptlogin", "1")
+            .add("src", "1")
+            .add("update_auth", "1")
+            .add("openapi", "1010_1030")
+            .add("g_tk", token(key, 5381).toString())
+            .add("auth_time", System.currentTimeMillis().toString())
+            .add("ui", UUID.randomUUID().toString())
+            .build()
+        val authorized = exchange(
+            loginRequest(AUTHORIZE.toHttpUrl()).newBuilder()
+                .header("Referer", "https://graph.qq.com/")
+                .post(form).build(),
+            challenge.http, MAX_LOGIN_BYTES, challenge,
+        )
+        if (authorized.status !in REDIRECT_STATUSES) {
+            if (authorized.status !in 200..299) {
+                throw loginError(challenge.step, ProviderLoginFailure.Http, httpStatus = authorized.status)
+            }
+            throw loginError(challenge.step, ProviderLoginFailure.Rejected)
+        }
+        val redirect = checkedUrl(authorized.headers["Location"].orEmpty(), "y.qq.com", "/portal/wx_redirect.html")
+        if (redirect.queryParameter("state") != state) throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        val code = redirect.queryParameter("code")?.takeIf { ticket(it, 2048) }
+            ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        challenge.step = "qr_exchange"
+        val data = musicu(
+            "QQConnectLogin.LoginServer", "QQLogin", buildJsonObject { put("code", code) },
+            session = null, challenge = challenge,
+        )
+        return saveLogin(challenge, data, "2")
+    }
+
+    private suspend fun saveLogin(challenge: PendingLogin, data: JsonObject, loginType: String, loginMethod: String? = null): ProviderAccountSummary {
+        val musicId = data.text("str_musicid").ifEmpty { data.text("musicid") }.takeIf { positiveId(it) != null }
+            ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        val musicKey = data.text("musickey").ifEmpty { data.text("qm_keyst") }
+            .takeIf(::cookieValue) ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        val credentials = mutableMapOf(
+            "musicid" to musicId, "musickey" to musicKey, "login_type" to loginType, "guid" to deviceId,
+            "desktop_guid" to UUID.randomUUID().toString().replace("-", "").uppercase(),
+        )
+        if (loginMethod != null) credentials["login_method"] = loginMethod
+        if (loginType == "1") {
+            credentials["wxopenid"] = data.text("openid").takeIf(::cookieValue)
+                ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            credentials["wxrefresh_token"] = data.text("refresh_token").takeIf(::cookieValue)
+                ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+        }
+        val session = ProviderAccountSession(
+            provider = provider, accountId = musicId,
+            displayName = data.text("nick").takeIf { it.isNotBlank() }?.take(MAX_TEXT_LENGTH) ?: musicId,
+            credentials = credentials, membership = MembershipState.Unknown,
+        )
+        currentCoroutineContext().ensureActive()
+        return synchronized(loginStateLock) {
+            ensureLogin(challenge)
+            store.saveIfGeneration(session, challenge.startGeneration)
+        }
+    }
+
+    private suspend fun <T> loginOperation(step: String, operation: suspend () -> T): T = try {
+        operation()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: ProviderLoginException) {
+        throw error
+    } catch (_: Exception) {
+        // Never expose response text, credentials or a URL carried by a transport exception.
+        throw loginError(step, ProviderLoginFailure.Protocol)
+    }
+
+    private fun loginError(
+        step: String, failure: ProviderLoginFailure, httpStatus: Int? = null, businessCode: Int? = null,
+        verification: ProviderWebLoginChallenge? = null, verificationHost: String? = null,
+        networkIssue: ProviderLoginNetworkIssue? = null,
+    ) = ProviderLoginException(provider, step, failure, httpStatus, businessCode, verification, verificationHost, networkIssue)
+
+    private fun networkIssue(error: IOException): ProviderLoginNetworkIssue {
+        var cause: Throwable? = error
+        while (cause != null) {
+            when (cause) {
+                is UnknownHostException -> return ProviderLoginNetworkIssue.Dns
+                is SocketTimeoutException, is InterruptedIOException -> return ProviderLoginNetworkIssue.Timeout
+                is SSLException -> return ProviderLoginNetworkIssue.Tls
+                is NoRouteToHostException, is ConnectException -> return ProviderLoginNetworkIssue.Connect
+                is SocketException -> return ProviderLoginNetworkIssue.Socket
+                is ProtocolException -> return ProviderLoginNetworkIssue.HttpProtocol
+            }
+            cause = cause.cause
+        }
+        return ProviderLoginNetworkIssue.Other
+    }
+
+    private fun responseReadIssue(error: IOException): ProviderLoginNetworkIssue =
+        networkIssue(error).takeUnless { it == ProviderLoginNetworkIssue.Other } ?: ProviderLoginNetworkIssue.ResponseRead
+
+    private fun requireLoginSuccess(reply: Reply, challenge: PendingLogin) {
+        if (reply.status !in 200..299) throw loginError(challenge.step, ProviderLoginFailure.Http, httpStatus = reply.status)
+    }
+
+    override suspend fun refreshMembership(accountId: String): ProviderAccountSummary {
+        val session = requireSession(accountId)
+        val data = musicu(
+            "VipLogin.VipLoginInter", "vip_login_base", buildJsonObject {}, session, GatewayContext.Vip,
+        )
+        val identity = data["identity"] as? JsonObject ?: throw protocolError()
+        // Account-level identity only. Song pay/privilege fields and VIP levels do not
+        // establish membership, and missing flags are not evidence of a non-member.
+        val vip = identity.flag("vip") ?: throw protocolError()
+        val identitySvip = identity.flag("svip")
+        val accountSvip = data.flag("svip")
+        if (identitySvip == null && accountSvip == null) throw protocolError()
+        val svip = identitySvip == true || accountSvip == true
+        val hugeVip = identity.flag("HugeVip") ?: false
+        val active = vip || svip || hugeVip
+        val expirations = ArrayList<Long>(4)
+        if (vip || svip) {
+            identity.expiry("overdate")?.let(expirations::add)
+            if (svip) identity.expiry("svipEnd")?.let(expirations::add)
+        }
+        if (hugeVip) identity.expiry("HugeVipEnd")?.let(expirations::add)
+        if (active && expirations.isEmpty()) {
+            (data["userinfo"] as? JsonObject)?.expiry("expire")?.let(expirations::add)
+        }
+        val expiresAt = expirations.maxOrNull()
+        if (active && expiresAt != null && expiresAt <= System.currentTimeMillis()) {
+            throw IOException("QQ 会员标志与到期时间不一致，请在官方客户端检查后重试")
+        }
+        currentCoroutineContext().ensureActive()
+        return store.updateMembership(session, if (active) MembershipState.Active else MembershipState.Inactive, expiresAt)
+    }
+
+    private fun JsonObject.flag(key: String): Boolean? {
+        if (!containsKey(key)) return null
+        return when (number(key)) {
+            0L -> false
+            1L -> true
+            else -> throw protocolError()
+        }
+    }
+
+    private fun JsonObject.expiry(key: String): Long? {
+        if (!containsKey(key)) return null
+        val value = text(key)
+        if (value.isEmpty() || value == "0" || value == "-1") return null
+        val seconds = value.toLongOrNull()
+        if (seconds != null) {
+            if (seconds !in 1..MAX_EXPIRY_SECONDS) throw protocolError()
+            return seconds * 1000L
+        }
+        try {
+            // [INFERENCE] Unzoned provider dates use China time, never the device's zone.
+            val date = when (value.length) {
+                10 -> LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE).atStartOfDay()
+                19 -> LocalDateTime.parse(value, EXPIRY_FORMAT)
+                else -> throw protocolError()
+            }
+            return date.atZone(PROVIDER_ZONE).toInstant().toEpochMilli().takeIf { it > 0 } ?: throw protocolError()
+        } catch (_: DateTimeException) {
+            throw protocolError()
+        }
+    }
+
+    /** First mixed-feed page only; playlist cards are containers, not daily-song arrays. */
+    override suspend fun recommendations(): ProviderRecommendations {
+        val session = requireSession()
+        val feed = musicu(
+            "music.recommend.RecommendFeed", "get_recommend_feed",
+            buildJsonObject {
+                put("direction", 0)
+                put("page", 1)
+                put("v_cache", JsonArray(emptyList()))
+                put("v_uniq", JsonArray(emptyList()))
+                put("s_num", 0)
+            },
+            session, context = GatewayContext.Webkit,
+        )
+        val ids = ArrayList<Long>()
+        val playlists = ArrayList<PersonalizedPlaylist>()
+        var cardCount = 0
+        for (shelf in feed.array("v_shelf")) {
+            for (niche in shelf.objectValue().array("v_niche")) {
+                for (entry in niche.objectValue().array("v_card")) {
+                    if (++cardCount > MAX_FEED_CARDS) throw protocolError()
+                    val card = entry.objectValue()
+                    when (card.number("type")) {
+                        200L -> ids += positiveId(card.text("id")) ?: throw protocolError()
+                        500L -> {
+                            val id = card.text("id").takeIf { positiveId(it) != null } ?: throw protocolError()
+                            val title = card.text("title").takeIf { it.isNotBlank() } ?: throw protocolError()
+                            playlists.add(PersonalizedPlaylist(
+                                provider, id, title.take(MAX_TEXT_LENGTH), artworkUrl = artworkUrl(card.text("cover")),
+                                // subtitle may name a song in an entrance card; it is not a creator.
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        val songs = tracksById(ids.distinct(), session)
+        ensureSession(session)
+        return ProviderRecommendations(ids.map(songs::getValue), playlists.toList())
+    }
+
+    override suspend fun playlistTracks(id: String, accountId: String): List<Track> {
+        val playlistId = positiveId(id) ?: throw IOException("QQ 歌单 ID 必须是有效数字 ID")
+        val session = requireSession(accountId)
+        val data = musicu(
+            "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo",
+            buildJsonObject {
+                put("disstid", playlistId)
+                put("enc_host_uin", "")
+                put("tag", 1)
+                put("userinfo", 1)
+                put("song_begin", 0)
+                put("song_num", PLAYLIST_LIMIT)
+                put("onlysonglist", 0)
+                put("orderlist", 1)
+            },
+            session,
+        )
+        val entries = data.array("songlist")
+        // No source-backed pagination/total contract is available for this method.
+        // At the request boundary, fail rather than expose a potentially truncated list.
+        if (entries.size >= PLAYLIST_LIMIT) {
+            throw IOException("QQ 歌单达到单次读取上限，尚不支持可靠分页；请使用少于 1000 首的歌单")
+        }
+        val ids = entries.map { entry ->
+            val song = songObject(entry.objectValue())
+            positiveId(song.text("id").ifEmpty { song.text("songid") }) ?: throw protocolError()
+        }
+        val tracks = tracksById(ids.distinct(), session)
+        ensureSession(session)
+        // Keep provider order and repeated entries, never turn a numeric ID into a MID.
+        return ids.map(tracks::getValue)
+    }
+
+    override suspend fun resolveAudio(track: Track, quality: String, accountId: String): ProviderAudioAddress {
+        val session = requireSession(accountId)
+        requireActiveMembership(session)
+        if (track.source != Source.QQ || !songMid(track.id)) throw IOException("QQ 播放需要经过歌曲详情核实的歌曲 MID")
+        if (track.providerAccountId != null && track.providerAccountId != session.accountId) {
+            throw IOException("QQ 歌曲所属账号与当前账号不一致，请刷新后重试")
+        }
+        val format = AUDIO_FORMATS.firstOrNull { it.quality == quality }
+            ?: throw IOException("QQ 账号直连不支持所选音频格式，请选择已支持的普通音频音质")
+        val details = musicu(
+            "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo",
+            buildJsonObject {
+                put("ctx", 0)
+                put("client", 1)
+                put("types", JsonArray(listOf(JsonPrimitive(0))))
+                put("modify_stamp", JsonArray(listOf(JsonPrimitive(0))))
+                put("mids", JsonArray(listOf(JsonPrimitive(track.id))))
+            },
+            session, GatewayContext.Desktop,
+        ).array("tracks")
+        if (details.size != 1) throw protocolError()
+        val song = songObject(details[0].objectValue())
+        if (song.text("mid") != track.id) throw protocolError()
+        val file = song["file"] as? JsonObject ?: throw protocolError()
+        val mediaMid = file.text("media_mid").takeIf(::songMid) ?: throw protocolError()
+        val size = file.number(format.sizeField) ?: throw protocolError()
+        if (size <= 0) throw IOException("QQ 未提供所选音质的完整音频文件")
+        val filename = "${format.prefix}$mediaMid$mediaMid.${format.extension}"
+        val data = musicu(
+            "music.vkey.GetVkey", "UrlGetVkey",
+            buildJsonObject {
+                put("guid", desktopGuid(session))
+                put("songmid", JsonArray(listOf(JsonPrimitive(track.id))))
+                put("songtype", JsonArray(listOf(JsonPrimitive(0))))
+                put("uin", session.accountId)
+                put("loginflag", 1)
+                put("platform", "20")
+                put("filename", JsonArray(listOf(JsonPrimitive(filename))))
+                put("ctx", 0)
+            },
+            session, GatewayContext.Desktop,
+        )
+        val grants = data.array("midurlinfo")
+        if (grants.size != 1) throw protocolError()
+        val grant = grants[0].objectValue()
+        if (grant.text("filename") != filename ||
+            (grant.containsKey("songmid") && grant.text("songmid") != track.id)
+        ) throw protocolError()
+        val result = grant.number("result") ?: throw protocolError()
+        if (result != 0L) throw IOException("QQ 未授权此账号播放所选完整音频（业务码 $result）")
+        val actualFormat = AUDIO_FORMATS.firstOrNull {
+            grant.text("filename") == "${it.prefix}$mediaMid$mediaMid.${it.extension}"
+        } ?: throw protocolError()
+        val purl = grant.text("purl")
+        if (purl.length !in 1..MAX_AUDIO_URL_LENGTH || purl.any { it !in '!'..'~' } ||
+            (purl != filename && !purl.startsWith("$filename?"))
+        ) throw IOException("QQ 未返回所选完整音频的有效授权地址，不接受试听或替代文件")
+        val bases = data.array("sip")
+        if (bases.size !in 1..MAX_CDN_BASES) throw protocolError()
+        val base = bases.firstNotNullOfOrNull { entry ->
+            (entry as? JsonPrimitive)?.contentOrNull?.takeIf { it.length <= MAX_AUDIO_URL_LENGTH }
+                ?.toHttpUrlOrNull()?.takeIf { trustedAudioUrl(it) && it.encodedPath == "/" && it.query == null }
+        } ?: throw IOException("QQ 未返回受信任的 HTTPS 音频主机")
+        val address = base.resolve(purl)?.takeIf {
+            trustedAudioUrl(it) && it.encodedPath == "/$filename" && it.toString().length <= MAX_AUDIO_URL_LENGTH
+        } ?: throw protocolError()
+        // No Cookie is sent to the CDN, no redirect is followed, and a preview-sized
+        // object cannot satisfy the full-file metadata size of the selected format.
+        val checked = exchange(Request.Builder().url(address).head().build(), http, 0)
+        if (checked.status != 200 || checked.headers["Content-Length"]?.toLongOrNull() != size) {
+            throw IOException("QQ 音频地址未通过完整文件校验，不会回退到试听或其他音源")
+        }
+        currentCoroutineContext().ensureActive()
+        requireActiveMembership(session)
+        return ProviderAudioAddress(address.toString(), actualFormat.quality)
+    }
+
+    private fun requireActiveMembership(expected: ProviderAccountSession) {
+        val current = requireSession(expected.accountId)
+        if (current.sessionId != expected.sessionId) throw IOException("QQ 音乐登录会话已更新，请刷新后重试")
+        if (current.membership != MembershipState.Active || current.membershipCheckedAtMs <= 0 ||
+            (current.membershipExpiresAtMs?.let { it <= System.currentTimeMillis() } == true)
+        ) throw IOException("QQ 账号直连需要当前账号已核实且未到期的会员状态，请刷新会员信息")
+    }
+
+    private fun trustedAudioUrl(url: HttpUrl): Boolean =
+        url.scheme == "https" && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
+            url.fragment == null && url.host.endsWith(".stream.qqmusic.qq.com")
+
+    private fun desktopGuid(session: ProviderAccountSession): String {
+        val value = session.credentials["desktop_guid"] ?: session.sessionId.replace("-", "").uppercase()
+        return value.takeIf { it.length == 32 && it.all { char -> char in '0'..'9' || char in 'A'..'F' } }
+            ?: throw IOException("QQ 音乐设备标识无效，请重新登录")
+    }
+
+    private suspend fun tracksById(ids: List<Long>, session: ProviderAccountSession): Map<Long, Track> {
+        val tracks = linkedMapOf<Long, Track>()
+        for (batch in ids.chunked(DETAIL_BATCH_SIZE)) {
+            val requested = batch.toHashSet()
+            val data = musicu(
+                "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo",
+                buildJsonObject {
+                    put("ids", JsonArray(batch.map(::JsonPrimitive)))
+                    put("types", JsonArray(batch.map { JsonPrimitive(0) }))
+                },
+                session,
+            )
+            for (entry in data.array("tracks")) {
+                val song = songObject(entry.objectValue())
+                val id = positiveId(song.text("id").ifEmpty { song.text("songid") }) ?: throw protocolError()
+                if (id !in requested) throw protocolError()
+                val track = songTrack(song, session.accountId)
+                if (tracks.put(id, track) != null) throw protocolError()
+            }
+            if (batch.any { !tracks.containsKey(it) }) {
+                throw IOException("QQ 未返回全部歌曲的有效 MID 详情，无法完整读取此列表")
+            }
+        }
+        return tracks
+    }
+
+    private fun songTrack(song: JsonObject, accountId: String? = null): Track {
+        // mid is the playback/catalog song MID. Numeric id is only for detail lookup;
+        // file.media_mid is a separate media-file identity and must never replace mid.
+        val mid = song.text("mid").ifEmpty { song.text("songmid") }.takeIf(::songMid) ?: throw protocolError()
+        val title = song.text("name").ifEmpty { song.text("title") }.ifEmpty { song.text("songname") }
+            .takeIf { it.isNotBlank() } ?: throw protocolError()
+        val album = song["album"] as? JsonObject
+        val albumMid = album?.text("mid").orEmpty().ifEmpty { song.text("albummid") }.takeIf(::songMid).orEmpty()
+        val singers = song.array("singer").map { it.objectValue() }
+        val artistMid = singers.firstOrNull()?.text("mid")?.takeIf(::songMid).orEmpty()
+        val seconds = song.number("interval") ?: throw protocolError()
+        if (seconds !in 0..MAX_DURATION_SECONDS) throw protocolError()
+        return Track(
+            id = mid,
+            source = Source.QQ,
+            title = title.take(MAX_TEXT_LENGTH),
+            artist = singers.joinToString(" / ") { it.text("name").take(MAX_TEXT_LENGTH) }.take(MAX_TEXT_LENGTH),
+            album = album?.text("name").orEmpty().ifEmpty { album?.text("title").orEmpty() }
+                .ifEmpty { song.text("albumname") }.take(MAX_TEXT_LENGTH),
+            artworkTemplate = albumMid.takeIf(String::isNotEmpty)?.let {
+                "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$it.jpg"
+            },
+            durationMs = seconds * 1000L,
+            providerAccountId = accountId,
+            artistId = artistMid,
+            albumId = albumMid,
+            artistArtworkTemplate = artistMid.takeIf(String::isNotEmpty)?.let {
+                "https://y.gtimg.cn/music/photo_new/T001R{w}x{h}M000$it.jpg"
+            },
+        )
+    }
+
+    private suspend fun musicu(
+        module: String,
+        method: String,
+        param: JsonObject,
+        session: ProviderAccountSession?,
+        context: GatewayContext = GatewayContext.Music,
+        challenge: PendingLogin? = null,
+    ): JsonObject {
+        if (session != null) ensureSession(session)
+        if (challenge != null) ensureLogin(challenge)
+        val requestKey = if (context == GatewayContext.Desktop) module else "req_0"
+        val key = session?.credentials?.get("musickey")
+        val loginType = session?.credentials?.get("login_type") ?: if (context == GatewayContext.Phone) "0" else "2"
+        val body = buildJsonObject {
+            put("comm", buildJsonObject {
+                put("tmeLoginType", loginType)
+                if (context == GatewayContext.Phone || session?.credentials?.get("login_method") == "3") {
+                    put("tmeLoginMethod", "3")
+                }
+                if (session != null && loginType == "1") {
+                    put("wxopenid", session.credentials.getValue("wxopenid"))
+                    put("wxrefresh_token", session.credentials.getValue("wxrefresh_token"))
+                }
+                when (context) {
+                    GatewayContext.Desktop -> {
+                        val active = session ?: throw protocolError()
+                        put("ct", "19")
+                        put("cv", "2276")
+                        put("_channelid", "20")
+                        put("_os_version", "6.2.9200-2")
+                        put("patch", "118")
+                        put("tmeAppID", "qqmusic")
+                        put("guid", desktopGuid(active))
+                        put("uin", active.accountId)
+                        put("authst", key.orEmpty())
+                    }
+                    GatewayContext.Vip -> {
+                        put("uin", positiveId(session?.accountId.orEmpty()) ?: throw protocolError())
+                        put("format", "json")
+                        put("ct", 24)
+                        put("cv", 0)
+                    }
+                    GatewayContext.Music, GatewayContext.Webkit, GatewayContext.Phone -> {
+                        val webkit = context == GatewayContext.Webkit
+                        put("ct", if (webkit) 20 else 11)
+                        put("cv", if (context == GatewayContext.Phone) 21000508 else if (webkit) 2276 else 13020508)
+                        put("v", if (context == GatewayContext.Phone) 21000508 else 13020508)
+                        put("tmeAppID", "qqmusic")
+                        put("format", "json")
+                        put("inCharset", "utf-8")
+                        put("outCharset", "utf-8")
+                        put("uid", session?.credentials?.get("guid")?.takeIf { it.length == 10 && it.all(Char::isDigit) } ?: deviceId)
+                        if (session != null) {
+                            put("qq", session.accountId)
+                            put("authst", key.orEmpty())
+                        }
+                        if (webkit) {
+                            put("platform", "wk_v17")
+                            put("uin", session?.accountId ?: "0")
+                            put("g_tk", token(key.orEmpty(), 5381))
+                            put("g_tk_new_20200303", token(key.orEmpty(), 5381))
+                            put("needNewCode", 1)
+                            put("notice", 0)
+                        }
+                    }
+                }
+            })
+            put(requestKey, buildJsonObject {
+                put("module", module)
+                put("method", method)
+                put("param", param)
+            })
+        }
+        val request = Request.Builder().url(if (context == GatewayContext.Desktop) DESKTOP_MUSICU else MUSICU)
+            .header("User-Agent", if (context == GatewayContext.Desktop) DESKTOP_USER_AGENT else USER_AGENT)
+            .header("Referer", "https://y.qq.com/")
+            .header("Origin", "https://y.qq.com")
+            .header("Accept", "application/json")
+            .post(body.toString().toRequestBody(if (context == GatewayContext.Desktop) DESKTOP_MEDIA_TYPE else JSON_MEDIA_TYPE))
+        // Desktop protocol supplies authst in comm, not browser cookies.
+        if (session != null && context != GatewayContext.Desktop) {
+            val cookies = "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
+            request.header("Cookie", if (loginType == "1") {
+                "$cookies; wxopenid=${session.credentials.getValue("wxopenid")}; wxrefresh_token=${session.credentials.getValue("wxrefresh_token")}"
+            } else cookies)
+        }
+        val response = exchange(request.build(), challenge?.http ?: http, MAX_JSON_BYTES, challenge)
+        if (challenge != null) requireLoginSuccess(response, challenge) else requireSuccess(response)
+        val root = try {
+            json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject ?: throw protocolError()
+        } catch (_: IllegalArgumentException) {
+            throw protocolError()
+        }
+        checkBusinessCode(root, challenge)
+        val result = root[requestKey] as? JsonObject ?: throw protocolError()
+        checkBusinessCode(result, challenge)
+        val data = result["data"] as? JsonObject ?: throw protocolError()
+        if (session != null) ensureSession(session)
+        if (challenge != null) ensureLogin(challenge)
+        return data
+    }
+
+    private fun requireSession(accountId: String? = null): ProviderAccountSession {
+        val session = store.session(provider) ?: throw IOException("请先登录 QQ 音乐账号")
+        if (accountId != null && session.accountId != accountId) throw IOException("QQ 音乐账号已切换，请刷新后重试")
+        val loginType = session.credentials["login_type"]
+        if (session.provider != provider || positiveId(session.accountId) == null ||
+            session.credentials["musicid"] != session.accountId || (loginType != "1" && loginType != "2") ||
+            session.credentials["musickey"]?.let(::cookieValue) != true ||
+            (loginType == "1" && (session.credentials["wxopenid"]?.let(::cookieValue) != true ||
+                session.credentials["wxrefresh_token"]?.let(::cookieValue) != true))
+        ) {
+            throw IOException("本机 QQ 音乐登录凭据不完整，请重新扫码登录")
+        }
+        return session
+    }
+
+    private fun ensureSession(expected: ProviderAccountSession) {
+        val current = requireSession(expected.accountId)
+        if (current.sessionId != expected.sessionId) {
+            throw IOException("QQ 音乐登录会话已更新，请刷新后重试")
+        }
+    }
+
+    private fun checkBusinessCode(value: JsonObject, challenge: PendingLogin? = null) {
+        val code = value.number("code") ?: throw protocolError()
+        if (code == 0L) return
+        if (challenge != null) {
+            val numericCode = code.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+                ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
+            val data = value["data"] as? JsonObject
+            val securityUrl = data?.text("securityURL").orEmpty()
+            if (challenge.kind == LoginKind.Phone && challenge.step == "sms_send" && securityUrl.isNotEmpty()) {
+                val parsedUrl = securityUrl.takeIf { it.length <= MAX_AUDIO_URL_LENGTH }?.toHttpUrlOrNull()
+                val verification = parsedUrl?.let { smsVerification(challenge, it) }
+                challenge.awaitingSmsVerification = verification != null
+                throw loginError(challenge.step, ProviderLoginFailure.VerificationRequired,
+                    businessCode = numericCode, verification = verification, verificationHost = parsedUrl?.host)
+            }
+            val failure = if (numericCode == 1000) ProviderLoginFailure.Expired else ProviderLoginFailure.Rejected
+            throw loginError(challenge.step, failure, businessCode = numericCode)
+        }
+        throw IOException("QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试")
+    }
+
+    private fun smsVerification(challenge: PendingLogin, url: HttpUrl): ProviderWebLoginChallenge? {
+        val firstParty = url.host == "qq.com" || url.host.endsWith(".qq.com") ||
+            url.host == "qcloud.com" || url.host.endsWith(".qcloud.com")
+        if (url.scheme != "https" || url.port != 443 || !firstParty ||
+            url.username.isNotEmpty() || url.password.isNotEmpty()
+        ) return null
+        // Only the authenticated sign-in response may introduce one exact first-party origin.
+        // Do not grant suffix-wide WebView navigation. Hash routes do not change that origin.
+        val navigationHosts = SMS_NAVIGATION_HOSTS + url.host
+        return ProviderWebLoginChallenge(
+            provider, challenge.id, url.toString(), navigationHosts, SMS_RESOURCE_HOSTS + url.host, emptyList(),
+        )
+    }
+
+    private fun loginRequest(url: HttpUrl): Request = Request.Builder().url(url)
+        .header("User-Agent", USER_AGENT)
+        .header("Referer", "https://xui.ptlogin2.qq.com/")
+        .build()
+
+    private suspend fun exchange(request: Request, client: OkHttpClient, limit: Long, challenge: PendingLogin? = null): Reply {
+        val url = request.url
+        val apiHost = url.host in REQUEST_HOSTS
+        val audioHead = request.method == "HEAD" && trustedAudioUrl(url) && request.header("Cookie") == null
+        if (url.scheme != "https" || url.port != 443 || (!apiHost && !audioHead) ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null
+        ) throw IOException("QQ 请求地址不在受信任的 HTTPS 主机列表内")
+        if (challenge != null) ensureLogin(challenge)
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            challenge?.register(call)
+            continuation.invokeOnCancellation {
+                call.cancel()
+                // Request cancellation stops this call; the login operation owns challenge cleanup.
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    challenge?.unregister(call)
+                    // OkHttp exceptions may contain a ticket-bearing URL. Do not propagate it.
+                    if (continuation.isActive) continuation.resumeWithException(
+                        if (challenge != null) loginError(
+                            challenge.step, ProviderLoginFailure.Network, networkIssue = networkIssue(e),
+                        ) else IOException("QQ 网络请求失败，请检查网络后重试"),
+                    )
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val reply = response.use {
+                            if (request.method == "HEAD") return@use Reply(it.code, it.headers, ByteArray(0))
+                            val body = it.body ?: throw IOException("QQ 响应为空")
+                            if (body.contentLength() > limit) throw IOException("QQ 响应超过安全大小限制")
+                            val source = body.source()
+                            source.request(limit + 1)
+                            if (source.buffer.size > limit) throw IOException("QQ 响应超过安全大小限制")
+                            Reply(it.code, it.headers, source.buffer.readByteArray())
+                        }
+                        if (continuation.isActive) continuation.resume(reply)
+                    } catch (error: IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(
+                            if (challenge != null) loginError(
+                                challenge.step, ProviderLoginFailure.Network, networkIssue = responseReadIssue(error),
+                            ) else IOException("QQ 响应读取失败或超过安全大小限制"),
+                        )
+                    } finally {
+                        challenge?.unregister(call)
+                    }
+                }
+            })
+        }
+    }
+
+    private fun requireSuccess(reply: Reply) {
+        if (reply.status !in 200..299) throw IOException("QQ 请求未成功（HTTP ${reply.status}），请稍后重试")
+    }
+
+    private fun checkedUrl(value: String, host: String, path: String): HttpUrl {
+        val url = value.toHttpUrlOrNull() ?: throw IOException("QQ 授权回调地址无效，请重新扫码")
+        if (url.scheme != "https" || url.port != 443 || url.host != host || url.encodedPath != path ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null
+        ) throw IOException("QQ 授权回调不是预期的 HTTPS 地址，请重新扫码")
+        return url
+    }
+
+    private fun artworkUrl(value: String): String? {
+        if (value.isEmpty()) return null
+        val url = value.toHttpUrlOrNull() ?: return null
+        return url.takeIf {
+            it.scheme == "https" && it.port == 443 && it.host in ARTWORK_HOSTS &&
+                it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
+        }?.toString()
+    }
+
+    /** Parse the bounded ptuiCB string arguments without evaluating provider JavaScript. */
+    private fun callbackArguments(text: String): List<String> {
+        val input = text.trim()
+        if (!input.startsWith("ptuiCB(")) throw protocolError()
+        var index = 7
+        val args = ArrayList<String>(7)
+        fun skipSpaces() { while (index < input.length && input[index].isWhitespace()) index++ }
+        while (args.size < 7) {
+            skipSpaces()
+            if (index >= input.length || input[index++] != '\'') throw protocolError()
+            val value = StringBuilder()
+            var closed = false
+            while (index < input.length) {
+                val char = input[index++]
+                if (char == '\'') {
+                    closed = true
+                    break
+                }
+                if (char != '\\') {
+                    value.append(char)
+                    continue
+                }
+                if (index >= input.length) throw protocolError()
+                when (val escaped = input[index++]) {
+                    '\\', '\'', '/' -> value.append(escaped)
+                    'n' -> value.append('\n')
+                    'r' -> value.append('\r')
+                    't' -> value.append('\t')
+                    'x', 'u' -> {
+                        val digits = if (escaped == 'x') 2 else 4
+                        if (index + digits > input.length) throw protocolError()
+                        val number = input.substring(index, index + digits).toIntOrNull(16) ?: throw protocolError()
+                        value.append(number.toChar())
+                        index += digits
+                    }
+                    else -> throw protocolError()
+                }
+            }
+            if (!closed) throw protocolError()
+            args += value.toString()
+            skipSpaces()
+            if (index < input.length && input[index] == ')') break
+            if (index >= input.length || input[index++] != ',') throw protocolError()
+        }
+        if (args.size !in 6..7) throw protocolError()
+        val ending = input.substring(index).trim()
+        if (ending != ")" && ending != ");") throw protocolError()
+        return args
+    }
+
+    private fun songObject(value: JsonObject): JsonObject =
+        value["songInfo"] as? JsonObject ?: if (value["mid"] == null && value["data"] is JsonObject) {
+            value["data"] as JsonObject
+        } else value
+
+    private fun JsonObject.text(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    private fun JsonObject.number(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.array(key: String): JsonArray = this[key] as? JsonArray ?: throw protocolError()
+    private fun kotlinx.serialization.json.JsonElement.objectValue(): JsonObject = this as? JsonObject ?: throw protocolError()
+    private fun protocolError() = IOException("QQ 响应格式与已核实协议不符，请更新客户端或稍后重试")
+    private fun positiveId(value: String): Long? = value.takeIf { it.length in 1..19 && it.all { char -> char in '0'..'9' } }
+        ?.toLongOrNull()?.takeIf { it > 0 }
+    private fun songMid(value: String): Boolean = value.length == 14 && value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+    private fun ticket(value: String, limit: Int): Boolean = value.length in 1..limit && value.all { it in '!'..'~' }
+    private fun cookieValue(value: String): Boolean = value.length in 1..4096 && value.all {
+        it in '!'..'~' && it != ';' && it != ',' && it != '"' && it != '\\'
+    }
+
+    private fun token(value: String, initial: Int): Int {
+        var hash = initial
+        for (char in value) hash = hash * 33 + char.code
+        return hash and Int.MAX_VALUE
+    }
+
+    private data class Reply(val status: Int, val headers: Headers, val bytes: ByteArray)
+    private enum class GatewayContext { Music, Webkit, Desktop, Vip, Phone }
+    private enum class LoginKind { Qr, Phone }
+
+    private data class AudioFormat(val quality: String, val prefix: String, val extension: String, val sizeField: String)
+
+    private class PendingLogin(
+        val id: String,
+        val http: OkHttpClient,
+        val cookies: LoginCookies,
+        val createdAt: Long,
+        val startGeneration: Long,
+        val kind: LoginKind,
+        var phone: String,
+        var countryCode: String,
+    ) {
+        var signature: String = ""
+        var loginSignature: String = ""
+        var jsVersion: String = ""
+        @Volatile var step: String = if (kind == LoginKind.Phone) "sms_send" else "qr_bootstrap"
+        var awaitingSmsVerification = false
+        @Volatile var cancelled = false
+            private set
+        private var call: Call? = null
+
+        @Synchronized
+        fun register(call: Call) {
+            if (cancelled) throw IOException("QQ 登录已取消，请重新扫码")
+            this.call = call
+        }
+
+        @Synchronized
+        fun unregister(call: Call) {
+            if (this.call === call) this.call = null
+        }
+
+        @Synchronized
+        fun cancel() {
+            cancelled = true
+            call?.cancel()
+            call = null
+            signature = ""
+            loginSignature = ""
+            jsVersion = ""
+            phone = ""
+            countryCode = ""
+            awaitingSmsVerification = false
+            cookies.clear()
+        }
+    }
+
+    private class LoginCookies : CookieJar {
+        private val cookies = ArrayList<Cookie>()
+        private var closed = false
+
+        @Synchronized
+        fun clear() {
+            closed = true
+            cookies.clear()
+        }
+
+        @Synchronized
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            if (url.scheme != "https" || url.host !in LOGIN_HOSTS) return
+            if (closed) return
+            val now = System.currentTimeMillis()
+            this.cookies.removeAll { it.expiresAt <= now }
+            for (cookie in cookies) {
+                this.cookies.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+                if (cookie.expiresAt > now && this.cookies.size < 64) this.cookies += cookie
+            }
+        }
+
+        @Synchronized
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            if (url.scheme != "https" || url.host !in LOGIN_HOSTS) return emptyList()
+            val now = System.currentTimeMillis()
+            cookies.removeAll { it.expiresAt <= now }
+            return cookies.filter { it.matches(url) }
+        }
+
+        fun value(url: HttpUrl, name: String): String? = loadForRequest(url).firstOrNull { it.name == name }?.value
+    }
+
+    private companion object {
+        const val APP_ID = "716027609"
+        const val DAID = "383"
+        const val THIRD_APP_ID = "100497308"
+        const val XLOGIN = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin"
+        const val QR_SHOW = "https://ssl.ptlogin2.qq.com/ptqrshow"
+        const val QR_POLL = "https://ssl.ptlogin2.qq.com/ptqrlogin"
+        const val CHECK_SIG = "https://ssl.ptlogin2.graph.qq.com/check_sig"
+        const val LOGIN_JUMP = "https://graph.qq.com/oauth2.0/login_jump"
+        const val AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize"
+        const val MUSIC_REDIRECT = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
+        const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+        const val DESKTOP_MUSICU = "https://u6.y.qq.com/cgi-bin/musicu.fcg"
+        const val DESKTOP_USER_AGENT = "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)"
+        const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        const val QR_LIFETIME_MS = 5 * 60 * 1000L
+        const val MAX_QR_BYTES = 256 * 1024L
+        const val MAX_LOGIN_BYTES = 64 * 1024L
+        const val MAX_BOOTSTRAP_BYTES = 1024 * 1024L
+        val LOGIN_VERSION = Regex("""ptui_version\s*:\s*encodeURIComponent\("([0-9]{8,16})"\)""")
+        const val MAX_JSON_BYTES = 4 * 1024 * 1024L
+        const val MAX_FEED_CARDS = 500
+        const val MAX_TEXT_LENGTH = 1000
+        const val MAX_DURATION_SECONDS = 7 * 24 * 60 * 60L
+        const val DETAIL_BATCH_SIZE = 100
+        const val PLAYLIST_LIMIT = 1000
+        const val MAX_AUDIO_URL_LENGTH = 8192
+        const val MAX_CDN_BASES = 16
+        const val MAX_EXPIRY_SECONDS = 253402300799L
+        val PROVIDER_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
+        val EXPIRY_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+            .withResolverStyle(ResolverStyle.STRICT)
+        val DESKTOP_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
+        val AUDIO_FORMATS = listOf(
+            AudioFormat("RS", "RS01", "flac", "size_hires"),
+            AudioFormat("SQ", "F000", "flac", "size_flac"),
+            AudioFormat("HQ", "M800", "mp3", "size_320mp3"),
+            AudioFormat("MP3128", "M500", "mp3", "size_128mp3"),
+            AudioFormat("AAC192", "C600", "m4a", "size_192aac"),
+            AudioFormat("WEB", "C400", "m4a", "size_96aac"),
+            AudioFormat("AAC48", "C200", "m4a", "size_48aac"),
+            AudioFormat("OGG192", "O600", "ogg", "size_192ogg"),
+            AudioFormat("OGG96", "O400", "ogg", "size_96ogg"),
+        )
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+        val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+        val LOGIN_HOSTS = setOf("xui.ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com", "graph.qq.com")
+        val REQUEST_HOSTS = LOGIN_HOSTS + setOf("u.y.qq.com", "u6.y.qq.com")
+        val ARTWORK_HOSTS = setOf("y.gtimg.cn", "qpic.y.qq.com", "y.qq.com")
+        val SMS_NAVIGATION_HOSTS = setOf("y.qq.com")
+        val SMS_RESOURCE_HOSTS = SMS_NAVIGATION_HOSTS + setOf(
+            "u.y.qq.com", "c.y.qq.com", "y.gtimg.cn", "imgcache.qq.com", "ssl.captcha.qq.com",
+            "turing.captcha.qcloud.com", "captcha.tencentcloudapi.com",
+            "t.captcha.qq.com", "captcha.gtimg.com", "qq-web.cdn-go.cn", "static-res.qq.com",
+        )
+    }
+}

@@ -3,6 +3,12 @@ import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
+import io.github.kid141252010.fantastic.data.ProviderAudioAddress
+import io.github.kid141252010.fantastic.data.ProviderAudioException
+import io.github.kid141252010.fantastic.data.ProviderAudioStage
+import io.github.kid141252010.fantastic.data.ProviderLoginException
+import androidx.media3.common.PlaybackException
 
 import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
@@ -61,6 +67,32 @@ internal class AudioHttpFailure(val stage: AudioStage, val status: Int, val tota
 internal class AudioRangeRejected : IOException(BackendText.audioRangeUnsupported)
 internal class AudioChanged : IOException(BackendText.audioChanged)
 
+/** Media3 wraps source errors. Never forward arbitrary exception text or signed URLs. */
+internal fun PlaybackException.safeNativeMessage(): String {
+    var error: Throwable? = this
+    repeat(16) {
+        when (val current = error) {
+            is ProviderAudioException -> return BackendText.providerAudioFailed(
+                current.provider.storageKey, current.stage.name, current.failure.name,
+                current.httpStatus?.toString() ?: "-", current.businessCode?.toString() ?: "-",
+            )
+            is ProviderLoginException -> return BackendText.providerAudioFailed(
+                current.provider.storageKey, ProviderAudioStage.Account.name, current.failure.name,
+                current.httpStatus?.toString() ?: "-", current.businessCode?.toString() ?: "-",
+            )
+            is AudioHttpFailure -> return BackendText.audioStageRequestFailed(current.stage.label, current.status)
+            is AudioReadFailure -> return current.message ?: BackendText.audioReadFailed
+            is AudioChanged -> return BackendText.audioChanged
+            is AudioRangeRejected -> return BackendText.audioRangeUnsupported
+            is NeteasePlayFailure -> return current.status?.let { BackendText.audioStageRequestFailed(AudioStage.Play.label, it) }
+                ?: BackendText.audioPlaybackFailed(errorCode)
+            null -> return BackendText.audioPlaybackFailed(errorCode)
+        }
+        error = error?.cause
+    }
+    return BackendText.audioPlaybackFailed(errorCode)
+}
+
 internal data class AudioRange(val first: Long, val last: Long? = null) {
     init { require(first >= 0 && (last == null || last >= first)) }
     val length get() = checkNotNull(last) - first + 1
@@ -83,7 +115,14 @@ internal data class AudioAddress(val url: HttpUrl, val source: Source, val stage
 
 internal data class AudioObject(val address: AudioAddress, val size: Long, val etag: String)
 
-internal data class NativeSong(val source: Source, val id: String, val quality: String, val server: String) {
+internal data class NativeSong(
+    val source: Source,
+    val id: String,
+    val quality: String,
+    val server: String,
+    val providerAccountId: String? = null,
+    val providerSessionId: String? = null,
+) {
     fun route(stage: AudioStage): AudioAddress {
         require(stage != AudioStage.Cdn && source != Source.Apple && source.validSongId(id))
         val base = SourceStatus.normalizeBaseUrl(server)?.toHttpUrl() ?: throw IOException(BackendText.serverInvalid)
@@ -95,6 +134,9 @@ internal data class NativeSong(val source: Source, val id: String, val quality: 
 
 internal fun NeteaseAudio.cdnAddress(): AudioAddress = AudioAddress(
     url.toHttpUrlOrNull() ?: throw IOException(BackendText.neteaseAudioUrlInvalid), Source.Netease, AudioStage.Cdn,
+).also { it.validate() }
+internal fun ProviderAudioAddress.cdnAddress(source: Source): AudioAddress = AudioAddress(
+    url.toHttpUrlOrNull() ?: throw IOException(BackendText.neteaseAudioUrlInvalid), source, AudioStage.Cdn,
 ).also { it.validate() }
 
 internal suspend fun NeteaseApi.resolveAudio(song: NativeSong): NeteaseAudio =
@@ -141,6 +183,8 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                         if (BuildConfig.DEBUG) tag(AudioTrace::class.java, AudioTrace(
                             "${if (downloading) "download" else "play"}#$number $source:$id $quality ${current.stage} ${current.url.host} " +
                                 (range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full"),
+                            source.name, id, quality, current.stage.name, current.url.host,
+                            range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full",
                         ))
                     }.build()
                 val call = (if (downloading) bulk else playback).newCall(request)
@@ -272,7 +316,7 @@ private suspend fun Call.awaitHeaders(stage: AudioStage): Response = suspendCanc
     })
 }
 
-internal class AudioReadFailure(stage: AudioStage, cause: IOException) : IOException(BackendText.audioReadInterrupted(stage.label), cause)
+internal class AudioReadFailure(val stage: AudioStage, cause: IOException) : IOException(BackendText.audioReadInterrupted(stage.label), cause)
 
 internal fun InputStream.readAudio(buffer: ByteArray, offset: Int, count: Int, stage: AudioStage): Int = try {
     read(buffer, offset, count)
@@ -294,13 +338,40 @@ internal suspend fun AudioBody.readExact(size: Int, exhaust: Boolean = true): By
 }
 
 /** Wire events, not coroutine start times. Never include path, query, response body or credentials. */
-private class AudioTrace(private val label: String) : EventListener() {
-    private var link = ""
+private class AudioTrace(
+    private val label: String,
+    private val source: String,
+    private val trackId: String,
+    private val quality: String,
+    private val stage: String,
+    private val host: String,
+    private val range: String,
+) : EventListener() {
+    private var protocol = "-"
     override fun connectionAcquired(call: Call, connection: Connection) {
-        link = "${connection.protocol()} conn=${System.identityHashCode(connection)}"
+        protocol = connection.protocol().toString()
     }
-    override fun requestHeadersEnd(call: Call, request: Request) { Log.d(TAG, "$label start $link") }
-    override fun responseHeadersEnd(call: Call, response: Response) { Log.d(TAG, "$label status=${response.code} $link") }
-    override fun responseBodyEnd(call: Call, byteCount: Long) { Log.d(TAG, "$label end bytes=$byteCount $link") }
-    override fun callFailed(call: Call, ioe: IOException) { Log.d(TAG, "$label ${if (call.isCanceled()) "cancel" else "failed"} $link") }
+    override fun requestHeadersEnd(call: Call, request: Request) {
+        Log.d(TAG, "$label start protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "request", host = host,
+            protocol = protocol, range = range)
+    }
+    override fun responseHeadersEnd(call: Call, response: Response) {
+        val mediaType = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
+        val length = response.header("Content-Length")?.toLongOrNull()
+        Log.d(TAG, "$label status=${response.code} protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "response", httpStatus = response.code,
+            host = host, protocol = protocol, mimeType = mediaType, bytes = length, range = range)
+    }
+    override fun responseBodyEnd(call: Call, byteCount: Long) {
+        Log.d(TAG, "$label end bytes=$byteCount protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, "body-end", host = host,
+            protocol = protocol, bytes = byteCount, range = range)
+    }
+    override fun callFailed(call: Call, ioe: IOException) {
+        val outcome = if (call.isCanceled()) "cancel" else "io-${ioe.javaClass.simpleName}"
+        Log.d(TAG, "$label $outcome protocol=$protocol")
+        PlaybackDebugDiagnostics.audio(source, trackId, quality, stage, outcome, host = host,
+            protocol = protocol, range = range)
+    }
 }

@@ -8,13 +8,17 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
+import io.github.kid141252010.fantastic.data.ProviderAudioException
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseAudio
 import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.TreeMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -33,8 +37,10 @@ internal class NativeAudioDataSource(
     private val http: NativeAudioHttp,
     private val netease: NeteaseApi,
     private val requests: NativeAudioRequests,
+    private val providerAudioResolver: suspend (NativeAudioRequests.Request) -> ProviderAudioAddress?,
+    private val providerSessionCurrent: (NativeSong) -> Boolean,
 ) : BaseDataSource(true) {
-    private data class Version(val address: AudioAddress, val size: Long, val etag: String?, val audio: NeteaseAudio?)
+    private data class Version(val address: AudioAddress, val size: Long, val etag: String?, val audio: NeteaseAudio?, val providerAudio: ProviderAudioAddress? = null)
     private class Block(val bytes: ByteArray, val count: Int = bytes.size)
 
     private var request: NativeAudioRequests.Request? = null
@@ -77,8 +83,23 @@ internal class NativeAudioDataSource(
                     wire.note("resolve again after CDN HTTP ${error.status}")
                     openTrack(dataSpec, next, wire, force = true)
                 }
+                next.audio.set(version?.audio)
+                next.actualProviderQuality.set(version?.providerAudio?.quality)
+                version?.let { accepted ->
+                    PlaybackDebugDiagnostics.audio(
+                        next.song.source.name, next.song.id,
+                        accepted.providerAudio?.quality ?: accepted.audio?.quality ?: next.song.quality,
+                        "data-source", "opened", host = accepted.address.url.host, bytes = accepted.size,
+                        expectedBytes = accepted.providerAudio?.sizeBytes ?: accepted.audio?.sizeBytes,
+                        mimeType = mime,
+                    )
+                }
             }
+        } catch (error: CancellationException) {
+            close()
+            throw error
         } catch (error: Exception) {
+            logOpenFailure(next.song, error)
             close()
             throw error
         }
@@ -94,8 +115,10 @@ internal class NativeAudioDataSource(
         val prior = version
         val cached = prior?.takeUnless { force }
         val song = request.song
-        val audio = cached?.audio ?: if (song.source == Source.Netease) netease.resolveAudio(song) else null
-        val address = cached?.address ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
+        if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
+        val direct = if (cached != null) cached.providerAudio else providerAudioResolver(request)
+        val audio = cached?.audio ?: if (direct == null && song.source == Source.Netease) netease.resolveAudio(song) else null
+        val address = cached?.address ?: direct?.cdnAddress(song.source) ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
         val position = spec.position
         if (position == Long.MAX_VALUE) throw outOfRange()
         val end = position + minOf(spec.length.takeIf { it >= 0 } ?: Long.MAX_VALUE, Long.MAX_VALUE - position)
@@ -108,6 +131,7 @@ internal class NativeAudioDataSource(
         } catch (error: AudioHttpFailure) {
             when {
                 error.status == 416 && error.total != null && range != null -> {
+                    if (direct?.sizeBytes?.let { it != error.total } == true) throw IOException(BackendText.neteaseLengthMismatch)
                     if (prior != null && prior.size >= 0 && prior.size != error.total) throw AudioChanged()
                     if (position != error.total) throw outOfRange()
                     remaining = 0
@@ -115,8 +139,7 @@ internal class NativeAudioDataSource(
                 }
                 range != null && error.rangeUnsupported -> {
                     sequentialOnly = true
-                    openSequential(wire.open(address), null, position, end, audio)
-                    request.audio.set(audio)
+                    openSequential(wire.open(address), null, position, end, audio, direct)
                     return
                 }
                 else -> throw error
@@ -124,8 +147,7 @@ internal class NativeAudioDataSource(
         }
         if (received.status == 200 || sequentialOnly) {
             sequentialOnly = true
-            openSequential(received, range, position, end, audio)
-            request.audio.set(audio)
+            openSequential(received, range, position, end, audio, direct)
             return
         }
         var exhausted = false
@@ -133,7 +155,7 @@ internal class NativeAudioDataSource(
             val total = received.totalFor(first)
             val stop = minOf(end, total)
             val count = (minOf(first.last!! + 1, stop) - position).toInt()
-            val candidate = accept(received, total, audio)
+            val candidate = accept(received, total, audio, direct)
             if (position + count < stop && candidate.etag == null) {
                 sequentialOnly = true
             } else {
@@ -167,19 +189,19 @@ internal class NativeAudioDataSource(
             wire.open(received.address, rest)
         } catch (error: AudioHttpFailure) {
             if (rest == null || !error.rangeUnsupported) throw error
-            openSequential(wire.open(received.address), null, position, end, audio)
+            openSequential(wire.open(received.address), null, position, end, audio, direct)
             request.audio.set(audio)
             return
         }
-        openSequential(full, rest, position, end, audio)
+        openSequential(full, rest, position, end, audio, direct)
         request.audio.set(audio)
     }
 
-    private fun openSequential(body: AudioBody, range: AudioRange?, position: Long, end: Long, audio: NeteaseAudio?) {
+    private fun openSequential(body: AudioBody, range: AudioRange?, position: Long, end: Long, audio: NeteaseAudio?, providerAudio: ProviderAudioAddress?) {
         try {
             val total = if (body.status == 206) body.totalFor(range ?: throw AudioRangeRejected()) else body.length
             if (total >= 0 && position > total) throw outOfRange()
-            val candidate = accept(body, total, audio)
+            val candidate = accept(body, total, audio, providerAudio)
             remaining = if (total < 0 && end == Long.MAX_VALUE) C.LENGTH_UNSET.toLong() else {
                 minOf(total.takeIf { it >= 0 } ?: Long.MAX_VALUE, end) - position
             }
@@ -197,7 +219,7 @@ internal class NativeAudioDataSource(
         }
     }
 
-    private fun accept(body: AudioBody, total: Long, audio: NeteaseAudio?): Version {
+    private fun accept(body: AudioBody, total: Long, audio: NeteaseAudio?, providerAudio: ProviderAudioAddress?): Version {
         val old = version
         if (old != null) {
             val previous = old.address.url
@@ -206,7 +228,8 @@ internal class NativeAudioDataSource(
                 previous.port == current.port && previous.encodedPath == current.encodedPath
             val sameSize = old.size >= 0 && total >= 0 && old.size == total
             val changed = when {
-                old.audio?.quality != audio?.quality -> true
+                old.audio?.quality != audio?.quality || old.providerAudio?.quality != providerAudio?.quality ||
+                    old.providerAudio?.sizeBytes != providerAudio?.sizeBytes -> true
                 old.size >= 0 && total >= 0 && old.size != total -> true
                 old.etag != null || body.etag != null -> !sameResource || old.etag != body.etag
                 sameSize && sameResource -> false
@@ -214,13 +237,19 @@ internal class NativeAudioDataSource(
             }
             if (changed) throw AudioChanged()
         }
-        val expected = audio?.sizeBytes?.takeIf { it > 0 }
+        val expected = (audio?.sizeBytes ?: providerAudio?.sizeBytes)?.takeIf { it > 0 }
         if (expected != null && total >= 0 && expected != total) throw IOException(BackendText.neteaseLengthMismatch)
-        return Version(body.address, total, body.etag, audio)
+        PlaybackDebugDiagnostics.audio(
+            request?.song?.source?.name.orEmpty(), request?.song?.id.orEmpty(), providerAudio?.quality ?: audio?.quality.orEmpty(),
+            "entity", "validated", host = body.address.url.host, httpStatus = body.status, mimeType = body.mime,
+            bytes = total, expectedBytes = providerAudio?.sizeBytes ?: audio?.sizeBytes,
+        )
+        return Version(body.address, total, body.etag, audio, providerAudio)
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
+        if (request?.song?.let(providerSessionCurrent) == false) throw IOException("Playback account changed")
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val current = block?.takeIf { this.offset < it.count } ?: run {
             val result = try {
@@ -228,10 +257,15 @@ internal class NativeAudioDataSource(
             } catch (error: IOException) {
                 if (error is AudioHttpFailure && error.shouldResolveAgain && !refreshed) refreshNext = true
                 if (error is AudioRangeRejected) sequentialOnly = true
+                logReadFailure(error)
                 throw error
             }
             if (result == null) {
-                if (remaining > 0) throw EOFException(BackendText.audioEndedEarly)
+                if (remaining > 0) {
+                    val error = EOFException(BackendText.audioEndedEarly)
+                    logReadFailure(error)
+                    throw error
+                }
                 return C.RESULT_END_OF_INPUT
             }
             this.offset = 0
@@ -262,6 +296,33 @@ internal class NativeAudioDataSource(
         if (uri != null) {
             uri = null
             transferEnded()
+        }
+    }
+
+    private fun logOpenFailure(song: NativeSong, error: Exception) {
+        when (error) {
+            is ProviderAudioException -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                error.stage.name, "failure-${error.failure.name}", error.httpStatus, error.businessCode)
+            is AudioHttpFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                error.stage.name, "http-failure", httpStatus = error.status)
+            is AudioReadFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                error.stage.name, "read-failure")
+            is AudioChanged -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "entity", "changed")
+            is AudioRangeRejected -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "range", "rejected")
+            else -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "data-source", "io-failure")
+        }
+    }
+
+    private fun logReadFailure(error: IOException) {
+        val song = request?.song ?: return
+        when (error) {
+            is AudioHttpFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                error.stage.name, "http-failure", httpStatus = error.status)
+            is AudioReadFailure -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
+                error.stage.name, "read-failure")
+            is AudioChanged -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "entity", "changed")
+            is AudioRangeRejected -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "range", "rejected")
+            else -> PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality, "read", "io-failure")
         }
     }
 

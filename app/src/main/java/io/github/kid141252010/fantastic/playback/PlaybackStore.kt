@@ -33,6 +33,8 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         }.getOrDefault(PlaybackSnapshot())
         val modes = PlaybackSnapshot(shuffle = saved.shuffle,
             repeat = saved.repeat.takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF)
+        // Personal recommendation snapshots are session-only, never restored from disk.
+        if (saved.songs.any { it.track.providerAccountId != null }) return modes
         if (prefs.getString("server", null) != settings.baseUrl) return modes
         if (prefs.getString("storefront", null) != settings.storefront &&
             saved.songs.any { it.track.source == Source.Apple && it.track.country.normalizedAppleCountry() == null }) return modes
@@ -57,6 +59,10 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         prefs.getLong("position", 0).coerceAtLeast(0) else 0
 
     fun save(snapshot: PlaybackSnapshot, position: Long) {
+        if (snapshot.songs.any { it.track.providerAccountId != null }) {
+            prefs.edit().remove("queue").remove("positionUid").remove("position").apply()
+            return
+        }
         prefs.edit().putString("server", settings.baseUrl).putString("storefront", settings.storefront)
             .putString("queue", json.encodeToString(PlaybackSnapshot.serializer(), snapshot))
             .putInt("positionUid", snapshot.current ?: -1).putLong("position", position).apply()

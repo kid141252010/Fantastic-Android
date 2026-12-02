@@ -30,6 +30,7 @@ internal const val KEY_OCCURRENCE = "fantastic.occurrence"
 internal const val KEY_COUNTRY = "fantastic.country"
 internal const val KEY_ARTIST_COUNTRY = "fantastic.artistCountry"
 internal const val KEY_ALBUM_COUNTRY = "fantastic.albumCountry"
+internal const val KEY_PROVIDER_ACCOUNT_ID = "fantastic.providerAccountId"
 
 internal val Track.mediaId get() = "${source.mediaPrefix}:$id"
 
@@ -57,6 +58,7 @@ internal fun Track.toQueueItem(
             artistCountry.normalizedAppleCountry()?.let { putString(KEY_ARTIST_COUNTRY, it) }
         if (source == Source.Apple && albumId != "0" && validCatalogId(source, "album", albumId))
             albumCountry.normalizedAppleCountry()?.let { putString(KEY_ALBUM_COUNTRY, it) }
+        providerAccountId?.takeIf { source != Source.Apple && it.isNotBlank() }?.let { putString(KEY_PROVIDER_ACCOUNT_ID, it) }
         if (quality != null) putString(KEY_QUALITY, quality)
         if (shuffleStart != null) putBoolean(KEY_SHUFFLE_START, shuffleStart)
         if (occurrence != null) putInt(KEY_OCCURRENCE, occurrence)
@@ -91,6 +93,7 @@ internal fun MediaItem.toTrack(): Track? {
             extras?.getString(KEY_ARTIST_COUNTRY).normalizedAppleCountry() else null,
         albumCountry = if (source == Source.Apple && albumId != "0" && validCatalogId(source, "album", albumId))
             extras?.getString(KEY_ALBUM_COUNTRY).normalizedAppleCountry() else null,
+        providerAccountId = extras?.getString(KEY_PROVIDER_ACCOUNT_ID)?.takeIf { source != Source.Apple && it.isNotBlank() },
     )
 }
 
