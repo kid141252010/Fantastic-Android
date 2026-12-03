@@ -52,11 +52,9 @@ import okhttp3.Response
 
 /**
  * Independent protocol implementation; no upstream implementation code is incorporated.
- * Playback facts: Personal-Kanade 1c649bce6b455a92aeac795573de48f76e3b59aa,
- * rust/src/qq/{client,music,quality}.rs. Account VIP: QQMusicApi
- * 76c79f1438cc8d87b4d42d2bafcdef9fd8c50ec0, qqmusic_api/{modules,models}/user.py;
- * identity.overdate: qqmusic-api-py cfb72427b0173be544abcb6b050111b4be98c85a,
- * qqmusic/apis/user.py. Source evidence is not live-account or device validation.
+ * Membership and ordinary audio requests follow the Android protocol.
+ * Account flags do not authorize a song: its full-file grant is checked separately.
+ * Source evidence is not live-account or device validation.
  * No credential, login ticket, or private response goes to Fantastic.
  */
 internal class QqAccountClient(private val store: ProviderAccountStore) : ProviderSmsAccountClient {
@@ -401,7 +399,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             .takeIf(::cookieValue) ?: throw loginError(challenge.step, ProviderLoginFailure.Protocol)
         val credentials = mutableMapOf(
             "musicid" to musicId, "musickey" to musicKey, "login_type" to loginType, "guid" to deviceId,
-            "desktop_guid" to UUID.randomUUID().toString().replace("-", "").uppercase(),
+            "mobile_guid" to UUID.randomUUID().toString().replace("-", ""),
         )
         if (loginMethod != null) credentials["login_method"] = loginMethod
         if (loginType == "1") {
@@ -465,37 +463,51 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     override suspend fun refreshMembership(accountId: String): ProviderAccountSummary {
         val session = requireSession(accountId)
         val data = musicu(
-            "VipLogin.VipLoginInter", "vip_login_base", buildJsonObject {}, session, GatewayContext.Vip,
+            "VipLogin.VipLoginInter", "vip_login_base", buildJsonObject {}, session, GatewayContext.Mobile,
         )
         val identity = data["identity"] as? JsonObject ?: throw protocolError()
-        // Account-level identity only. Song pay/privilege fields and VIP levels do not
-        // establish membership, and missing flags are not evidence of a non-member.
-        val vip = identity.flag("vip") ?: throw protocolError()
-        val identitySvip = identity.flag("svip")
-        val accountSvip = data.flag("svip")
-        if (identitySvip == null && accountSvip == null) throw protocolError()
-        val svip = identitySvip == true || accountSvip == true
-        val hugeVip = identity.flag("HugeVip") ?: false
-        val active = vip || svip || hugeVip
-        val expirations = ArrayList<Long>(4)
-        if (vip || svip) {
-            identity.expiry("overdate")?.let(expirations::add)
-            if (svip) identity.expiry("svipEnd")?.let(expirations::add)
+        // Missing primitive flags use the mobile model's zero defaults. The identity
+        // object itself must exist; conditional ad rights are not a subscription.
+        val vip = identity.flag("vip")
+        val svip = data.flag("svip")
+        val hugeVip = identity.flag("HugeVip")
+        val eight = identity.flag("eight")
+        val twelve = identity.flag("twelve")
+        val couple = if (identity.containsKey("CPLoverFlag")) {
+            identity.number("CPLoverFlag")?.takeIf { it in 0..3 } ?: throw protocolError()
+        } else 0L
+        val adVip = identity.flag("AdVipFlag")
+        val active = vip == true || svip == true || hugeVip == true || eight == true ||
+            twelve == true || couple == 3L
+        val state = when {
+            active -> MembershipState.Active
+            vip == false && svip == false && hugeVip == false && eight == false &&
+                twelve == false && couple != 3L && adVip == false -> MembershipState.Inactive
+            else -> MembershipState.Unknown
         }
-        if (hugeVip) identity.expiry("HugeVipEnd")?.let(expirations::add)
-        if (active && expirations.isEmpty()) {
-            (data["userinfo"] as? JsonObject)?.expiry("expire")?.let(expirations::add)
+        val expirations = ArrayList<Long>(6)
+        var expiryMissing = false
+        fun addExpiry(enabled: Boolean, source: JsonObject, field: String) {
+            if (!enabled) return
+            val expiry = source.expiry(field)
+            if (expiry == null) expiryMissing = true else expirations.add(expiry)
         }
-        val expiresAt = expirations.maxOrNull()
+        addExpiry(vip == true, identity, "overdate")
+        addExpiry(svip == true, data, "send")
+        addExpiry(hugeVip == true, identity, "HugeVipEnd")
+        addExpiry(eight == true, identity, "eightEnd")
+        addExpiry(twelve == true, identity, "twelveEnd")
+        addExpiry(couple == 3L, identity, "CPLoverEnd")
+        val expiresAt = if (expiryMissing) null else expirations.maxOrNull()
         if (active && expiresAt != null && expiresAt <= System.currentTimeMillis()) {
             throw IOException("QQ 会员标志与到期时间不一致，请在官方客户端检查后重试")
         }
         currentCoroutineContext().ensureActive()
-        return store.updateMembership(session, if (active) MembershipState.Active else MembershipState.Inactive, expiresAt)
+        return store.updateMembership(session, state, expiresAt)
     }
 
     private fun JsonObject.flag(key: String): Boolean? {
-        if (!containsKey(key)) return null
+        if (!containsKey(key)) return false
         return when (number(key)) {
             0L -> false
             1L -> true
@@ -613,58 +625,60 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             buildJsonObject {
                 put("ctx", 0)
                 put("client", 1)
-                put("types", JsonArray(listOf(JsonPrimitive(0))))
-                put("modify_stamp", JsonArray(listOf(JsonPrimitive(0))))
+                put("ids", JsonArray(emptyList()))
+                put("types", JsonArray(listOf(JsonPrimitive(1))))
+                put("modify_stamp", JsonArray(emptyList()))
                 put("mids", JsonArray(listOf(JsonPrimitive(track.id))))
+                put("scene", 0)
+                put("mnc", 0)
             },
-            session, GatewayContext.Desktop,
+            session, GatewayContext.Mobile,
         ).array("tracks")
         if (details.size != 1) throw protocolError()
         val song = songObject(details[0].objectValue())
         if (song.text("mid") != track.id) throw protocolError()
+        val songType = song.number("type")
+        if (songType != 0L && songType != 1L) {
+            throw IOException("QQ 账号直连仅支持已核实的普通歌曲类型")
+        }
         val file = song["file"] as? JsonObject ?: throw protocolError()
         val mediaMid = file.text("media_mid").takeIf(::songMid) ?: throw protocolError()
         val size = file.number(format.sizeField) ?: throw protocolError()
         if (size <= 0) throw IOException("QQ 未提供所选音质的完整音频文件")
-        val filename = "${format.prefix}$mediaMid$mediaMid.${format.extension}"
+        val filename = "${format.prefix}$mediaMid.${format.extension}"
         val data = musicu(
-            "music.vkey.GetVkey", "UrlGetVkey",
+            "music.vkey.GetEVkey", "UrlGetVkey",
             buildJsonObject {
-                put("guid", desktopGuid(session))
+                put("guid", mobileGuid(session))
                 put("songmid", JsonArray(listOf(JsonPrimitive(track.id))))
-                put("songtype", JsonArray(listOf(JsonPrimitive(0))))
+                put("songtype", JsonArray(listOf(JsonPrimitive(1))))
                 put("uin", session.accountId)
-                put("loginflag", 1)
-                put("platform", "20")
                 put("filename", JsonArray(listOf(JsonPrimitive(filename))))
-                put("ctx", 0)
+                put("vecPrefix", JsonArray(emptyList()))
+                put("downloadfrom", 0)
+                put("ctx", 1)
+                put("biz", "")
             },
-            session, GatewayContext.Desktop,
+            session, GatewayContext.Mobile,
         )
+        val retcode = data.number("retcode") ?: throw protocolError()
+        if (retcode != 0L) throw IOException("QQ 未授权此账号获取完整音频（业务码 $retcode）")
         val grants = data.array("midurlinfo")
         if (grants.size != 1) throw protocolError()
         val grant = grants[0].objectValue()
-        if (grant.text("filename") != filename ||
-            (grant.containsKey("songmid") && grant.text("songmid") != track.id)
-        ) throw protocolError()
+        if (grant.text("filename") != filename || grant.text("songmid") != track.id) throw protocolError()
         val result = grant.number("result") ?: throw protocolError()
         if (result != 0L) throw IOException("QQ 未授权此账号播放所选完整音频（业务码 $result）")
-        val actualFormat = AUDIO_FORMATS.firstOrNull {
-            grant.text("filename") == "${it.prefix}$mediaMid$mediaMid.${it.extension}"
-        } ?: throw protocolError()
-        val purl = grant.text("purl")
-        if (purl.length !in 1..MAX_AUDIO_URL_LENGTH || purl.any { it !in '!'..'~' } ||
-            (purl != filename && !purl.startsWith("$filename?"))
-        ) throw IOException("QQ 未返回所选完整音频的有效授权地址，不接受试听或替代文件")
-        val bases = data.array("sip")
-        if (bases.size !in 1..MAX_CDN_BASES) throw protocolError()
-        val base = bases.firstNotNullOfOrNull { entry ->
-            (entry as? JsonPrimitive)?.contentOrNull?.takeIf { it.length <= MAX_AUDIO_URL_LENGTH }
-                ?.toHttpUrlOrNull()?.takeIf { trustedAudioUrl(it) && it.encodedPath == "/" && it.query == null }
-        } ?: throw IOException("QQ 未返回受信任的 HTTPS 音频主机")
-        val address = base.resolve(purl)?.takeIf {
-            trustedAudioUrl(it) && it.encodedPath == "/$filename" && it.toString().length <= MAX_AUDIO_URL_LENGTH
-        } ?: throw protocolError()
+        if (!ticket(grant.text("vkey"), MAX_AUDIO_URL_LENGTH)) {
+            throw IOException("QQ 未返回完整音频的授权凭据")
+        }
+        // Mobile responses carry complete URLs. An exact full-file name excludes
+        // alternate preview prefixes, encrypted containers, and substituted media.
+        fun audioUrl(field: String): HttpUrl? = grant.text(field)
+            .takeIf { it.length in 1..MAX_AUDIO_URL_LENGTH && it.all { char -> char in '!'..'~' } }
+            ?.toHttpUrlOrNull()?.takeIf { trustedAudioUrl(it) && it.encodedPath == "/$filename" }
+        val address = audioUrl("wifiurl") ?: audioUrl("flowurl")
+            ?: throw IOException("QQ 未返回受信任的 HTTPS 完整音频地址，不接受试听或替代文件")
         // No Cookie is sent to the CDN, no redirect is followed, and a preview-sized
         // object cannot satisfy the full-file metadata size of the selected format.
         val checked = exchange(Request.Builder().url(address).head().build(), http, 0)
@@ -673,7 +687,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
         currentCoroutineContext().ensureActive()
         requireActiveMembership(session)
-        return ProviderAudioAddress(address.toString(), actualFormat.quality)
+        return ProviderAudioAddress(address.toString(), format.quality, sizeBytes = size)
     }
 
     private fun requireActiveMembership(expected: ProviderAccountSession) {
@@ -688,9 +702,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         url.scheme == "https" && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
             url.fragment == null && url.host.endsWith(".stream.qqmusic.qq.com")
 
-    private fun desktopGuid(session: ProviderAccountSession): String {
-        val value = session.credentials["desktop_guid"] ?: session.sessionId.replace("-", "").uppercase()
-        return value.takeIf { it.length == 32 && it.all { char -> char in '0'..'9' || char in 'A'..'F' } }
+    private fun mobileGuid(session: ProviderAccountSession): String {
+        val value = session.credentials["mobile_guid"] ?: session.sessionId.replace("-", "")
+        return value.takeIf { it.length == 32 && it.all { char -> char in '0'..'9' || char in 'a'..'f' } }
             ?: throw IOException("QQ 音乐设备标识无效，请重新登录")
     }
 
@@ -762,7 +776,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     ): JsonObject {
         if (session != null) ensureSession(session)
         if (challenge != null) ensureLogin(challenge)
-        val requestKey = if (context == GatewayContext.Desktop) module else "req_0"
+        val requestKey = "req_0"
         val key = session?.credentials?.get("musickey")
         val loginType = session?.credentials?.get("login_type") ?: if (context == GatewayContext.Phone) "0" else "2"
         val body = buildJsonObject {
@@ -776,23 +790,14 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     put("wxrefresh_token", session.credentials.getValue("wxrefresh_token"))
                 }
                 when (context) {
-                    GatewayContext.Desktop -> {
+                    GatewayContext.Mobile -> {
                         val active = session ?: throw protocolError()
-                        put("ct", "19")
-                        put("cv", "2276")
-                        put("_channelid", "20")
-                        put("_os_version", "6.2.9200-2")
-                        put("patch", "118")
+                        put("ct", 11)
+                        put("cv", MOBILE_VERSION)
+                        put("v", MOBILE_VERSION)
                         put("tmeAppID", "qqmusic")
-                        put("guid", desktopGuid(active))
-                        put("uin", active.accountId)
+                        put("qq", active.accountId)
                         put("authst", key.orEmpty())
-                    }
-                    GatewayContext.Vip -> {
-                        put("uin", positiveId(session?.accountId.orEmpty()) ?: throw protocolError())
-                        put("format", "json")
-                        put("ct", 24)
-                        put("cv", 0)
                     }
                     GatewayContext.Music, GatewayContext.Webkit, GatewayContext.Phone -> {
                         val webkit = context == GatewayContext.Webkit
@@ -825,14 +830,17 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 put("param", param)
             })
         }
-        val request = Request.Builder().url(if (context == GatewayContext.Desktop) DESKTOP_MUSICU else MUSICU)
-            .header("User-Agent", if (context == GatewayContext.Desktop) DESKTOP_USER_AGENT else USER_AGENT)
-            .header("Referer", "https://y.qq.com/")
-            .header("Origin", "https://y.qq.com")
+        val request = Request.Builder().url(MUSICU)
+            .header("User-Agent", if (context == GatewayContext.Mobile) {
+                "QQMusic $MOBILE_VERSION(android ${android.os.Build.VERSION.RELEASE})"
+            } else USER_AGENT)
             .header("Accept", "application/json")
-            .post(body.toString().toRequestBody(if (context == GatewayContext.Desktop) DESKTOP_MEDIA_TYPE else JSON_MEDIA_TYPE))
-        // Desktop protocol supplies authst in comm, not browser cookies.
-        if (session != null && context != GatewayContext.Desktop) {
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+        if (context != GatewayContext.Mobile) {
+            request.header("Referer", "https://y.qq.com/").header("Origin", "https://y.qq.com")
+        }
+        // Native requests carry account authentication in comm.
+        if (session != null && context != GatewayContext.Mobile) {
             val cookies = "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
             request.header("Cookie", if (loginType == "1") {
                 "$cookies; wxopenid=${session.credentials.getValue("wxopenid")}; wxrefresh_token=${session.credentials.getValue("wxrefresh_token")}"
@@ -1064,7 +1072,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     private data class Reply(val status: Int, val headers: Headers, val bytes: ByteArray)
-    private enum class GatewayContext { Music, Webkit, Desktop, Vip, Phone }
+    private enum class GatewayContext { Music, Webkit, Mobile, Phone }
     private enum class LoginKind { Qr, Phone }
 
     private data class AudioFormat(val quality: String, val prefix: String, val extension: String, val sizeField: String)
@@ -1159,8 +1167,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         const val AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize"
         const val MUSIC_REDIRECT = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
         const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-        const val DESKTOP_MUSICU = "https://u6.y.qq.com/cgi-bin/musicu.fcg"
-        const val DESKTOP_USER_AGENT = "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)"
+        const val MOBILE_VERSION = 21000508
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
         const val QR_LIFETIME_MS = 5 * 60 * 1000L
         const val MAX_QR_BYTES = 256 * 1024L
@@ -1174,12 +1181,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         const val DETAIL_BATCH_SIZE = 100
         const val PLAYLIST_LIMIT = 1000
         const val MAX_AUDIO_URL_LENGTH = 8192
-        const val MAX_CDN_BASES = 16
         const val MAX_EXPIRY_SECONDS = 253402300799L
         val PROVIDER_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
         val EXPIRY_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withResolverStyle(ResolverStyle.STRICT)
-        val DESKTOP_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
         val AUDIO_FORMATS = listOf(
             AudioFormat("RS", "RS01", "flac", "size_hires"),
             AudioFormat("SQ", "F000", "flac", "size_flac"),

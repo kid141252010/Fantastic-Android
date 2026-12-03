@@ -986,7 +986,11 @@ internal class FantasticSessionPlayer(
     private fun retryNativeQuality(): Boolean {
         val currentStream = currentNativeStream() ?: return false
         val source = currentStream.song.track.source
-        if (!wantsPlay() || source == Source.Apple || currentStream.offline != null || currentStream.providerAccountId != null) return false
+        if (!wantsPlay() || source == Source.Apple || currentStream.offline != null) return false
+        val request = currentStream.requestId?.let(requests::get) ?: return false
+        if (request.route.get() != NativeAudioRoute.Fantastic) return false
+        val account = source.musicProvider?.let(accounts::session)
+        if (account?.accountId != currentStream.providerAccountId || account?.sessionId != currentStream.providerSessionId) return false
         val quality = currentStream.quality
         val next = if (source == Source.QQ) when (quality) {
             "RS", "RA360", "DTS", "DTSX", "DAEAC3", "DA", "DA448", "DA1500" -> "SQ"

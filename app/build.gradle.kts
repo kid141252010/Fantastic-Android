@@ -42,9 +42,9 @@ android {
         targetSdk = 35
         // Keep dependency translations within the languages supported by the app.
         resourceConfigurations += listOf("zh", "en")
-        val releaseVersionCode = 46
+        val releaseVersionCode = 47
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
-        versionName = "1.12.0"
+        versionName = "1.12.1"
         // 设置页「歌词诊断」显示构建对应的提交，便于确认手机上装的是哪个 nightly
         buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
     }
@@ -122,7 +122,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     // 玻璃效果：背后内容模糊（API 31+ RenderEffect，低版本退化为半透明底色）

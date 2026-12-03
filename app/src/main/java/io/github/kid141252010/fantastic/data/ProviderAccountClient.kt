@@ -66,7 +66,7 @@ internal data class ProviderRecommendations(
 
 internal data class ProviderAudioAddress(val url: String, val quality: String, val sizeBytes: Long? = null)
 
-internal enum class ProviderAudioStage { Account, Membership, KeyExchange, Resolve, Validate }
+internal enum class ProviderAudioStage { Account, Membership, Resolve, Validate }
 internal enum class ProviderAudioFailure { Network, Http, Protocol, AccountChanged, Membership, Preview, Purchase, Unavailable, Quality, Format, Origin }
 
 /** Only controlled stages/reasons and numeric statuses may cross the playback UI boundary. */
