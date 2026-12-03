@@ -9,12 +9,13 @@ import java.util.TreeSet
 
 /** Plans Unicode-safe soft wraps before StaticLayout renders lyric text. */
 internal object LyricLineBreakEngine {
+    private val thaiLocale = Locale.forLanguageTag("th")
     internal data class RowRange(val start: Int, val endExclusive: Int)
 
     /**
-     * Wraps at Unicode line-break opportunities, balancing all rows by measured width. If a
-     * single unbreakable run exceeds the row, extended grapheme boundaries are the emergency
-     * fallback. A one-word final row is rebalanced only when this does not create a new orphan.
+     * Wraps with locale-aware Unicode break opportunities, balancing all rows by measured width.
+     * Overwide unbreakable runs fall back to grapheme boundaries. A one-word tail is rebalanced
+     * only when the preceding row does not become an orphan.
      */
     fun wrap(text: CharSequence, paint: TextPaint, width: Int): CharSequence {
         if (text.isEmpty() || width <= 0) return text
@@ -33,6 +34,7 @@ internal object LyricLineBreakEngine {
             paragraphStart = newline + 1
         }
         if (!needsWrap) return text
+        val locale = breakLocale(source)
 
         val output = SpannableStringBuilder()
         var insertedWrap = false
@@ -41,7 +43,7 @@ internal object LyricLineBreakEngine {
         while (cursor < source.length) {
             if (source[cursor] == '\n') {
                 insertedWrap = appendWrappedParagraph(
-                    output, text, source, paragraphStart, cursor, paint, available,
+                    output, text, source, paragraphStart, cursor, paint, available, locale,
                 ) || insertedWrap
                 output.append(text, cursor, cursor + 1)
                 paragraphStart = cursor + 1
@@ -49,7 +51,7 @@ internal object LyricLineBreakEngine {
             cursor++
         }
         insertedWrap = appendWrappedParagraph(
-            output, text, source, paragraphStart, source.length, paint, available,
+            output, text, source, paragraphStart, source.length, paint, available, locale,
         ) || insertedWrap
         return if (insertedWrap) output else text
     }
@@ -89,7 +91,7 @@ internal object LyricLineBreakEngine {
 
     fun wordCount(text: CharSequence): Int {
         val source = text.toString()
-        return countWords(source, 0, source.length)
+        return countWords(source, 0, source.length, breakLocale(source))
     }
 
     private fun appendWrappedParagraph(
@@ -100,16 +102,17 @@ internal object LyricLineBreakEngine {
         end: Int,
         paint: TextPaint,
         available: Float,
+        locale: Locale,
     ): Boolean {
         if (start == end) {
             output.append(text, start, end)
             return false
         }
-        val offsets = lineBreakOffsets(text, source, start, end, paint, available)
+        val offsets = lineBreakOffsets(text, source, start, end, paint, available, locale)
         val itemCount = offsets.size - 1
         val rowEnds = chooseEnds(itemCount, available,
             measure = { first, last -> desiredWidth(text, paint, offsets[first], offsets[last]) },
-            wordCount = { first, last -> countWords(source, offsets[first], offsets[last]) },
+            wordCount = { first, last -> countWords(source, offsets[first], offsets[last], locale) },
         )
         var rowStart = 0
         for ((rowIndex, rowEnd) in rowEnds.withIndex()) {
@@ -127,11 +130,12 @@ internal object LyricLineBreakEngine {
         end: Int,
         paint: TextPaint,
         available: Float,
+        locale: Locale,
     ): IntArray {
         val offsets = TreeSet<Int>()
         offsets += start
         offsets += end
-        val lineBreaks = BreakIterator.getLineInstance(Locale.ROOT).apply { setText(source) }
+        val lineBreaks = BreakIterator.getLineInstance(locale).apply { setText(source) }
         var boundary = lineBreaks.first()
         while (boundary != BreakIterator.DONE) {
             if (boundary > start && boundary < end) offsets += boundary
@@ -140,7 +144,7 @@ internal object LyricLineBreakEngine {
 
         // Preserve words by default; split an overwide unbreakable run only at grapheme boundaries.
         val legalOffsets = offsets.toIntArray()
-        val graphemes = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(source) }
+        val graphemes = BreakIterator.getCharacterInstance(locale).apply { setText(source) }
         for (index in 0 until legalOffsets.lastIndex) {
             val segmentStart = legalOffsets[index]
             val segmentEnd = legalOffsets[index + 1]
@@ -232,9 +236,9 @@ internal object LyricLineBreakEngine {
     private fun desiredWidth(text: CharSequence, paint: TextPaint, start: Int, end: Int): Float =
         Layout.getDesiredWidth(text, start, end, paint).coerceAtLeast(0f)
 
-    private fun countWords(source: String, start: Int, end: Int): Int {
+    private fun countWords(source: String, start: Int, end: Int, locale: Locale): Int {
         if (start >= end) return 0
-        val words = BreakIterator.getWordInstance(Locale.ROOT).apply { setText(source) }
+        val words = BreakIterator.getWordInstance(locale).apply { setText(source) }
         var count = 0
         var wordStart = words.first()
         var wordEnd = words.next()
@@ -246,6 +250,33 @@ internal object LyricLineBreakEngine {
             wordEnd = words.next()
         }
         return count
+    }
+
+    private fun breakLocale(source: String): Locale {
+        var hasHan = false
+        var hasKana = false
+        var hasHangul = false
+        var hasThai = false
+        var index = 0
+        while (index < source.length) {
+            val codePoint = source.codePointAt(index)
+            when (Character.UnicodeScript.of(codePoint)) {
+                Character.UnicodeScript.HAN -> hasHan = true
+                Character.UnicodeScript.HIRAGANA,
+                Character.UnicodeScript.KATAKANA -> hasKana = true
+                Character.UnicodeScript.HANGUL -> hasHangul = true
+                Character.UnicodeScript.THAI -> hasThai = true
+                else -> Unit
+            }
+            index += Character.charCount(codePoint)
+        }
+        return when {
+            hasKana -> Locale.JAPANESE
+            hasHangul -> Locale.KOREAN
+            hasThai -> thaiLocale
+            hasHan -> Locale.CHINESE
+            else -> Locale.ROOT
+        }
     }
 
     private fun containsWordCharacter(source: String, start: Int, end: Int): Boolean {
