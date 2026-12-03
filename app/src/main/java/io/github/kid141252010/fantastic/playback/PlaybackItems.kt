@@ -116,6 +116,12 @@ internal fun Prefs.preferredQuality(source: Source): String = when (source) {
     Source.Apple -> appleQuality
 }
 
+internal fun Source.losslessFallback(quality: String): String? = when (this) {
+    Source.QQ -> "SQ".takeIf { quality == "RS" }
+    Source.Netease -> "lossless".takeIf { quality == "hires" }
+    Source.Apple -> null
+}
+
 @UnstableApi
 internal fun QueuedSong.nativeItem(baseUrl: String, quality: String, local: Uri?, requestId: String?): MediaItem {
     val base = track.toQueueItem(quality)

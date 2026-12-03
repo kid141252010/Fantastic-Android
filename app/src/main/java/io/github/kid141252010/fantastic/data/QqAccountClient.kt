@@ -644,7 +644,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val file = song["file"] as? JsonObject ?: throw protocolError()
         val mediaMid = file.text("media_mid").takeIf(::songMid) ?: throw protocolError()
         val size = file.number(format.sizeField) ?: throw protocolError()
-        if (size <= 0) throw IOException("QQ 未提供所选音质的完整音频文件")
+        if (size <= 0) throw ProviderAudioException(provider, ProviderAudioStage.Validate, ProviderAudioFailure.Unavailable)
         val filename = "${format.prefix}$mediaMid.${format.extension}"
         val data = musicu(
             "music.vkey.GetEVkey", "UrlGetVkey",

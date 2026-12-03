@@ -6,6 +6,7 @@ import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
 import io.github.kid141252010.fantastic.data.ProviderAudioException
+import io.github.kid141252010.fantastic.data.ProviderAudioFailure
 import io.github.kid141252010.fantastic.data.ProviderAudioStage
 import io.github.kid141252010.fantastic.data.ProviderLoginException
 import androidx.media3.common.PlaybackException
@@ -148,6 +149,13 @@ internal fun IOException.audioRetryable(): Boolean = when (this) {
     is AudioHttpFailure -> status == 502 || status == 503 || status == 504
     is NeteasePlayFailure -> status == null || status == 502 || status == 503 || status == 504
     is AudioReadFailure -> true
+    else -> false
+}
+
+internal fun IOException.audioQualityUnavailable(): Boolean = when (this) {
+    is AudioHttpFailure -> stage != AudioStage.Cdn && status == 502
+    is NeteasePlayFailure -> status == 502
+    is ProviderAudioException -> failure == ProviderAudioFailure.Unavailable
     else -> false
 }
 

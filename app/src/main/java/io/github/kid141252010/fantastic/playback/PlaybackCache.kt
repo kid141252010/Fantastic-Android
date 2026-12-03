@@ -682,7 +682,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
                     "request=${rendition.requestId?.appleLogToken()} group=${rendition.appleGroup?.appleLogToken()} " +
                     "bytes=${saved.sizeBytes} durationMs=${saved.durationMs} elapsedMs=${SystemClock.elapsedRealtime() - started} " +
                     "file=${saved.fileId}")
-            } else Log.i(TAG, "已缓存 ${key.source}/${key.trackId} ${rendition.actualQuality}")
+            } else Log.i(TAG, "已缓存 ${key.source}/${key.trackId} ${saved.actualQuality}")
         }
     }
 

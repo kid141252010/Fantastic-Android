@@ -68,22 +68,21 @@ internal class AudioFileTransfer(
         if (request.track.source == Source.Apple) {
             return AppleNativeExporter(context, api, appleMediaClient).export(request, target, reserve, progress)
         }
-        val qqPlayFallback = transferNative(request, target, reserve, progress, duration)
-        return withContext(Dispatchers.IO) { verifyAudio(target, duration, request.strict || qqPlayFallback, request.quality) }
+        return transferNative(request, target, reserve, progress, duration)
     }
 
-    /** Returns true only for QQ's same-rendition fallback to the playback resolver. */
     private suspend fun transferNative(
         request: FullAudioRequest,
         target: File,
         reserve: (Long) -> Unit,
         progress: (Int?) -> Unit,
         duration: Long,
-    ): Boolean {
-        val song = NativeSong(request.track.source, request.track.id, request.quality, request.server)
-        val wire = http.transfer(song, downloading = true)
+    ): AudioFileInfo {
+        var song = NativeSong(request.track.source, request.track.id, request.quality, request.server)
+        var wire = http.transfer(song, downloading = true)
         var stage = AudioStage.Download
         var resolved = request.resolvedNetease
+        var neteaseQuality = request.requestedNeteaseQuality ?: song.quality
         var legacyNetease = false
         var sequentialOnly = false
         var refreshed = false
@@ -91,15 +90,33 @@ internal class AudioFileTransfer(
         while (true) {
             try {
                 if (song.source == Source.Netease && !legacyNetease && resolved == null) {
-                    resolved = netease.resolveAudio(song.copy(quality = request.requestedNeteaseQuality ?: song.quality))
+                    resolved = netease.resolveAudio(song.copy(quality = neteaseQuality))
                 }
                 val audio = resolved
-                if (audio != null && audio.quality != song.quality) throw IOException(BackendText.neteaseQualityMismatch)
+                if (audio != null && audio.quality != song.quality) {
+                    if (audio.quality != song.source.losslessFallback(song.quality)) throw IOException(BackendText.neteaseQualityMismatch)
+                    wire.note("quality ${song.quality} -> ${audio.quality}")
+                    song = song.copy(quality = audio.quality)
+                    neteaseQuality = audio.quality
+                    wire = http.transfer(song, downloading = true)
+                }
                 val address = audio?.cdnAddress() ?: song.route(stage)
                 wire.save(address, audio?.sizeBytes?.takeIf { it > 0 }, request.maxBytes, target, reserve, progress, sequentialOnly)
-                return stage == AudioStage.Play
+                break
             } catch (error: IOException) {
+                val fallback = song.source.losslessFallback(song.quality)
                 when {
+                    fallback != null && error.audioQualityUnavailable() -> {
+                        wire.note("quality ${song.quality} -> $fallback")
+                        song = song.copy(quality = fallback)
+                        wire = http.transfer(song, downloading = true)
+                        neteaseQuality = fallback
+                        resolved = null
+                        stage = AudioStage.Download
+                        sequentialOnly = false
+                        refreshed = false
+                        retried = false
+                    }
                     song.source == Source.QQ && stage == AudioStage.Download && error is AudioHttpFailure &&
                         error.stage == AudioStage.Download && error.status == 502 -> {
                         if (duration <= 0) throw IOException(BackendText.qqFallbackDurationMissing, error)
@@ -129,6 +146,9 @@ internal class AudioFileTransfer(
                 }
                 progress(0)
             }
+        }
+        return withContext(Dispatchers.IO) {
+            verifyAudio(target, duration, request.strict || stage == AudioStage.Play, song.quality)
         }
     }
 

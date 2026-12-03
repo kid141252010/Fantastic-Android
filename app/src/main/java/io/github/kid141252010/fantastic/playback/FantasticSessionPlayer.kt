@@ -992,8 +992,7 @@ internal class FantasticSessionPlayer(
         val account = source.musicProvider?.let(accounts::session)
         if (account?.accountId != currentStream.providerAccountId || account?.sessionId != currentStream.providerSessionId) return false
         val quality = currentStream.quality
-        val next = if (source == Source.QQ) when (quality) {
-            "RS", "RA360", "DTS", "DTSX", "DAEAC3", "DA", "DA448", "DA1500" -> "SQ"
+        val next = source.losslessFallback(quality) ?: if (source == Source.QQ) when (quality) {
             "SQ" -> "HQ"
             "HQ" -> "AAC192"
             "AAC192", "WEB", "AAC48", "OGG192", "OGG96" -> "MP3128"

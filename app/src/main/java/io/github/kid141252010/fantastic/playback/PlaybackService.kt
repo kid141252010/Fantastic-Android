@@ -107,7 +107,15 @@ class PlaybackService : MediaSessionService() {
                 MembershipState.Active -> {
                     PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
                         "route", "direct-${provider.storageKey}")
-                    client.resolveAudio(request.track, song.quality, account.accountId)
+                    try {
+                        client.resolveAudio(request.track, song.quality, account.accountId)
+                    } catch (error: IOException) {
+                        val fallback = song.source.losslessFallback(song.quality)
+                        if (fallback == null || !error.audioQualityUnavailable()) throw error
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            "quality", "fallback-$fallback")
+                        client.resolveAudio(request.track, fallback, account.accountId)
+                    }
                 }
                 MembershipState.Inactive -> {
                     PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,

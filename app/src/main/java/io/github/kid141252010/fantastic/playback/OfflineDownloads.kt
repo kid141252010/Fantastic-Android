@@ -114,7 +114,8 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val job = state.value.firstOrNull { it.key == track.mediaId && it.status == DownloadStatus.Ready } ?: return@synchronized null
         val country = if (track.source == Source.Apple) track.country.normalizedAppleCountry() else null
         if (country != null && job.storefront != country) return@synchronized null
-        if (requestedQuality != null && requestedQuality != job.quality) return@synchronized null
+        if (requestedQuality != null && requestedQuality != job.quality &&
+            track.source.losslessFallback(requestedQuality) != job.quality) return@synchronized null
         val file = completed(job).takeIf(File::isFile) ?: return@synchronized null
         OfflineAudio(file, job.quality, job.fileId, job.storefront)
     }
@@ -273,7 +274,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                     }
                 }
             }
-            transfer.transfer(
+            val info = transfer.transfer(
                 FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES,
                     appleSegmentPriority = AppleSegmentPriority.Download),
                 partial,
@@ -283,7 +284,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             withContext(Dispatchers.IO) {
                 Files.move(partial.toPath(), completed(job).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
-            updateActive(job.copy(status = DownloadStatus.Ready, percent = 100))
+            updateActive(job.copy(quality = info.quality, status = DownloadStatus.Ready, percent = 100))
         } catch (error: CancellationException) {
             updateActive(job.copy(status = DownloadStatus.Failed, error = BackendText.downloadInterrupted))
             throw error
