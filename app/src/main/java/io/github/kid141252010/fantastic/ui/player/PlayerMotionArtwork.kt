@@ -58,7 +58,7 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerMotionArtwork(
-    artwork: Bitmap?,
+    artwork: Any?,
     variant: AppleMotionVariant?,
     videoAspectRatio: Float,
     videoBaseWidthPx: Int,
@@ -94,7 +94,7 @@ internal fun PlayerMotionArtwork(
             val notifyError by rememberUpdatedState(onMotionError)
             val shapeName by rememberUpdatedState(if (videoAspectRatio < 1f) "tall" else "square")
             val animatorsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled()
-            val motionEnabled = playing && !failed && animatorsEnabled
+            val motionEnabled = playing && showMotion && !failed && animatorsEnabled
             LaunchedEffect(hlsMasterUrl, showMotion, playing, animatorsEnabled) {
                 app.apple.motionDiagnostics.record(
                     "gate variant=$shapeName visible=$showMotion playing=$playing animations=$animatorsEnabled",
