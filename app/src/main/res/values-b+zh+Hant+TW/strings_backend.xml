@@ -142,12 +142,15 @@
     <string name="backend_lyric_stage_parse">解析</string>
     <string name="backend_lyric_stage_complete">完成</string>
     <string name="backend_lyric_cache_hit">來源=%1$s 階段=歌詞快取命中 %2$d 行，繼續網路重新整理</string>
-    <string name="backend_lyric_parallel_request">來源=amll,apple 階段=請求 模式=並行%1$s</string>
+    <string name="backend_lyric_parallel_request">階段=請求 模式=詞庫與Apple並行%1$s</string>
     <string name="backend_lyric_request">來源=%1$s 階段=請求%2$s%3$s</string>
     <string name="backend_lyric_parse_timing">來源=%1$s 階段=解析 請求耗時=%2$dms%3$s</string>
-    <string name="backend_lyric_amll_fallback_missing">AMLL 回退=未收錄或沒有有效歌詞</string>
-    <string name="backend_lyric_amll_fallback_error"> AMLL 回退=%1$s失敗：%2$s</string>
-    <string name="backend_lyric_timing">來源=amll 階段=%1$s 請求耗時=%2$dms 解析耗時=%3$dms%4$s</string>
+    <string name="backend_lyric_community_fallback_missing">%1$s 回退=未收錄或沒有有效歌詞</string>
+    <string name="backend_lyric_community_fallback_error"> %1$s 回退=%2$s失敗：%3$s</string>
+    <string name="backend_lyric_timing">來源=%1$s 階段=%2$s 請求耗時=%3$dms 解析耗時=%4$dms%5$s</string>
+    <string name="backend_lyric_language_details"> 目標語言=%1$s 聲明正文語言=%2$s 實際正文語言=%3$s%4$s</string>
+    <string name="backend_lyric_language_unknown">未知</string>
+    <string name="backend_lyric_language_mismatch_kept"> 簡繁不符：保留可用詞庫歌詞，不切換AM</string>
     <string name="backend_lyric_cache_no_result">來源=%1$s 階段=完成 最新請求沒有歌詞，保留快取</string>
     <string name="backend_lyric_no_result">來源=%1$s 階段=完成 最新請求沒有歌詞</string>
     <string name="backend_lyric_success_details">來源=%1$s 階段=完成 請求耗時=%2$dms 解析耗時=%3$dms 總耗時=%4$dms %5$d 行，%6$d 字元%7$s</string>
@@ -222,8 +225,8 @@
     <string name="backend_apple_resource_id_invalid">Apple Music 資源 ID 無效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>
-    <string name="backend_amll_http_failed">AMLL HTTP %1$d</string>
-    <string name="backend_amll_lyrics_not_object">AMLL 歌詞回應格式無效</string>
+    <string name="backend_community_http_failed">%1$s HTTP %2$d</string>
+    <string name="backend_community_lyrics_not_object">%1$s 歌詞回應格式無效</string>
     <string name="backend_qq_credits_response_invalid">QQ 歌曲署名回應無效</string>
     <string name="backend_qq_media_id_invalid">QQ 媒體 ID 無效</string>
     <string name="backend_library_file_too_large">資料庫檔案過大</string>
@@ -232,7 +235,7 @@
     <string name="backend_library_version_invalid">資料庫版本無效</string>
     <string name="backend_library_newer_version">資料庫檔案來自較新版本</string>
     <string name="backend_library_array_invalid">資料庫欄位 %1$s 不是陣列</string>
-    <string name="backend_amll_lyrics_json_invalid">AMLL 歌詞回應不是有效 JSON</string>
+    <string name="backend_community_lyrics_json_invalid">%1$s 歌詞回應不是有效 JSON</string>
     <string name="backend_audio_range_unsupported">音源不支援可驗證的分段讀取</string>
     <string name="backend_audio_changed">音源內容已變更，需要重新載入</string>
     <string name="backend_audio_redirect_untrusted">音源重新導向地址不受信任</string>

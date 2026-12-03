@@ -165,12 +165,15 @@
     <string name="backend_lyric_stage_parse">解析</string>
     <string name="backend_lyric_stage_complete">完成</string>
     <string name="backend_lyric_cache_hit">来源=%1$s 阶段=歌词缓存命中 %2$d 行，继续网络刷新</string>
-    <string name="backend_lyric_parallel_request">来源=amll,apple 阶段=请求 模式=并行%1$s</string>
+    <string name="backend_lyric_parallel_request">阶段=请求 模式=词库与Apple并行%1$s</string>
     <string name="backend_lyric_request">来源=%1$s 阶段=请求%2$s%3$s</string>
     <string name="backend_lyric_parse_timing">来源=%1$s 阶段=解析 请求耗时=%2$dms%3$s</string>
-    <string name="backend_lyric_amll_fallback_missing">AMLL回退=未收录或无有效歌词</string>
-    <string name="backend_lyric_amll_fallback_error"> AMLL回退=%1$s失败：%2$s</string>
-    <string name="backend_lyric_timing">来源=amll 阶段=%1$s 请求耗时=%2$dms 解析耗时=%3$dms%4$s</string>
+    <string name="backend_lyric_community_fallback_missing">%1$s 回退=未收录或无有效歌词</string>
+    <string name="backend_lyric_community_fallback_error"> %1$s 回退=%2$s失败：%3$s</string>
+    <string name="backend_lyric_timing">来源=%1$s 阶段=%2$s 请求耗时=%3$dms 解析耗时=%4$dms%5$s</string>
+    <string name="backend_lyric_language_details"> 目标语言=%1$s 声明正文语言=%2$s 实际正文语言=%3$s%4$s</string>
+    <string name="backend_lyric_language_unknown">未知</string>
+    <string name="backend_lyric_language_mismatch_kept"> 简繁不符：保留可用词库歌词，不切换AM</string>
     <string name="backend_lyric_cache_no_result">来源=%1$s 阶段=完成 最新请求无歌词，保留缓存</string>
     <string name="backend_lyric_no_result">来源=%1$s 阶段=完成 最新请求无歌词</string>
     <string name="backend_lyric_success_details">来源=%1$s 阶段=完成 请求耗时=%2$dms 解析耗时=%3$dms 总耗时=%4$dms %5$d 行，%6$d 字符%7$s</string>
@@ -245,8 +248,8 @@
     <string name="backend_apple_resource_id_invalid">Apple Music 资源 ID 无效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>
-    <string name="backend_amll_http_failed">AMLL HTTP %1$d</string>
-    <string name="backend_amll_lyrics_not_object">AMLL 歌词响应格式无效</string>
+    <string name="backend_community_http_failed">%1$s HTTP %2$d</string>
+    <string name="backend_community_lyrics_not_object">%1$s 歌词响应格式无效</string>
     <string name="backend_qq_credits_response_invalid">QQ 歌曲署名响应无效</string>
     <string name="backend_qq_media_id_invalid">QQ 媒体 ID 无效</string>
     <string name="backend_library_file_too_large">资料库文件过大</string>
@@ -255,7 +258,7 @@
     <string name="backend_library_version_invalid">资料库版本无效</string>
     <string name="backend_library_newer_version">资料库文件来自较新版本</string>
     <string name="backend_library_array_invalid">资料库字段 %1$s 不是数组</string>
-    <string name="backend_amll_lyrics_json_invalid">AMLL 歌词响应不是有效 JSON</string>
+    <string name="backend_community_lyrics_json_invalid">%1$s 歌词响应不是有效 JSON</string>
     <string name="backend_lyrics_host_invalid">Fantastic 歌词服务配置无效</string>
     <string name="backend_lyrics_host_json_invalid">Fantastic 歌词服务配置不是有效 JSON</string>
     <string name="backend_lyrics_host_not_object">Fantastic 歌词服务配置不是对象</string>

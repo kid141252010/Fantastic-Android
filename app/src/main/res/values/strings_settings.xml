@@ -39,7 +39,9 @@
     <string name="settings_sources_summary">在资料库专辑和歌曲中显示 Apple Music、QQ 音乐或网易云音乐</string>
     <string name="settings_playback">播放</string>
     <string name="settings_downloads">下载</string>
+    <string name="app_language_tag">zh-Hans-CN</string>
     <string name="settings_lyrics_language">Apple Music 歌词语言</string>
+    <string name="settings_lyrics_language_follow_app">跟随应用语言（%1$s）</string>
     <string name="settings_lyrics_script">Apple Music 音译字形（script）</string>
     <string name="settings_diagnostics">诊断</string>
     <string name="settings_no_playback">还没有播放过歌曲</string>

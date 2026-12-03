@@ -52,7 +52,12 @@ class FantasticApp : Application() {
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
     val library by lazy { MusicLibrary(this) }
-    val lyrics by lazy { LyricsController(this, api, apple, netease, player, prefs) }
+    private val lyricsDelegate = lazy { LyricsController(this, api, apple, netease, player, prefs) }
+    val lyrics by lyricsDelegate
+
+    internal fun onAppLanguageChanged() {
+        if (lyricsDelegate.isInitialized()) lyrics.onAppLanguageChanged()
+    }
 
     internal fun providerClient(provider: MusicProvider): ProviderAccountClient = when (provider) {
         MusicProvider.QQ -> qqAccount
@@ -71,5 +76,6 @@ class FantasticApp : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         AppText.refresh(this)
+        onAppLanguageChanged()
     }
 }
