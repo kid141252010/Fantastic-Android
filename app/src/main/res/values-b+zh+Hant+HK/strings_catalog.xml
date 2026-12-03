@@ -171,4 +171,11 @@
     <string name="catalog_invalid_config">資源 ID 或伺服器設定無效，請返回搜尋並檢查設定。</string>
     <string name="catalog_load_failed">載入失敗。請檢查網絡、Fantastic 伺服器和來源帳户設定，然後重試。</string>
     <string name="catalog_chart_unknown">%1$s</string>
+    <plurals name="catalog_album_tracks">
+        <item quantity="other">%d 首歌曲</item>
+    </plurals>
+    <plurals name="catalog_album_minutes">
+        <item quantity="other">%d 分鐘</item>
+    </plurals>
+    <string name="catalog_section_more_named_artist">%1$s 的更多作品</string>
 </resources>
