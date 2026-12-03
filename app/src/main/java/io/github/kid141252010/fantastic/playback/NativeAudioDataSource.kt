@@ -113,8 +113,8 @@ internal class NativeAudioDataSource(
     private suspend fun openTrack(
         spec: DataSpec, request: NativeAudioRequests.Request, wire: NativeAudioHttp.Transfer, force: Boolean,
     ) {
-        val prior = version
-        val cached = prior?.takeUnless { force }
+        var prior = version
+        var cached = prior?.takeUnless { force }
         val song = request.song
         request.route.set(null)
         if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
@@ -122,6 +122,12 @@ internal class NativeAudioDataSource(
         val direct = if (cached != null && song.providerAccountId == null) cached.providerAudio
             else providerAudioResolver(request)
         if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
+        val routeChanged = prior?.let { (it.providerAudio != null) != (direct != null) } == true
+        if (routeChanged) {
+            prior = null
+            cached = null
+            version = null
+        }
         val reusable = cached?.takeIf { song.providerAccountId == null }
         request.route.set(if (direct == null) NativeAudioRoute.Fantastic else NativeAudioRoute.Provider)
         PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
