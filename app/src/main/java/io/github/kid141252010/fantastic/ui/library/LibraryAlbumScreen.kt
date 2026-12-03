@@ -84,7 +84,6 @@ import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,13 +114,6 @@ internal fun LibraryAlbumScreen(
     val artistOpening = artistOpenCommit != null
     LaunchedEffect(album.source, album.id, server, storefront, revision, retry) {
         metadataError = null
-        val restored = app.library.snapshot.first { !it.loading }
-        val cached = restored.albumMetadata.firstOrNull { it.matchesAlbum(album.source, album.id, storefront) }
-        if (cached != null) {
-            metadata = cached
-            loadingMetadata = false
-            return@LaunchedEffect
-        }
         app.library.updateSongMetadata(albumEntry.albumTracks.map(SearchCatalog::trackHit))
         loadingMetadata = true
         try {

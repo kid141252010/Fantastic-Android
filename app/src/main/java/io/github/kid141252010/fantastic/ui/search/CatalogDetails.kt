@@ -122,6 +122,7 @@ import io.github.kid141252010.fantastic.data.albumMetadataRevision
 import io.github.kid141252010.fantastic.data.albumArtistHits
 import io.github.kid141252010.fantastic.data.libraryTrackCount
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.qqAlbumTracks
 import io.github.kid141252010.fantastic.data.toTrack
 import io.github.kid141252010.fantastic.data.toLibraryTracks
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
@@ -1437,14 +1438,11 @@ private class DetailRepository(private val app: FantasticApp, private val target
             val neteaseAlbum = if (qqAlbum == null) app.netease.album(target.id) else null
             val album = neteaseAlbum?.album ?: json.decodeFromJsonElement<NeteaseAlbum>(qqAlbum!!.getValue("album"))
             val albumArtist = album.artists.joinToString(" / ") { it.name }
-            val tracks = neteaseAlbum?.toLibraryTracks(target.id)
-                ?: (qqAlbum?.get("songs") as? JsonArray).orEmpty().map { json.decodeFromJsonElement<QqSong>(it).toTrack() }
             if (album.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_album))
-            val albumTracks = tracks.filter { it.albumId.isBlank() || it.albumId == target.id }.map { song ->
-                song.copy(albumId = target.id, album = song.album.ifBlank { album.name },
-                    albumArtist = song.albumArtist.ifBlank { albumArtist },
-                    artworkTemplate = song.artworkTemplate?.takeIf { it.isNotBlank() } ?: album.cover.ifBlank { null })
-            }
+            val tracks = neteaseAlbum?.toLibraryTracks(target.id)
+                ?: app.qqAlbumTracks(album, (qqAlbum?.get("songs") as? JsonArray)
+                    ?: throw DetailUnavailable(AppText.get(R.string.catalog_invalid_detail_response)))
+            val albumTracks = if (neteaseAlbum != null) tracks.filter { it.albumId == target.id } else tracks
             album.size.libraryTrackCount(tracks.size)?.let { count ->
                 app.library.recordAlbumMetadata(LibraryAlbumMetadata(target.source, target.id, albumArtist, albumTracks, count,
                     artists = albumArtistHits(target.source, album.artists)), expectedRevision)
