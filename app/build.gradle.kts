@@ -10,6 +10,13 @@ val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets"
 android {
     namespace = "io.github.kid141252010.fantastic"
     compileSdk = 35
+    ndkVersion = "26.3.11579264"
+    externalNativeBuild {
+        cmake {
+            path = file("../native/alac-jni/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
     // Optional private fonts exist only in this checkout; CI without them uses Android fonts.
     val localAmFontAssets = rootProject.file(".work/local-am-fonts/assets")
@@ -40,6 +47,14 @@ android {
         applicationId = "io.github.kid141252010.fantastic"
         minSdk = 26
         targetSdk = 35
+        ndk {
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                targets += listOf("fantastic_alac", "fantastic_aaudio")
+            }
+        }
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
         val releaseVersionCode = 52

@@ -601,6 +601,7 @@ internal class ApplePlaybackEngine(
     private fun ensureMediaPlayer(): ExoPlayer {
         mediaPlayer?.let { return it }
         val player = ExoPlayer.Builder(appContext)
+            .setRenderersFactory(AAudioRenderersFactory(appContext))
             .setAudioAttributes(
                 androidx.media3.common.AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -1055,15 +1056,17 @@ internal class ApplePlaybackEngine(
             .setChannelCount(channels)
             .setPcmEncoding(if (bits == 16) C.ENCODING_PCM_16BIT else C.ENCODING_PCM_FLOAT)
             .build()
-        val sink = DefaultAudioSink.Builder(appContext)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setAudioTrackBufferSizeProvider { minimum, _, _, frameSize, _, _, _ ->
-                if (minimum <= 0 || frameSize <= 0) throw IOException(BackendText.alacBufferInvalid)
-                val bytes = maxOf(minimum, 32 * 1024)
-                val frames = Math.addExact(bytes, frameSize - 1) / frameSize
-                Math.multiplyExact(frames, frameSize)
-            }
-            .build()
+        val sink = AAudioAudioSink(
+            DefaultAudioSink.Builder(appContext)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setAudioTrackBufferSizeProvider { minimum, _, _, frameSize, _, _, _ ->
+                    if (minimum <= 0 || frameSize <= 0) throw IOException(BackendText.alacBufferInvalid)
+                    val bytes = maxOf(minimum, 32 * 1024)
+                    val frames = Math.addExact(bytes, frameSize - 1) / frameSize
+                    Math.multiplyExact(frames, frameSize)
+                }
+                .build(),
+        )
         try {
             sink.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build())
