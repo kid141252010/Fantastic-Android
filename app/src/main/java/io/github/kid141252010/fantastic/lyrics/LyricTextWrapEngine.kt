@@ -7,15 +7,26 @@ import android.text.TextPaint
 import java.util.Locale
 import java.util.TreeSet
 
-/** Plans Unicode-safe soft wraps before StaticLayout renders lyric text. */
-internal object LyricLineBreakEngine {
+/** CSS text-wrap: wrap/pretty-inspired paragraph planning for native lyric text. */
+internal object LyricTextWrapEngine {
     internal data class RowRange(val start: Int, val endExclusive: Int)
 
-    /**
-     * Wraps paragraph text at Unicode line-break opportunities. If a single unbreakable run is
-     * wider than the row, extended grapheme boundaries are used only as an emergency fallback.
-     * A one-word final row is rebalanced with the preceding row when both rows still fit.
-     */
+    internal data class Column(
+        val width: Float,
+        val gapAfter: Float,
+        val wordCount: Int,
+    )
+
+    private data class Plan(
+        val rowCount: Int,
+        val orphanTail: Boolean,
+        val raggedness: Double,
+        val lastLineWordCount: Int,
+        val nextEnd: Int,
+        val firstLineWidth: Float,
+    )
+
+    /** Inserts deterministic soft breaks after scoring complete paragraph layouts. */
     fun wrap(text: CharSequence, paint: TextPaint, width: Int): CharSequence {
         if (text.isEmpty() || width <= 0) return text
         val source = text.toString()
@@ -37,8 +48,7 @@ internal object LyricLineBreakEngine {
         val output = SpannableStringBuilder()
         var insertedWrap = false
         paragraphStart = 0
-        var cursor = 0
-        while (cursor < source.length) {
+        for (cursor in source.indices) {
             if (source[cursor] == '\n') {
                 insertedWrap = appendWrappedParagraph(
                     output, text, source, paragraphStart, cursor, paint, available,
@@ -46,7 +56,6 @@ internal object LyricLineBreakEngine {
                 output.append(text, cursor, cursor + 1)
                 paragraphStart = cursor + 1
             }
-            cursor++
         }
         insertedWrap = appendWrappedParagraph(
             output, text, source, paragraphStart, source.length, paint, available,
@@ -54,23 +63,21 @@ internal object LyricLineBreakEngine {
         return if (insertedWrap) output else text
     }
 
-    /** Partitions already-measured word/ruby columns without changing their internal order. */
-    fun planRows(
-        widths: FloatArray,
-        gapsAfter: FloatArray,
-        wordCounts: IntArray,
-        available: Float,
-    ): List<RowRange> {
-        if (widths.isEmpty()) return emptyList()
-        val widthPrefix = FloatArray(widths.size + 1)
-        val gapPrefix = FloatArray(widths.size + 1)
-        val wordPrefix = IntArray(widths.size + 1)
-        for (index in widths.indices) {
-            widthPrefix[index + 1] = widthPrefix[index] + widths[index]
-            gapPrefix[index + 1] = gapPrefix[index] + gapsAfter[index]
-            wordPrefix[index + 1] = wordPrefix[index] + wordCounts[index]
+    /** Plans rows from premeasured, indivisible lyric/ruby column groups. */
+    fun planRows(columns: List<Column>, available: Float): List<RowRange> {
+        if (columns.isEmpty()) return emptyList()
+        val widthPrefix = FloatArray(columns.size + 1)
+        val gapPrefix = FloatArray(columns.size + 1)
+        val wordPrefix = IntArray(columns.size + 1)
+        for (index in columns.indices) {
+            widthPrefix[index + 1] = widthPrefix[index] + columns[index].width
+            gapPrefix[index + 1] = gapPrefix[index] + columns[index].gapAfter
+            wordPrefix[index + 1] = wordPrefix[index] + columns[index].wordCount
         }
-        val ends = chooseEnds(widths.size, available,
+        val ends = chooseEnds(
+            itemCount = columns.size,
+            available = available,
+            totalWords = wordPrefix[columns.size],
             measure = { start, end ->
                 val itemWidth = widthPrefix[end] - widthPrefix[start]
                 val betweenGaps = if (end - start > 1) gapPrefix[end - 1] - gapPrefix[start] else 0f
@@ -89,7 +96,7 @@ internal object LyricLineBreakEngine {
 
     fun wordCount(text: CharSequence): Int {
         val source = text.toString()
-        return countWords(source, 0, source.length)
+        return countWordsStartedIn(source, 0, source.length)
     }
 
     private fun appendWrappedParagraph(
@@ -107,9 +114,15 @@ internal object LyricLineBreakEngine {
         }
         val offsets = lineBreakOffsets(text, source, start, end, paint, available)
         val itemCount = offsets.size - 1
-        val rowEnds = chooseEnds(itemCount, available,
+        val totalWords = countWordsStartedIn(source, start, end)
+        val rowEnds = chooseEnds(
+            itemCount = itemCount,
+            available = available,
+            totalWords = totalWords,
             measure = { first, last -> desiredWidth(text, paint, offsets[first], offsets[last]) },
-            wordCount = { first, last -> countWords(source, offsets[first], offsets[last]) },
+            wordCount = { first, last ->
+                countWordsStartedIn(source, offsets[first], offsets[last])
+            },
         )
         var rowStart = 0
         for ((rowIndex, rowEnd) in rowEnds.withIndex()) {
@@ -138,7 +151,6 @@ internal object LyricLineBreakEngine {
             boundary = lineBreaks.next()
         }
 
-        // Preserve words by default; split an overwide unbreakable run only at grapheme boundaries.
         val legalOffsets = offsets.toIntArray()
         val graphemes = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(source) }
         for (index in 0 until legalOffsets.lastIndex) {
@@ -154,70 +166,81 @@ internal object LyricLineBreakEngine {
         return offsets.toIntArray()
     }
 
+    /** Chooses a minimum-row paragraph layout, then scores all equally compact layouts. */
     private fun chooseEnds(
         itemCount: Int,
         available: Float,
+        totalWords: Int,
         measure: (Int, Int) -> Float,
         wordCount: (Int, Int) -> Int,
     ): IntArray {
         if (itemCount == 0) return intArrayOf()
-        val ends = ArrayList<Int>()
-        var start = 0
-        while (start < itemCount) {
+        val plans = arrayOfNulls<Plan>(itemCount + 1)
+        plans[itemCount] = Plan(
+            rowCount = 0,
+            orphanTail = false,
+            raggedness = 0.0,
+            lastLineWordCount = 0,
+            nextEnd = itemCount,
+            firstLineWidth = 0f,
+        )
+        val scoreWidth = available.coerceAtLeast(1f)
+
+        for (start in itemCount - 1 downTo 0) {
+            var best: Plan? = null
             var end = start + 1
-            var lastFit = start
-            while (end <= itemCount && measure(start, end) <= available) {
-                lastFit = end
+            while (end <= itemCount) {
+                val lineWidth = measure(start, end)
+                val fits = lineWidth <= available
+                if (!fits && end > start + 1) break
+                val suffix = checkNotNull(plans[end])
+                val lineWords = wordCount(start, end)
+                val lastLineWords = if (end == itemCount) lineWords else suffix.lastLineWordCount
+                val remaining = (available - lineWidth) / scoreWidth
+                val candidate = Plan(
+                    rowCount = suffix.rowCount + 1,
+                    orphanTail = totalWords > 1 && lastLineWords == 1,
+                    raggedness = suffix.raggedness + remaining.toDouble() * remaining.toDouble(),
+                    lastLineWordCount = lastLineWords,
+                    nextEnd = end,
+                    firstLineWidth = lineWidth,
+                )
+                if (best == null || isBetter(candidate, best)) best = candidate
+                if (!fits) break
                 end++
             }
-            if (lastFit == start) lastFit = start + 1
-            ends += lastFit
-            start = lastFit
+            plans[start] = checkNotNull(best)
         }
 
-        if (ends.size >= 2) {
-            val finalStart = ends[ends.lastIndex - 1]
-            if (wordCount(finalStart, itemCount) == 1) {
-                val previousStart = if (ends.size == 2) 0 else ends[ends.lastIndex - 2]
-                val previousWordCount = wordCount(previousStart, finalStart)
-                var bestSplit = -1
-                var bestRaggedness = Double.POSITIVE_INFINITY
-                for (split in previousStart + 1 until finalStart) {
-                    val wordsBefore = wordCount(previousStart, split)
-                    if (wordsBefore < minOf(2, previousWordCount)) continue
-                    if (wordCount(split, itemCount) < 2) continue
-                    val previousWidth = measure(previousStart, split)
-                    val finalWidth = measure(split, itemCount)
-                    if (previousWidth > available || finalWidth > available) continue
-                    val previousSlack = (available - previousWidth).toDouble()
-                    val finalSlack = (available - finalWidth).toDouble()
-                    val raggedness = previousSlack * previousSlack + finalSlack * finalSlack
-                    if (raggedness < bestRaggedness ||
-                        (raggedness == bestRaggedness && split > bestSplit)
-                    ) {
-                        bestRaggedness = raggedness
-                        bestSplit = split
-                    }
-                }
-                if (bestSplit >= 0) ends[ends.lastIndex - 1] = bestSplit
-            }
+        val ends = IntArray(checkNotNull(plans[0]).rowCount)
+        var start = 0
+        for (row in ends.indices) {
+            val end = checkNotNull(plans[start]).nextEnd
+            ends[row] = end
+            start = end
         }
-        return ends.toIntArray()
+        return ends
+    }
+
+    private fun isBetter(candidate: Plan, current: Plan): Boolean = when {
+        candidate.rowCount != current.rowCount -> candidate.rowCount < current.rowCount
+        candidate.orphanTail != current.orphanTail -> !candidate.orphanTail
+        candidate.raggedness != current.raggedness -> candidate.raggedness < current.raggedness
+        candidate.firstLineWidth != current.firstLineWidth -> candidate.firstLineWidth > current.firstLineWidth
+        else -> candidate.nextEnd > current.nextEnd
     }
 
     private fun desiredWidth(text: CharSequence, paint: TextPaint, start: Int, end: Int): Float =
         Layout.getDesiredWidth(text, start, end, paint).coerceAtLeast(0f)
 
-    private fun countWords(source: String, start: Int, end: Int): Int {
+    private fun countWordsStartedIn(source: String, start: Int, end: Int): Int {
         if (start >= end) return 0
         val words = BreakIterator.getWordInstance(Locale.ROOT).apply { setText(source) }
         var count = 0
         var wordStart = words.first()
         var wordEnd = words.next()
         while (wordEnd != BreakIterator.DONE && wordStart < end) {
-            val overlapStart = maxOf(start, wordStart)
-            val overlapEnd = minOf(end, wordEnd)
-            if (overlapStart < overlapEnd && containsWordCharacter(source, overlapStart, overlapEnd)) count++
+            if (wordStart >= start && containsWordCharacter(source, wordStart, wordEnd)) count++
             wordStart = wordEnd
             wordEnd = words.next()
         }
