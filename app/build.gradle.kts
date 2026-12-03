@@ -40,8 +40,8 @@ android {
         applicationId = "io.github.kid141252010.fantastic"
         minSdk = 26
         targetSdk = 35
-        // Keep dependency translations within the languages supported by the app.
-        resourceConfigurations += listOf("zh", "en")
+        // Keep base and region/script-specific resources for every supported app language.
+        resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
         val releaseVersionCode = 50
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
         versionName = "1.12.4"
