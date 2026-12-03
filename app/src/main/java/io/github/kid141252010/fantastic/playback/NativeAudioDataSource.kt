@@ -118,13 +118,16 @@ internal class NativeAudioDataSource(
         val song = request.song
         request.route.set(null)
         if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
-        val direct = if (cached != null) cached.providerAudio else providerAudioResolver(request)
+        // Account-bound routes must be rechecked on each open; an old provider grant does not prove current access.
+        val direct = if (cached != null && song.providerAccountId == null) cached.providerAudio
+            else providerAudioResolver(request)
         if (!providerSessionCurrent(song)) throw IOException("Playback account changed; select the track again")
+        val reusable = cached?.takeIf { song.providerAccountId == null }
         request.route.set(if (direct == null) NativeAudioRoute.Fantastic else NativeAudioRoute.Provider)
         PlaybackDebugDiagnostics.audio(song.source.name, song.id, song.quality,
             "route", if (direct == null) "fantastic" else "provider")
-        val audio = cached?.audio ?: if (direct == null && song.source == Source.Netease) netease.resolveAudio(song) else null
-        val address = cached?.address ?: direct?.cdnAddress(song.source) ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
+        val audio = reusable?.audio ?: if (direct == null && song.source == Source.Netease) netease.resolveAudio(song) else null
+        val address = reusable?.address ?: direct?.cdnAddress(song.source) ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
         val position = spec.position
         if (position == Long.MAX_VALUE) throw outOfRange()
         val end = position + minOf(spec.length.takeIf { it >= 0 } ?: Long.MAX_VALUE, Long.MAX_VALUE - position)
