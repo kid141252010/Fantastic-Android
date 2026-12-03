@@ -57,7 +57,7 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerMotionArtwork(
-    artwork: Bitmap?,
+    artwork: Any?,
     variant: AppleMotionVariant?,
     videoAspectRatio: Float,
     videoBaseWidthPx: Int,
@@ -92,7 +92,7 @@ internal fun PlayerMotionArtwork(
             val notifyFrame by rememberUpdatedState(onMotionFrame)
             val notifyError by rememberUpdatedState(onMotionError)
             val shapeName by rememberUpdatedState(if (videoAspectRatio < 1f) "tall" else "square")
-            val motionEnabled = playing && !failed && android.animation.ValueAnimator.areAnimatorsEnabled()
+            val motionEnabled = playing && showMotion && !failed && android.animation.ValueAnimator.areAnimatorsEnabled()
             val firstFrameAlpha by key(player) {
                 animateFloatAsState(
                     targetValue = if (firstFrame) 1f else 0f,

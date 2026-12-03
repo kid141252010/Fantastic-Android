@@ -171,4 +171,13 @@
     <string name="catalog_load_failed">Loading failed. Check the network, Fantastic server, and source-account settings, then try again.</string>
     <string name="catalog_section_unknown">More Content: %1$s</string>
     <string name="catalog_chart_unknown">%1$s</string>
+    <plurals name="catalog_album_tracks">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
+    <plurals name="catalog_album_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <string name="catalog_section_more_named_artist">More by %1$s</string>
 </resources>

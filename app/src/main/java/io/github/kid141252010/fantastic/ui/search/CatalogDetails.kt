@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -67,6 +69,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +85,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.derivedStateOf
+import coil3.compose.AsyncImage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
@@ -88,6 +98,8 @@ import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleCatalogPage
 import io.github.kid141252010.fantastic.data.AppleCatalogResource
+import io.github.kid141252010.fantastic.data.AppleArtistArtwork
+import io.github.kid141252010.fantastic.data.artistArtwork
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.LibraryAlbumMetadata
 import io.github.kid141252010.fantastic.data.NeteaseAlbumList
@@ -133,6 +145,7 @@ import io.github.kid141252010.fantastic.ui.amPageBackground
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.ui.CollectionDownloads
 import io.github.kid141252010.fantastic.ui.DownloadStatusMark
+import io.github.kid141252010.fantastic.ui.player.PlayerMotionArtwork
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.PlayerState
@@ -147,6 +160,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -178,15 +192,19 @@ internal fun CatalogDetails(
         DetailTarget(source, normalizedKind(kind), id,
             if (source == Source.Apple) country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null)
     }
-    var history by remember { mutableStateOf(listOf(root)) }
+    var history by remember { mutableStateOf(listOf(DetailDestination(root))) }
     var handledOpenRequest by remember { mutableStateOf(openRequest) }
     if (handledOpenRequest != openRequest) {
         handledOpenRequest = openRequest
-        if (root != history.last()) history = history + root
+        if (root != history.last().target) history = history + DetailDestination(root)
     }
-    val current = history.last()
+    val destination = history.last()
+    val current = destination.target
     val player by app.player.state.collectAsStateWithLifecycle()
-    var artistSongsPage by remember(current, history.size) { mutableStateOf(false) }
+    val detailStates = rememberSaveableStateHolder()
+    val changeSection: (String?) -> Unit = { section ->
+        history = history.dropLast(1) + destination.copy(sectionKey = section)
+    }
     var qualityTrack by remember(current, history.size) { mutableStateOf<Track?>(null) }
     var qualityExpanded by remember(current, history.size) { mutableStateOf(false) }
     var playbackError by remember(current, history.size) { mutableStateOf<String?>(null) }
@@ -218,7 +236,7 @@ internal fun CatalogDetails(
     }
     val back: () -> Unit = {
         if (qualityExpanded) qualityExpanded = false
-        else if (artistSongsPage) artistSongsPage = false
+        else if (destination.sectionKey != null) changeSection(null)
         else if (history.size > 1) history = history.dropLast(1) else onClose()
     }
     BackHandler(enabled = interactive, onBack = back)
@@ -244,12 +262,14 @@ internal fun CatalogDetails(
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     scrollBehavior = scrollBehavior,
                 )
-                key(current, history.size) {
-                    DetailBody(app, current, play, playOrdered, playbackError, registerMore, player, interactive,
-                        artistSongsPage = artistSongsPage,
-                        onArtistSongsPageChange = { artistSongsPage = it },
-                        onQualityOpen = { track -> qualityTrack = track; qualityExpanded = true },
-                        navigate = { target -> if (target != current) history = history + target })
+                detailStates.SaveableStateProvider("${history.size}:$current") {
+                    key(current, history.size) {
+                        DetailBody(app, current, destination.state, play, playOrdered, playbackError, registerMore, player, interactive,
+                            sectionKey = destination.sectionKey,
+                            onSectionChange = changeSection,
+                            onQualityOpen = { track -> qualityTrack = track; qualityExpanded = true },
+                            navigate = { target -> if (target != current) history = history + DetailDestination(target) })
+                    }
                 }
             }
             qualityTrack?.let { track ->
@@ -262,16 +282,24 @@ internal fun CatalogDetails(
 }
 
 private data class DetailTarget(val source: Source, val kind: String, val id: String, val country: String? = null)
+private data class DetailDestination(val target: DetailTarget, val sectionKey: String? = null, val state: DetailState = DetailState())
+private class DetailState {
+    val page = mutableStateOf<DetailPage?>(null)
+    var repository: DetailRepository? = null
+}
 private data class DetailEntry(
     val target: DetailTarget,
     val title: String,
     val subtitle: String = "",
     val artwork: String? = null,
     val track: Track? = null,
+    val durationMs: Long = track?.durationMs ?: 0L,
+    val releaseDate: String? = null,
+    val trackCount: Int? = null,
 )
 private sealed interface DetailCursor {
     data class Apple(val next: String, val tracks: Boolean, val visited: Set<String> = emptySet()) : DetailCursor
-    data class Adapter(val kind: String, val offset: Int, val limit: Int) : DetailCursor
+    data class Adapter(val kind: String, val offset: Int, val limit: Int, val artistId: String? = null) : DetailCursor
 }
 private data class DetailSection(
     val key: String,
@@ -280,6 +308,7 @@ private data class DetailSection(
     val next: DetailCursor? = null,
     val notice: String? = null,
     val truncated: Boolean = false,
+    val previewCount: Int = entries.size,
 )
 private data class DetailPage(
     val title: String,
@@ -291,6 +320,7 @@ private data class DetailPage(
     val sections: List<DetailSection> = emptyList(),
     val notice: String? = null,
     val country: String? = null,
+    val artistArtwork: AppleArtistArtwork? = null,
 )
 private class DetailUnavailable(message: String) : IOException(message)
 
@@ -298,21 +328,24 @@ private class DetailUnavailable(message: String) : IOException(message)
 private fun DetailBody(
     app: FantasticApp,
     target: DetailTarget,
+    detailState: DetailState,
     play: (List<Track>, Int, String?) -> Unit,
     playOrdered: (List<Track>, Int, String?, Boolean) -> Unit,
     playbackError: String?,
     onMoreActionChange: ((() -> Unit)?) -> Unit,
     player: PlayerState,
     interactive: Boolean,
-    artistSongsPage: Boolean,
-    onArtistSongsPageChange: (Boolean) -> Unit,
+    sectionKey: String?,
+    onSectionChange: (String?) -> Unit,
     onQualityOpen: (Track) -> Unit,
     navigate: (DetailTarget) -> Unit,
 ) {
-    val repository = remember(app, target) { DetailRepository(app, target) }
+    val repository = remember(app, target, detailState) {
+        detailState.repository ?: DetailRepository(app, target).also { detailState.repository = it }
+    }
     var frameActive by remember { mutableStateOf(true) }
     DisposableEffect(Unit) { onDispose { frameActive = false } }
-    var page by remember { mutableStateOf<DetailPage?>(null) }
+    var page by detailState.page
     var error by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableStateOf(0) }
     var busySections by remember { mutableStateOf(emptySet<String>()) }
@@ -328,6 +361,7 @@ private fun DetailBody(
     val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val attemptedArtists = remember(repository) { mutableSetOf<DetailTarget>() }
     LaunchedEffect(repository, retry) {
+        if (page != null) return@LaunchedEffect
         error = null
         attemptedArtists.clear()
         try {
@@ -475,7 +509,11 @@ private fun DetailBody(
     val artistSongsSection = remember(loaded) {
         loaded.sections.firstOrNull { section -> section.key == "songs" || section.key.substringAfter(':') in setOf("songs", "top-songs") }
     }
-    val showArtistSongsPage = artistPage && artistSongsPage && artistSongsSection != null
+    val latestReleaseSection = loaded.sections.firstOrNull {
+        artistPage && it.key == "view:latest-release" && it.entries.isNotEmpty()
+    }
+    val selectedSection = loaded.sections.firstOrNull { it.key == sectionKey }
+    val showSectionPage = selectedSection != null
     val collectionHeader = collectionPage && loaded.song == null
     val collectionTracks = resolvedCollectionTracks ?: terminalCollectionTracks ?: playable
     val collectionActionReady = collectionHeader && collectionComplete && collectionTracks.isNotEmpty() &&
@@ -483,22 +521,64 @@ private fun DetailBody(
     val canDownloadCollection = entityTracksSection != null && (if (collectionComplete) collectionTracks.isNotEmpty()
         else playable.isNotEmpty() || entityTracksSection.next != null)
     val profileListState = rememberLazyListState()
-    val artistSongsListState = rememberLazyListState()
+    val sectionStates = rememberSaveableStateHolder()
+    suspend fun loadNext(section: DetailSection, cursor: DetailCursor) {
+        if (section.key in busySections || page?.sections?.firstOrNull { it.key == section.key }?.next != cursor) return
+        busySections = busySections + section.key
+        try {
+            val addition = repository.more(cursor)
+            currentCoroutineContext().ensureActive()
+            page = page?.let { current -> current.copy(sections = current.sections.map { latest ->
+                if (latest.key != section.key || latest.next != cursor) latest else {
+                    val entries = if (latest.key == entityTracksKey) latest.entries + addition.entries else {
+                        val seen = latest.entries.mapTo(HashSet()) { it.target }
+                        latest.entries + addition.entries.filter { seen.add(it.target) }
+                    }
+                    latest.copy(entries = entries, next = addition.next,
+                        notice = addition.notice, truncated = addition.truncated,
+                        previewCount = if (latest.previewCount == 0) entries.size else latest.previewCount)
+                }
+            }) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sectionErrors = sectionErrors + (section.key to detailError(e))
+        } finally {
+            busySections = busySections - section.key
+        }
+    }
     Box(Modifier.fillMaxSize()) {
+    sectionStates.SaveableStateProvider(sectionKey ?: "profile") {
+    val listState = if (showSectionPage) rememberLazyListState() else profileListState
+    val heroVisible by remember(listState) {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == "header" } }
+    }
+    LaunchedEffect(repository, sectionKey, interactive, moreEntry) {
+        if (!interactive || moreEntry != null) return@LaunchedEffect
+        snapshotFlow {
+            page?.sections?.firstOrNull { section ->
+                val browsed = if (sectionKey != null) section.key == sectionKey
+                    else (target.kind != "artist" && (target.kind != "album" || section.key == entityTracksKey)) || section.entries.isEmpty()
+                browsed && section.next != null && section.key !in busySections && section.key !in sectionErrors &&
+                    listState.layoutInfo.visibleItemsInfo.any { it.key == "${section.key}:footer" }
+            }?.let { it to it.next!! }
+        }.distinctUntilChanged().collect { request ->
+            if (request != null) loadNext(request.first, request.second)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val gridColumns = ((maxWidth - Dimens.Page * 2 + 12.dp) / (152.dp + 12.dp)).toInt().coerceAtLeast(1)
     LazyColumn(
-        state = if (showArtistSongsPage) artistSongsListState else profileListState,
+        state = listState,
         modifier = Modifier.fillMaxSize().background(
             if (artistPage || collectionHeader) amPageBackground() else MaterialTheme.colorScheme.background,
         ).then(if (moreEntry != null) Modifier.clearAndSetSemantics {} else Modifier),
         contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 24.dp),
     ) {
-        if (showArtistSongsPage) {
-            item("artist-songs-page-header") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (interactive) Md3BackButton { onArtistSongsPageChange(false) } else Spacer(Modifier.size(48.dp))
-                    Text(artistSongsSection?.title.orEmpty(), style = MaterialTheme.typography.titleLarge, color = amLabelColor())
-                }
+        if (selectedSection != null) {
+            item("section-page-header") {
+                Text(selectedSection.title, Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 8.dp)
+                    .semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = amLabelColor())
                 playbackError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 collectionPlayError?.let { Text(it, Modifier.padding(horizontal = Dimens.Page), color = MaterialTheme.colorScheme.error) }
                 if (player.error != null && player.mediaId?.startsWith("${target.source.mediaPrefix}:") == true) {
@@ -527,8 +607,13 @@ private fun DetailBody(
                     else -> null
                 }
                 if (collectionHeader) {
-                    val caption = remember(loaded.facts) {
-                        loaded.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
+                    val caption = remember(loaded.facts, target.kind) {
+                        if (target.kind == "album") {
+                            val facts = loaded.facts.toMap()
+                            listOfNotNull(facts[AppText.get(R.string.catalog_fact_genre)],
+                                facts[AppText.get(R.string.catalog_fact_release_date)]?.substringBefore('-'))
+                                .filter(String::isNotBlank).joinToString(" · ")
+                        } else loaded.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                     }
                     val headerBusy = collectionPlayBusy != null || !interactive
                     val onAlbumArtist = if (interactive && target.kind == "album") {
@@ -564,7 +649,13 @@ private fun DetailBody(
                     ArtistDetailHero(
                         page = loaded,
                         busy = collectionPlayBusy != null || !interactive,
+                        motionEnabled = interactive && moreEntry == null && heroVisible,
                         onPlay = onPlay,
+                        latestRelease = latestReleaseSection?.let { section -> {
+                            ArtistLatestReleaseCard(section, interactive,
+                                onOpen = { navigate(section.entries.first().target) },
+                                onBrowse = { onSectionChange(section.key) })
+                        } },
                     )
                 } else {
                     DetailHero(
@@ -609,37 +700,37 @@ private fun DetailBody(
                 }
             }
         }
-        if (!showArtistSongsPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist")) {
+        if (!showSectionPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist")) {
             item("no-songs") { Text(stringResource(R.string.catalog_no_playable_tracks),
                 Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        if (showArtistSongsPage && artistSongsSection?.entries.isNullOrEmpty() && artistSongsSection?.next == null) {
-            item("artist-songs-empty") { Text(stringResource(R.string.catalog_no_content), Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (selectedSection != null && selectedSection.entries.isEmpty() && selectedSection.next == null) {
+            item("section-empty") { Text(stringResource(R.string.catalog_no_content), Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        val sectionsToRender = if (showArtistSongsPage) listOfNotNull(artistSongsSection) else loaded.sections
+        val sectionsToRender = selectedSection?.let(::listOf) ?: loaded.sections.filterNot { it.key == latestReleaseSection?.key }
         sectionsToRender.forEach { section ->
             val multipleDiscs = section.key == entityTracksKey && target.kind == "album" &&
                 section.entries.any { (it.track?.discNumber ?: 0) > 1 }
             val numberedAlbumSection = section.key == entityTracksKey && target.kind == "album"
             val isArtistSongSection = artistPage && section.key == artistSongsSection?.key
-            val artistPreview = isArtistSongSection && !showArtistSongsPage
-            val visibleEntries = if (artistPreview) section.entries.take(5) else section.entries
+            val sectionPreview = !showSectionPage && (artistPage || (target.kind == "album" && !numberedAlbumSection))
+            val visibleEntries = if (sectionPreview) section.entries.take(if (isArtistSongSection) 5 else section.previewCount) else section.entries
             val firstSong = visibleEntries.indexOfFirst { it.track != null }
-            val artistShelf = artistPage && !isArtistSongSection && visibleEntries.isNotEmpty() && visibleEntries.none { it.track != null }
+            val cards = visibleEntries.isNotEmpty() && visibleEntries.none { it.track != null }
+            val shelf = sectionPreview && cards
             val sectionIndex = loaded.sections.indexOfFirst { it.key == section.key }
-            val hideHeading = (collectionHeader && section.key == entityTracksKey) ||
-                (showArtistSongsPage && isArtistSongSection)
+            val hideHeading = (collectionHeader && section.key == entityTracksKey) || showSectionPage
             if (!hideHeading) {
                 item("${section.key}:heading") {
-                    if (artistPage) {
+                    if (sectionPreview) {
                         Row(Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page,
                             top = if (sectionIndex <= 0) 0.dp else 18.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).then(if (isArtistSongSection) Modifier.clickable(
-                                enabled = interactive, role = Role.Button, onClick = { onArtistSongsPageChange(true) },
-                            ) else Modifier).semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).clickable(
+                                enabled = interactive, role = Role.Button, onClick = { onSectionChange(section.key) },
+                            ).semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
                                 Text(section.title, color = amLabelColor(), style = MaterialTheme.typography.titleLarge)
-                                if (isArtistSongSection) Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null)
                             }
                             if (firstSong >= 0) TextButton(enabled = interactive && collectionPlayBusy == null,
                                 onClick = { playCollection(section, firstSong, false) }) { Text(stringResource(R.string.catalog_play)) }
@@ -647,11 +738,11 @@ private fun DetailBody(
                     } else {
                         Md3MediaSectionHeader(section.title)
                     }
-                    if (section.entries.isEmpty()) Text(stringResource(R.string.catalog_no_content), Modifier.padding(horizontal = Dimens.Page),
+                    if (section.entries.isEmpty() && section.next == null) Text(stringResource(R.string.catalog_no_content), Modifier.padding(horizontal = Dimens.Page),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (artistShelf) {
+            if (shelf) {
                 item("${section.key}:shelf") {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -661,7 +752,19 @@ private fun DetailBody(
                         itemsIndexed(visibleEntries, key = { index, entry ->
                             "${section.key}:$index:${entry.target.kind}:${entry.target.id}"
                         }) { _, entry ->
-                            ArtistDetailCard(entry, if (interactive) ({ navigate(entry.target) }) else null)
+                            DetailCard(entry, if (interactive) ({ navigate(entry.target) }) else null)
+                        }
+                    }
+                }
+            } else if (showSectionPage && cards) {
+                items((visibleEntries.size + gridColumns - 1) / gridColumns,
+                    key = { row -> "${section.key}:grid:$row" }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        repeat(gridColumns) { column ->
+                            val entry = visibleEntries.getOrNull(row * gridColumns + column)
+                            if (entry == null) Spacer(Modifier.weight(1f))
+                            else DetailCard(entry, if (interactive) ({ navigate(entry.target) }) else null, Modifier.weight(1f))
                         }
                     }
                 }
@@ -703,46 +806,31 @@ private fun DetailBody(
                     }
                 }
             }
-            val showFooter = section.notice != null || sectionErrors[section.key] != null || (section.next != null && !artistPreview)
-            if (showFooter) item("${section.key}:footer") {
+            val autoPage = (!sectionPreview || section.entries.isEmpty()) && section.next != null
+            if (section.notice != null || sectionErrors[section.key] != null || autoPage) item("${section.key}:footer") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     section.notice?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall) }
-                    sectionErrors[section.key]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    val cursor = section.next
-                    if (cursor != null && !artistPreview) {
-                        FilledTonalButton(enabled = interactive && section.key !in busySections, onClick = {
-                            if (interactive && section.key !in busySections) {
-                                busySections = busySections + section.key
-                                sectionErrors = sectionErrors - section.key
-                                scope.launch {
-                                    try {
-                                        val addition = repository.more(cursor)
-                                        page = page?.let { current -> current.copy(sections = current.sections.map {
-                                            if (it.key == section.key) it.copy(entries = it.entries + addition.entries,
-                                                next = addition.next, notice = addition.notice, truncated = addition.truncated) else it
-                                        }) }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        sectionErrors = sectionErrors + (section.key to detailError(e))
-                                    } finally {
-                                        busySections = busySections - section.key
-                                    }
-                                }
-                            }
-                        }) {
-                            if (section.key in busySections) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text(if (section.key in sectionErrors) stringResource(R.string.catalog_retry_load_more) else stringResource(R.string.catalog_load_more))
+                    sectionErrors[section.key]?.let { message ->
+                        Text(message, color = MaterialTheme.colorScheme.error)
+                        if (autoPage) TextButton(enabled = interactive,
+                            onClick = { sectionErrors = sectionErrors - section.key }) { Text(stringResource(R.string.catalog_reload)) }
+                    }
+                    if (autoPage && section.key !in sectionErrors) {
+                        Box(Modifier.fillMaxWidth().padding(8.dp), Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
                     }
                 }
             }
+            if (!showSectionPage && numberedAlbumSection) item("album-metadata") {
+                AlbumDetailMetadata(loaded, section)
+            }
         }
         val showBio = artistPage && loaded.description.isNotBlank()
         val hasFacts = loaded.facts.any { (label, value) -> value.isNotBlank() && (artistPage || label !in heroFactNames()) }
-        if (!showArtistSongsPage && (showBio || hasFacts)) item("info") {
+        if (!showSectionPage && target.kind != "album" && (showBio || hasFacts)) item("info") {
             Md3MediaSectionHeader(if (artistPage) stringResource(R.string.catalog_about_artist, loaded.title) else stringResource(R.string.catalog_details))
             Surface(
                 Modifier.fillMaxWidth().padding(horizontal = Dimens.Page),
@@ -761,6 +849,8 @@ private fun DetailBody(
                 }
             }
         }
+    }
+    }
     }
     moreEntry?.let { entry ->
         val hit = CatalogHit(entry.target.source, entry.target.kind, entry.target.id, entry.title, entry.subtitle, entry.artwork, entry.track,
@@ -814,6 +904,37 @@ private fun heroFactNames(): Set<String> = setOf(
 )
 
 @Composable
+private fun AlbumDetailMetadata(page: DetailPage, tracks: DetailSection) {
+    val facts = page.facts.toMap()
+    val releaseDate = facts[AppText.get(R.string.catalog_fact_release_date)]
+    val expectedCount = facts[AppText.get(R.string.catalog_fact_track_count)]?.toIntOrNull()?.takeIf { it >= 0 }
+    val complete = tracks.next == null && !tracks.truncated && (expectedCount == null || expectedCount == tracks.entries.size)
+    val count = expectedCount ?: tracks.entries.size.takeIf { complete }
+    val duration = remember(tracks, complete) {
+        if (complete && tracks.entries.isNotEmpty() && tracks.entries.all { it.durationMs > 0 })
+            tracks.entries.sumOf { it.durationMs } else null
+    }
+    val summary = listOfNotNull(
+        count?.let { pluralStringResource(R.plurals.catalog_album_tracks, it, it) },
+        duration?.let { (it / 60_000L).toInt().coerceAtLeast(1) }
+            ?.let { pluralStringResource(R.plurals.catalog_album_minutes, it, it) },
+    ).joinToString(" · ")
+    Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!releaseDate.isNullOrBlank()) Text(releaseDate, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
+        if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
+        page.facts.forEach { (label, value) ->
+            if (value.isNotBlank() && label != AppText.get(R.string.catalog_fact_genre) &&
+                label != AppText.get(R.string.catalog_fact_release_date) && label != AppText.get(R.string.catalog_fact_track_count) &&
+                label != AppText.get(R.string.catalog_fact_duration)) {
+                Text(if (label == AppText.get(R.string.catalog_fact_copyright)) value else stringResource(R.string.catalog_fact_value, label, value),
+                    style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
+            }
+        }
+    }
+}
+
+@Composable
 private fun AlbumDetailHeader(
     page: DetailPage,
     caption: String,
@@ -849,15 +970,32 @@ private fun ArtistDetailHero(
     page: DetailPage,
     busy: Boolean,
     onPlay: (() -> Unit)?,
+    motionEnabled: Boolean,
+    latestRelease: (@Composable () -> Unit)?,
 ) {
+    val wide = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val media = page.artistArtwork
+    val motion = if (wide) media?.wideMotion ?: media?.squareMotion else media?.squareMotion
+    val aspectRatio = if (wide && (media?.wideMotion != null || (motion == null && media?.wideArtwork != null))) 16f / 9f else 1f
+    val staticArtwork = if (wide && aspectRatio != 1f) media?.wideArtwork ?: media?.squareArtwork else media?.squareArtwork
+    var motionFailed by remember(motion) { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val artworkShape = RoundedCornerShape(8.dp)
-            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(artworkShape)) {
-                Md3MediaArtwork(page.artwork, Modifier.fillMaxSize(), shape = artworkShape, icon = Icons.Rounded.Person)
+            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(aspectRatio).clip(artworkShape)) {
+                val preview = motion?.previewArtworkUri ?: staticArtwork ?: page.artwork
+                Md3MediaArtwork(preview, Modifier.fillMaxSize(), shape = artworkShape, icon = Icons.Rounded.Person)
+                if (motion != null && !motionFailed && motionEnabled && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    PlayerMotionArtwork(
+                        artwork = preview, variant = motion, videoAspectRatio = aspectRatio,
+                        videoBaseWidthPx = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtLeast(1),
+                        playing = true, modifier = Modifier.fillMaxSize(), captureMotionFrame = false,
+                        onMotionFrame = {}, onMotionError = { motionFailed = true },
+                    )
+                }
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(0.18f to Color.Transparent, 1f to Color.Black.copy(alpha = .78f)),
@@ -867,12 +1005,25 @@ private fun ArtistDetailHero(
                     Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(page.title, color = Color.White, style = MaterialTheme.typography.headlineLarge,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val logo = media?.logo
+                    var logoReady by remember(logo) { mutableStateOf(false) }
+                    var logoFailed by remember(logo) { mutableStateOf(false) }
+                    Box(Modifier.fillMaxWidth()) {
+                        if (logo != null && !logoFailed) AsyncImage(
+                            model = logo.url, contentDescription = if (logoReady) page.title else null,
+                            contentScale = ContentScale.Fit, alignment = Alignment.CenterStart,
+                            modifier = Modifier.fillMaxWidth().then(logo.aspectRatio?.let { Modifier.aspectRatio(it) } ?: Modifier)
+                                .alpha(if (logoReady) 1f else 0f),
+                            onSuccess = { logoReady = true }, onError = { logoFailed = true; logoReady = false },
+                        )
+                        if (!logoReady || logoFailed) Text(page.title, color = Color.White, style = MaterialTheme.typography.headlineLarge,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     if (page.subtitle.isNotBlank()) Text(page.subtitle, color = Color.White.copy(alpha = .82f),
                         style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
+            latestRelease?.invoke()
             if (onPlay != null) Button(
                 onClick = onPlay,
                 enabled = !busy,
@@ -883,6 +1034,36 @@ private fun ArtistDetailHero(
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = amPageBackground(), strokeWidth = 2.dp)
                 else Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Text(stringResource(R.string.catalog_play), Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistLatestReleaseCard(section: DetailSection, interactive: Boolean, onOpen: () -> Unit, onBrowse: () -> Unit) {
+    val entry = section.entries.first()
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val browsable = section.entries.size > 1 || section.next != null
+        Row(Modifier.fillMaxWidth().then(if (browsable) Modifier.clickable(enabled = interactive, role = Role.Button, onClick = onBrowse) else Modifier)
+            .semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
+            Text(section.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = amLabelColor())
+            if (browsable) Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+        }
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth().clickable(enabled = interactive, role = Role.Button, onClick = onOpen)) {
+            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Md3MediaArtwork(entry.artwork, Modifier.size(96.dp), shape = RoundedCornerShape(8.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(entry.title, style = MaterialTheme.typography.titleMedium, color = amLabelColor(),
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    entry.releaseDate?.takeIf(String::isNotBlank)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
+                    }
+                    entry.trackCount?.let {
+                        Text(pluralStringResource(R.plurals.catalog_album_tracks, it, it),
+                            style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
+                    }
+                }
             }
         }
     }
@@ -954,12 +1135,12 @@ private fun DetailHero(
 }
 
 @Composable
-private fun ArtistDetailCard(entry: DetailEntry, onClick: (() -> Unit)?) {
+private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Modifier = Modifier.width(152.dp)) {
     val artist = entry.target.kind == "artist"
     val video = entry.target.kind == "music-video"
     val shape = if (artist) CircleShape else RoundedCornerShape(8.dp)
     Column(
-        Modifier.width(152.dp).then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
+        modifier.then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Md3MediaArtwork(
@@ -1110,8 +1291,9 @@ private class DetailRepository(private val app: FantasticApp, private val target
                     adapterContinuation(cursor, songEntries(result.songs), result.songs.size, result.more)
                 }
                 "albums" -> {
-                    val result = artistAlbums(cursor.offset, cursor.limit)
-                    adapterContinuation(cursor, albumEntries(result.albums), result.albums.size, result.more)
+                    val result = artistAlbums(cursor.offset, cursor.limit, cursor.artistId ?: target.id)
+                    val entries = albumEntries(result.albums).filterNot { target.kind == "album" && it.target.id == target.id }
+                    adapterContinuation(cursor, entries, result.albums.size, result.more)
                 }
                 "playlist" -> {
                     val result = playlist(cursor.offset, cursor.limit)
@@ -1174,24 +1356,34 @@ private class DetailRepository(private val app: FantasticApp, private val target
             if (resource.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(resource.durationMs))
             if (resource.explicit) add(AppText.get(R.string.catalog_fact_content_rating) to AppText.get(R.string.catalog_explicit))
         }
+        val viewOrder = ((resource.meta["views"] as? JsonObject)?.get("order") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?: listOf("featured-release", "featured-albums", "full-albums", "music-videos", "playlists", "singles",
+                "live-albums", "compilation-albums", "appears-on-albums", "featured-on-albums", "more-to-see", "similar-artists")
         val sections = buildList {
             resource.relationships.forEach { (name, relation) -> appleSection("relationship:$name", name, relation, resource)?.let { add(it) } }
             resource.views.forEach { (name, view) -> appleSection("view:$name", name, view, resource)?.let { add(it) } }
-        }.sortedBy { if (it.key == "relationship:tracks" || it.key == "view:top-songs") 0 else 1 }
+        }.sortedBy {
+            when {
+                target.kind == "artist" && it.key == "view:latest-release" -> 0
+                it.key == "relationship:tracks" || it.key == "view:top-songs" -> 1
+                target.kind == "artist" -> viewOrder.indexOf(it.key.substringAfter(':')).takeIf { rank -> rank >= 0 }?.plus(2) ?: Int.MAX_VALUE
+                else -> 2
+            }
+        }
         val description = listOf("description", "plainEditorialNotes", "editorialNotes", "artistBio")
             .firstNotNullOfOrNull { key -> detailPlainText(resource.attributes[key]).takeIf { it.isNotBlank() } }.orEmpty()
         return DetailPage(resource.name, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
             resource.artworkUrl(600), description, facts, resource.toTrack(resourceCountry).takeIf { target.kind == "song" }, sections,
             if (target.kind == "music-video") AppText.get(R.string.catalog_music_video_notice) else null,
-            country = resourceCountry)
+            country = resourceCountry, artistArtwork = resource.artistArtwork())
     }
 
     private fun appleSection(key: String, name: String, page: AppleCatalogPage, parent: AppleCatalogResource): DetailSection? {
         val entries = page.data.mapNotNull { appleEntry(it, parent.takeIf { name == "tracks" && target.kind == "album" }) }
         if (entries.isEmpty() && page.next.isNullOrBlank()) return null
-        // Do not send unsupported relationship types (credits/labels/etc.) to a fake detail route.
-        if (entries.isEmpty() && name !in setOf("tracks", "top-songs", "albums", "artists", "playlists", "music-videos")) return null
-        return DetailSection(key, page.name?.takeIf { it.isNotBlank() } ?: sectionLabel(name), entries,
+        return DetailSection(key, page.attributes.detailString("title").takeIf { it.isNotBlank() }
+            ?: page.name?.takeIf { it.isNotBlank() } ?: sectionLabel(name), entries,
             page.next?.takeIf { it.isNotBlank() }?.let { DetailCursor.Apple(it, name == "tracks" || name == "top-songs") },
             if (page.data.any { !isSupportedKind(it.type) }) AppText.get(R.string.catalog_non_audio_unsupported) else null)
     }
@@ -1210,7 +1402,9 @@ private class DetailRepository(private val app: FantasticApp, private val target
             albumArtist = song.albumArtist.ifBlank { album.artist },
         ) }
         return DetailEntry(DetailTarget(Source.Apple, normalizedKind(resource.type), resource.id, entryCountry),
-            resource.name, resource.artist, resource.artworkUrl(160) ?: track?.artwork(160), track)
+            resource.name, resource.artist, resource.artworkUrl(600) ?: track?.artwork(600), track, resource.durationMs,
+            releaseDate = resource.attributes.detailString("releaseDate").takeIf(String::isNotBlank),
+            trackCount = resource.attributes.detailString("trackCount").toIntOrNull()?.takeIf { it >= 0 })
     }
 
     private suspend fun adapter(): DetailPage = when (target.kind) {
@@ -1264,6 +1458,10 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 }, sections = buildList {
                     add(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), albumTracks.filter { it.id.isNotBlank() }.map(::songEntry)))
                     artistRelations(album.artists)?.let { add(it) }
+                    album.artists.filter { it.mid.isNotBlank() && it.mid != "0" }.distinctBy { it.mid }.forEach { artist ->
+                        add(DetailSection("more-by:${artist.mid}", AppText.get(R.string.catalog_section_more_named_artist, artist.name),
+                            emptyList(), DetailCursor.Adapter("albums", 0, 30, artist.mid), previewCount = 30))
+                    }
                 })
         }
         "artist" -> {
@@ -1340,8 +1538,8 @@ private class DetailRepository(private val app: FantasticApp, private val target
         else json.decodeFromJsonElement(qq("artist"))
     private suspend fun artistSongs(offset: Int, limit: Int): NeteaseSongPage = if (target.source == Source.Netease)
         app.netease.artistSongs(target.id, limit, offset) else json.decodeFromJsonElement(qq("artist", "/songs?limit=$limit&offset=$offset"))
-    private suspend fun artistAlbums(offset: Int, limit: Int): NeteaseAlbumList = if (target.source == Source.Netease)
-        app.netease.artistAlbums(target.id, limit, offset) else json.decodeFromJsonElement(qq("artist", "/albums?limit=$limit&offset=$offset"))
+    private suspend fun artistAlbums(offset: Int, limit: Int, artistId: String = target.id): NeteaseAlbumList = if (target.source == Source.Netease)
+        app.netease.artistAlbums(artistId, limit, offset) else json.decodeFromJsonElement(app.qq.artistAlbums(artistId, limit, offset))
     private suspend fun playlist(offset: Int, limit: Int): NeteasePlaylistPage = if (target.source == Source.Netease)
         app.netease.playlist(target.id, limit, offset) else json.decodeFromJsonElement(qq("playlist", "?limit=$limit&offset=$offset"))
 
