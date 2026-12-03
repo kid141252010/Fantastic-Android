@@ -4,6 +4,8 @@ import android.util.Log
 import io.github.kid141252010.fantastic.FantasticApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
@@ -28,6 +30,65 @@ private val libraryAlbumJson = Json { ignoreUnknownKeys = true; coerceInputValue
 
 internal fun LibraryAlbumMetadata.matchesAlbum(source: Source, albumId: String, country: String?): Boolean =
     this.source == source && this.albumId == albumId && (source != Source.Apple || country != null && this.country == country)
+
+private fun LibraryAlbumMetadata.needsQqAlbumOrder(): Boolean =
+    source == Source.QQ && tracks.any { it.trackNumber <= 0 || it.discNumber <= 0 }
+
+/** Album lists omit QQ order metadata; only matching song details supply disc/track numbers. */
+internal suspend fun FantasticApp.qqAlbumTracks(album: NeteaseAlbum, songs: JsonArray): List<Track> {
+    val artist = album.artists.joinToString(" / ") { it.name }
+    val tracks = songs.asSequence().map { libraryAlbumJson.decodeFromJsonElement<QqSong>(it).toTrack() }
+        .filter { it.albumId.isBlank() || it.albumId == album.mid }.map { song ->
+            song.copy(albumId = album.mid, album = song.album.ifBlank { album.name },
+                artist = song.artist.ifBlank { artist }, albumArtist = song.albumArtist.ifBlank { artist },
+                artworkTemplate = song.artworkTemplate?.takeIf { it.isNotBlank() } ?: album.cover.ifBlank { null })
+        }.toList()
+    return completeQqAlbumOrder(album.mid, tracks)
+}
+
+private fun Track.fillQqAlbumOrder(reference: Track): Track {
+    val disc = discNumber.takeIf { it > 0 } ?: reference.discNumber
+    val number = trackNumber.takeIf { it > 0 } ?: reference.trackNumber
+    return if (disc == discNumber && number == trackNumber) this else copy(discNumber = disc, trackNumber = number)
+}
+
+private suspend fun FantasticApp.completeQqAlbumOrder(albumId: String, tracks: List<Track>): List<Track> {
+    if (tracks.none { it.trackNumber <= 0 || it.discNumber <= 0 }) return tracks
+    val state = library.snapshot.first { !it.loading }
+    val references = HashMap<String, Track>()
+    fun rememberOrder(track: Track) {
+        if (track.source != Source.QQ || track.albumId != albumId || track.trackNumber <= 0 && track.discNumber <= 0) return
+        val old = references[track.id]
+        references[track.id] = old?.fillQqAlbumOrder(track) ?: track
+    }
+    state.albumMetadata.firstOrNull { it.source == Source.QQ && it.albumId == albumId }?.tracks?.forEach(::rememberOrder)
+    state.items.forEach { entry ->
+        if (entry.hit.source == Source.QQ) {
+            if (entry.hit.kind == "song") entry.hit.track?.let(::rememberOrder)
+            else if (entry.hit.kind == "album" && entry.hit.id == albumId) entry.albumTracks.forEach(::rememberOrder)
+        }
+    }
+    val resolved = tracks.toMutableList()
+    for (index in resolved.indices) references[resolved[index].id]?.let { resolved[index] = resolved[index].fillQqAlbumOrder(it) }
+    if (resolved.none { it.trackNumber <= 0 || it.discNumber <= 0 }) return resolved
+    // A fixed worker count bounds both requests and coroutines for large albums.
+    coroutineScope {
+        repeat(minOf(4, resolved.size)) { worker ->
+            launch {
+                for (index in worker until resolved.size step 4) {
+                    val track = resolved[index]
+                    if (track.trackNumber > 0 && track.discNumber > 0) continue
+                    val details = qq.songTrack(track.id)
+                    require(details.id == track.id && details.source == Source.QQ && details.albumId == albumId) {
+                        BackendText.albumSongInvalid
+                    }
+                    resolved[index] = track.fillQqAlbumOrder(details)
+                }
+            }
+        }
+    }
+    return resolved
+}
 
 private fun FantasticApp.albumRequestCountry(source: Source, country: String?): String? = if (source == Source.Apple) {
     country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry()
@@ -92,12 +153,8 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
         val album = libraryAlbumJson.decodeFromJsonElement<NeteaseAlbum>(response.getValue("album"))
         require(album.mid == albumId) { BackendText.albumWrong }
         val artist = album.artists.joinToString(" / ") { it.name }
-        val songs = (response["songs"] as? JsonArray).orEmpty().map { libraryAlbumJson.decodeFromJsonElement<QqSong>(it).toTrack() }
-        val tracks = songs.filter { it.albumId.isBlank() || it.albumId == albumId }.map { song ->
-            song.copy(albumId = albumId, album = song.album.ifBlank { album.name },
-                artist = song.artist.ifBlank { artist }, albumArtist = song.albumArtist.ifBlank { artist },
-                artworkTemplate = song.artworkTemplate?.takeIf { it.isNotBlank() } ?: album.cover.ifBlank { null })
-        }
+        val songs = (response["songs"] as? JsonArray) ?: throw IllegalArgumentException(BackendText.qqResponseInvalid)
+        val tracks = qqAlbumTracks(album, songs)
         LibraryAlbumMetadata(source, albumId, artist, tracks, album.size.libraryTrackCount(songs.size),
             artists = albumArtistHits(source, album.artists))
     }
@@ -128,9 +185,11 @@ internal suspend fun FantasticApp.libraryAlbumMetadata(source: Source, albumId: 
         var loaded: LibraryAlbumMetadata
         do {
             val state = library.snapshot.first { !it.loading }
-            state.albumMetadata.firstOrNull { it.matchesAlbum(source, albumId, requestCountry) }?.let { return@withLock it }
+            val cached = state.albumMetadata.firstOrNull { it.matchesAlbum(source, albumId, requestCountry) }
+            if (cached != null && !cached.needsQqAlbumOrder()) return@withLock cached
             expectedRevision = state.albumMetadataRevision(source, albumId)
-            loaded = loadLibraryAlbumMetadata(source, albumId, requestCountry)
+            loaded = if (cached != null) cached.copy(tracks = completeQqAlbumOrder(albumId, cached.tracks))
+                else loadLibraryAlbumMetadata(source, albumId, requestCountry)
             if (library.recordAlbumMetadata(loaded, expectedRevision)) {
                 library.snapshot.first { current ->
                     current.albumMetadataRevision(source, albumId) != expectedRevision || current.albumMetadata.any {
