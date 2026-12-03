@@ -12,9 +12,9 @@ internal object LyricLineBreakEngine {
     internal data class RowRange(val start: Int, val endExclusive: Int)
 
     /**
-     * Wraps paragraph text at Unicode line-break opportunities. If a single unbreakable run is
-     * wider than the row, extended grapheme boundaries are used only as an emergency fallback.
-     * A one-word final row is rebalanced with the preceding row when both rows still fit.
+     * Wraps at Unicode line-break opportunities, balancing all rows by measured width. If a
+     * single unbreakable run exceeds the row, extended grapheme boundaries are the emergency
+     * fallback. A one-word final row is rebalanced only when this does not create a new orphan.
      */
     fun wrap(text: CharSequence, paint: TextPaint, width: Int): CharSequence {
         if (text.isEmpty() || width <= 0) return text
@@ -154,6 +154,7 @@ internal object LyricLineBreakEngine {
         return offsets.toIntArray()
     }
 
+    /** Minimizes total squared row slack while preserving legal breaks and avoiding a new orphan. */
     private fun chooseEnds(
         itemCount: Int,
         available: Float,
@@ -161,24 +162,47 @@ internal object LyricLineBreakEngine {
         wordCount: (Int, Int) -> Int,
     ): IntArray {
         if (itemCount == 0) return intArrayOf()
-        val ends = ArrayList<Int>()
-        var start = 0
-        while (start < itemCount) {
-            var end = start + 1
-            var lastFit = start
-            while (end <= itemCount && measure(start, end) <= available) {
-                lastFit = end
-                end++
+        val costs = DoubleArray(itemCount + 1) { Double.POSITIVE_INFINITY }
+        val rowCounts = IntArray(itemCount + 1) { Int.MAX_VALUE }
+        val previous = IntArray(itemCount + 1) { -1 }
+        costs[0] = 0.0
+        rowCounts[0] = 0
+
+        for (end in 1..itemCount) {
+            for (start in end - 1 downTo 0) {
+                val width = measure(start, end)
+                if (width > available && start < end - 1) break
+                val prefixCost = costs[start]
+                if (!prefixCost.isFinite()) continue
+
+                val slack = (available - width).coerceAtLeast(0f).toDouble()
+                val candidateCost = prefixCost + slack * slack
+                val candidateRows = rowCounts[start] + 1
+                if (candidateCost < costs[end] ||
+                    (candidateCost == costs[end] &&
+                        (candidateRows < rowCounts[end] ||
+                            (candidateRows == rowCounts[end] && start < previous[end]))
+                    )
+                ) {
+                    costs[end] = candidateCost
+                    rowCounts[end] = candidateRows
+                    previous[end] = start
+                }
             }
-            if (lastFit == start) lastFit = start + 1
-            ends += lastFit
-            start = lastFit
         }
 
-        if (ends.size >= 2) {
-            val finalStart = ends[ends.lastIndex - 1]
+        val reversedEnds = ArrayList<Int>(rowCounts[itemCount])
+        var end = itemCount
+        while (end > 0) {
+            reversedEnds += end
+            end = previous[end]
+        }
+        reversedEnds.reverse()
+
+        if (reversedEnds.size >= 2) {
+            val finalStart = reversedEnds[reversedEnds.lastIndex - 1]
             if (wordCount(finalStart, itemCount) == 1) {
-                val previousStart = if (ends.size == 2) 0 else ends[ends.lastIndex - 2]
+                val previousStart = if (reversedEnds.size == 2) 0 else reversedEnds[reversedEnds.lastIndex - 2]
                 val previousWordCount = wordCount(previousStart, finalStart)
                 var bestSplit = -1
                 var bestRaggedness = Double.POSITIVE_INFINITY
@@ -199,10 +223,10 @@ internal object LyricLineBreakEngine {
                         bestSplit = split
                     }
                 }
-                if (bestSplit >= 0) ends[ends.lastIndex - 1] = bestSplit
+                if (bestSplit >= 0) reversedEnds[reversedEnds.lastIndex - 1] = bestSplit
             }
         }
-        return ends.toIntArray()
+        return reversedEnds.toIntArray()
     }
 
     private fun desiredWidth(text: CharSequence, paint: TextPaint, start: Int, end: Int): Float =
