@@ -390,7 +390,8 @@ class MusicLibrary(context: Context) {
                 val key = albumMetadataKey(clean)
                 val old = state.albumMetadata.firstOrNull { albumMetadataKey(it) == key }
                 val updated = if (clean.artists == null) clean.copy(artists = old?.artists) else clean
-                val next = state.copy(albumMetadata = boundedAlbumMetadata(state.albumMetadata.filterNot { albumMetadataKey(it) == key } + updated))
+                val next = repairSongOrderFromReferences(state.copy(
+                    albumMetadata = boundedAlbumMetadata(state.albumMetadata.filterNot { albumMetadataKey(it) == key } + updated)), updated.tracks)
                 result.complete(next.albumMetadata.any { albumMetadataKey(it) == key })
                 next
             } catch (error: Exception) {

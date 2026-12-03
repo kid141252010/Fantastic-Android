@@ -110,8 +110,8 @@ data class QqSong(
             } }
         },
         albumArtist = albumArtist,
-        discNumber = (meta?.disc ?: discNumber).coerceAtLeast(0),
-        trackNumber = (meta?.trackNumber ?: trackNumber).coerceAtLeast(0),
+        discNumber = (meta?.disc?.takeIf { it > 0 } ?: discNumber).coerceAtLeast(0),
+        trackNumber = (meta?.trackNumber?.takeIf { it > 0 } ?: trackNumber).coerceAtLeast(0),
     )
 }
 
