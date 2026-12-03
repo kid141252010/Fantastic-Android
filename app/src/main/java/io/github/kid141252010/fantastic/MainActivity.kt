@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as FantasticApp
         AppText.refresh(app)
+        app.onAppLanguageChanged()
         // 播放通知需要这个权限（Android 13+），拒绝了也能播放，只是没有通知栏控件。
         if (Build.VERSION.SDK_INT >= 33) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -365,10 +365,10 @@ private fun voice(
     )
 }
 
-private fun chineseScript(language: String): String {
+internal fun chineseLyricScript(language: String): String {
     val parts = normalizedLanguage(language).split('-')
     if (parts.first() != "zh") return ""
-    return parts.firstOrNull(script::matches) ?: when (parts.firstOrNull { it.length == 2 }) {
+    return parts.firstOrNull(script::matches) ?: when (parts.drop(1).firstOrNull { it.length == 2 }) {
         "cn", "sg" -> "hans"
         "tw", "hk", "mo" -> "hant"
         else -> ""
@@ -400,10 +400,13 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
     val (replacements, translations) = translationNodes.partition { it.attr("type") == "replacement" }
     val translation = LocalizedRecords(chooseLanguage(translations, preferred))
-    val replacement = LocalizedRecords(chooseLanguage(replacements, preferred))
+    val replacement = LocalizedRecords(chooseLanguage(replacements.filter {
+        val language = normalizedLanguage(it.attr("lang", XML_NS))
+        language.isEmpty() || language.substringBefore('-') == preferred.firstOrNull()
+    }, preferred))
     val pronunciation = LocalizedRecords(chooseLanguage(metadata?.first("transliterations")?.elements("transliteration").orEmpty(), preferred))
-    val wantedScript = chineseScript(preferredLanguage)
-    val replacementScript = chineseScript(replacement.metadata.language)
+    val wantedScript = chineseLyricScript(preferredLanguage)
+    val replacementScript = chineseLyricScript(replacement.metadata.language)
     val allowReplacement = wantedScript.isEmpty() || replacementScript.isEmpty() || wantedScript == replacementScript
 
     val audioOffsets = LinkedHashMap<String, Long>()
@@ -418,6 +421,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
 
     val lines = ArrayList<ParsedLine>()
+    val declaredLanguage = root.attr("lang", XML_NS)
+    val bodyLanguage = body.attr("lang", XML_NS, declaredLanguage)
+    val primaryLanguages = LinkedHashSet<String>()
     val inferredWordTiming = ArrayList<Boolean>()
     val sections = body.elements("div").mapIndexed { sectionIndex, section ->
         val sectionBegin = parseTime(section.attr("begin", fallback = "0"))
@@ -435,6 +441,8 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
             val backgroundNode = paragraph.elements("span").firstOrNull { it.role == "x-bg" }
             var mainTimingNode = paragraph
             var backgroundTimingNode = backgroundNode
+            var mainLanguage = paragraph.attr("lang", XML_NS, section.attr("lang", XML_NS, bodyLanguage))
+            var backgroundLanguage = backgroundNode?.attr("lang", XML_NS, mainLanguage).orEmpty()
             val backgroundTranslations = translationNode?.elements("span")?.filter { it.role == "x-bg" }.orEmpty()
             val background = voice(
                 backgroundNode,
@@ -454,10 +462,12 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 main.text = node.textWithoutRoles()
                 main.tokens = node.wordSpans(begin, end)
                 mainTimingNode = node
+                mainLanguage = node.attr("lang", XML_NS, replacement.metadata.language)
                 node.elements("span").firstOrNull { it.role == "x-bg" }?.let {
                     background.text = it.textWithoutRoles()
                     background.tokens = it.wordSpans(begin, end)
                     backgroundTimingNode = it
+                    backgroundLanguage = it.attr("lang", XML_NS, mainLanguage)
                 }
             }
             background.text = unwrapBackingText(background.text)
@@ -474,6 +484,8 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     }
                 }
             }
+            if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
+            if (background.text.isNotBlank()) primaryLanguages.add(backgroundLanguage)
             inferredWordTiming.add(
                 mainTimingNode.hasInferredWordTiming(begin, end) ||
                     backgroundTimingNode.hasInferredWordTiming(begin, end),
@@ -497,8 +509,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
         audioOffsets = audioOffsets,
         translation = translation.metadata,
         pronunciation = pronunciation.metadata,
-        language = root.attr("lang", XML_NS, "en"),
+        language = declaredLanguage,
         authors = head?.elements("meta")?.filter { it.attr("key") == "ttmlAuthorGithubLogin" }?.map { it.attr("value") }.orEmpty(),
+        primaryLanguages = primaryLanguages.toList(),
     )
 }
 

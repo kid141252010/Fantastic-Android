@@ -173,17 +173,12 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("showLibrarySources", true)
         set(value) = sp.edit { putBoolean("showLibrarySources", value) }
 
-    internal var appleLyricsOptions: AppleLyricsOptions
-        get() {
-            val defaults = AppleLyricsOptions.DEFAULT
-            return AppleLyricsOptions(
-                sp.getString("appleLyricsLanguage", null)?.takeIf(::isValidAppleLyricsTag) ?: defaults.language,
-                sp.getString("appleLyricsScript", null)?.takeIf(::isValidAppleLyricsTag) ?: defaults.script,
-            )
-        }
+    internal var appleLyricsScript: String
+        get() = sp.getString("appleLyricsScript", null)?.takeIf(::isValidAppleLyricsTag)
+            ?: AppleLyricsOptions.DEFAULT.script
         set(value) = sp.edit {
-            putString("appleLyricsLanguage", value.language)
-            putString("appleLyricsScript", value.script)
+            remove("appleLyricsLanguage")
+            putString("appleLyricsScript", value)
         }
 
 

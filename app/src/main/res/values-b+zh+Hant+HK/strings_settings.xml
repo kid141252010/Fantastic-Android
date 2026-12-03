@@ -39,7 +39,9 @@
     <string name="settings_sources_summary">在資料庫的專輯和歌曲中顯示 Apple Music、QQ 音樂或網易雲音樂</string>
     <string name="settings_playback">播放</string>
     <string name="settings_downloads">下載</string>
+    <string name="app_language_tag">zh-Hant-HK</string>
     <string name="settings_lyrics_language">Apple Music 歌詞語言</string>
+    <string name="settings_lyrics_language_follow_app">跟隨App語言（%1$s）</string>
     <string name="settings_lyrics_script">Apple Music 音譯文字（script）</string>
     <string name="settings_diagnostics">診斷</string>
     <string name="settings_no_playback">尚未播放過歌曲</string>

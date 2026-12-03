@@ -177,10 +177,15 @@ internal object BackendText {
     fun lyricParallelRequest(options: String) = AppText.get(R.string.backend_lyric_parallel_request, options)
     fun lyricRequest(source: String, options: String, fallback: String) = AppText.get(R.string.backend_lyric_request, source, options, fallback)
     fun lyricParseTiming(source: String, elapsed: Long, fallback: String) = AppText.get(R.string.backend_lyric_parse_timing, source, elapsed, fallback)
-    val lyricAmllFallbackMissing get() = AppText.get(R.string.backend_lyric_amll_fallback_missing)
-    fun lyricAmllFallbackError(stage: String, message: String) = AppText.get(R.string.backend_lyric_amll_fallback_error, stage, message)
-    fun lyricTiming(stage: String, requestElapsed: Long, parseElapsed: Long, fallback: String) =
-        AppText.get(R.string.backend_lyric_timing, stage, requestElapsed, parseElapsed, fallback)
+    fun lyricCommunityFallbackMissing(source: String) = AppText.get(R.string.backend_lyric_community_fallback_missing, source)
+    fun lyricCommunityFallbackError(source: String, stage: String, message: String) =
+        AppText.get(R.string.backend_lyric_community_fallback_error, source, stage, message)
+    fun lyricTiming(source: String, stage: String, requestElapsed: Long, parseElapsed: Long, fallback: String) =
+        AppText.get(R.string.backend_lyric_timing, source, stage, requestElapsed, parseElapsed, fallback)
+    fun lyricLanguageDetails(target: String, declared: String, primary: String, decision: String) =
+        AppText.get(R.string.backend_lyric_language_details, target, declared, primary, decision)
+    val lyricLanguageUnknown get() = AppText.get(R.string.backend_lyric_language_unknown)
+    val lyricLanguageMismatchKept get() = AppText.get(R.string.backend_lyric_language_mismatch_kept)
     fun lyricCacheNoResult(source: String) = AppText.get(R.string.backend_lyric_cache_no_result, source)
     fun lyricNoResult(source: String) = AppText.get(R.string.backend_lyric_no_result, source)
     fun lyricSuccess(source: String, requestElapsed: Long, parseElapsed: Long, totalElapsed: Long,
@@ -207,7 +212,7 @@ internal object BackendText {
     val appleCatalogPathInvalid get() = AppText.get(R.string.backend_apple_catalog_path_invalid)
     val appleStorefrontInvalid get() = AppText.get(R.string.backend_apple_storefront_invalid)
     val appleResourceIdInvalid get() = AppText.get(R.string.backend_apple_resource_id_invalid)
-    val amllLyricsNotObject get() = AppText.get(R.string.backend_amll_lyrics_not_object)
+    fun communityLyricsNotObject(source: String) = AppText.get(R.string.backend_community_lyrics_not_object, source)
     val qqCreditsResponseInvalid get() = AppText.get(R.string.backend_qq_credits_response_invalid)
     val qqMediaIdInvalid get() = AppText.get(R.string.backend_qq_media_id_invalid)
     val libraryFileTooLarge get() = AppText.get(R.string.backend_library_file_too_large)
@@ -217,9 +222,9 @@ internal object BackendText {
     val libraryNewerVersion get() = AppText.get(R.string.backend_library_newer_version)
     fun appleHttpCode(code: Int) = AppText.get(R.string.backend_apple_http_code, code)
     fun appleHttpMessage(code: Int, message: String) = AppText.get(R.string.backend_apple_http_message, code, message)
-    fun amllHttpFailed(code: Int) = AppText.get(R.string.backend_amll_http_failed, code)
+    fun communityHttpFailed(source: String, code: Int) = AppText.get(R.string.backend_community_http_failed, source, code)
     fun libraryArrayInvalid(field: String) = AppText.get(R.string.backend_library_array_invalid, field)
-    val amllLyricsJsonInvalid get() = AppText.get(R.string.backend_amll_lyrics_json_invalid)
+    fun communityLyricsJsonInvalid(source: String) = AppText.get(R.string.backend_community_lyrics_json_invalid, source)
     val lyricsHostInvalid get() = AppText.get(R.string.backend_lyrics_host_invalid)
     val lyricsHostJsonInvalid get() = AppText.get(R.string.backend_lyrics_host_json_invalid)
     val lyricsHostNotObject get() = AppText.get(R.string.backend_lyrics_host_not_object)

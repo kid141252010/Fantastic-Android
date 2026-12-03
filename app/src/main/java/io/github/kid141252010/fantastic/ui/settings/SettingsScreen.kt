@@ -113,11 +113,8 @@ fun SettingsScreen(
     var appleTransition by remember { mutableStateOf(prefs.appleTransition) }
     var appleCrossfade by remember { mutableStateOf(prefs.appleCrossfade) }
     var playbackCacheLimit by remember { mutableStateOf(prefs.playbackCacheLimit) }
-    val initialLyricsOptions = remember { prefs.appleLyricsOptions }
     val defaultLyricsOptions = AppleLyricsOptions.DEFAULT
-    var appleLyricsLanguage by remember { mutableStateOf(initialLyricsOptions.language) }
-    var appleLyricsScript by remember { mutableStateOf(initialLyricsOptions.script) }
-    var lyricsLanguageError by remember { mutableStateOf(false) }
+    var appleLyricsScript by remember { mutableStateOf(prefs.appleLyricsScript) }
     var lyricsScriptError by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -396,28 +393,9 @@ fun SettingsScreen(
                         ) {
                             prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
                         }
-                        OutlinedTextField(
-                            value = appleLyricsLanguage,
-                            onValueChange = {
-                                appleLyricsLanguage = it
-                                val language = it.trim().ifEmpty { defaultLyricsOptions.language }
-                                lyricsLanguageError = !isValidAppleLyricsTag(language)
-                                if (!lyricsLanguageError) {
-                                    val options = prefs.appleLyricsOptions.copy(language = language)
-                                    if (options != prefs.appleLyricsOptions) {
-                                        prefs.appleLyricsOptions = options
-                                        lyrics.onAppleLyricsOptionsChanged()
-                                    }
-                                }
-                            },
-                            label = { Text(AppText.get(R.string.settings_lyrics_language)) },
-                            singleLine = true,
-                            placeholder = { Text(defaultLyricsOptions.language) },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                            isError = lyricsLanguageError,
-                            supportingText = if (lyricsLanguageError) {
-                                { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.language)) }
-                            } else null,
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyrics_language),
+                            summary = AppText.get(R.string.settings_lyrics_language_follow_app, AppLanguages.effective(context).tag),
                         )
                         OutlinedTextField(
                             value = appleLyricsScript,
@@ -426,10 +404,9 @@ fun SettingsScreen(
                                 val script = it.trim().ifEmpty { defaultLyricsOptions.script }
                                 lyricsScriptError = !isValidAppleLyricsTag(script)
                                 if (!lyricsScriptError) {
-                                    val options = prefs.appleLyricsOptions.copy(script = script)
-                                    if (options != prefs.appleLyricsOptions) {
-                                        prefs.appleLyricsOptions = options
-                                        lyrics.onAppleLyricsOptionsChanged()
+                                    if (script != prefs.appleLyricsScript) {
+                                        prefs.appleLyricsScript = script
+                                        lyrics.onAppleLyricsScriptChanged()
                                     }
                                 }
                             },

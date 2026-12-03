@@ -39,7 +39,9 @@
     <string name="settings_sources_summary">Show Apple Music, QQ Music, or NetEase Cloud Music for library albums and songs</string>
     <string name="settings_playback">Playback</string>
     <string name="settings_downloads">Downloads</string>
+    <string name="app_language_tag">en-US</string>
     <string name="settings_lyrics_language">Apple Music Lyrics Language</string>
+    <string name="settings_lyrics_language_follow_app">Follows app language (%1$s)</string>
     <string name="settings_lyrics_script">Apple Music Transliteration Script</string>
     <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_no_playback">No songs have been played yet.</string>

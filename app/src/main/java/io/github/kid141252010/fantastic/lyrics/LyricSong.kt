@@ -12,6 +12,8 @@ internal data class LyricSong(
     val audioOffsets: Map<String, Long> = emptyMap(),
     val translationAutomatic: Boolean = false,
     val pronunciationAutomatic: Boolean = false,
+    val declaredLanguage: String = "",
+    val primaryLanguages: List<String> = emptyList(),
 )
 
 @Serializable

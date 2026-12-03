@@ -69,6 +69,7 @@ internal class ParsedSong(
     val pronunciation: ParsedAnnotation? = null,
     val language: String = "",
     val authors: List<String> = emptyList(),
+    val primaryLanguages: List<String> = emptyList(),
 )
 
 // Match ECMAScript whitespace, including BOM and excluding NEL and U+0085-like controls.
@@ -187,6 +188,8 @@ internal suspend fun ParsedSong.toLyricSong(): LyricSong {
         audioOffsets = audioOffsets,
         translationAutomatic = translation?.automatic == true,
         pronunciationAutomatic = pronunciation?.automatic == true,
+        declaredLanguage = language,
+        primaryLanguages = primaryLanguages,
     )
 }
 

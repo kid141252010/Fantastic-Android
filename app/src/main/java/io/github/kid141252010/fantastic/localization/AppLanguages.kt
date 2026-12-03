@@ -16,7 +16,7 @@ internal enum class AppLanguage(val tag: String, val nativeName: String) {
     AmericanEnglish("en-US", "English (United States)"),
 }
 
-/** UI language only: never changes the catalog storefront or lyric language preferences. */
+/** Application language for UI and lyric localization; never changes the catalog storefront. */
 internal object AppLanguages {
     private const val PREFERENCES = "fantastic"
     private const val LANGUAGE_KEY = "appLanguage"
@@ -41,6 +41,12 @@ internal object AppLanguages {
             context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(LANGUAGE_KEY, "").orEmpty()
         }
         return AppLanguage.entries.firstOrNull { it.tag.equals(tag, ignoreCase = true) } ?: AppLanguage.System
+    }
+
+    /** Resolve through the same resource selection as the UI, including system-language fallback. */
+    fun effective(context: Context): AppLanguage {
+        val tag = wrap(context).resources.getString(R.string.app_language_tag)
+        return AppLanguage.entries.first { it.tag == tag }
     }
 
     fun wrap(context: Context): Context {

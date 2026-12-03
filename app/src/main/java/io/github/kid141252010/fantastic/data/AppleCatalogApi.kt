@@ -62,7 +62,7 @@ class AppleCatalogApi(
     private val lyricsClient: OkHttpClient = api.client.newBuilder()
         .readTimeout(api.client.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
         .build()
-    @Volatile private var amllEndpoint: Pair<String, HttpUrl>? = null
+    @Volatile private var communityEndpoint: Pair<String, CommunityLyricsEndpoint>? = null
 
     enum class Entity(val route: String) {
         Song("songs"), Album("albums"), Artist("artists"), Playlist("playlists"),
@@ -428,24 +428,24 @@ class AppleCatalogApi(
         return entries
     }
 
-    /** AMLL provenance only; the native lyric surface continues to render the returned TTML. */
-    suspend fun amllSongTtml(id: String): String? {
+    /** Community TTML; a configured private endpoint is distinct from the public AMLL service. */
+    internal suspend fun communitySongTtml(id: String, endpoint: CommunityLyricsEndpoint): String? {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
-        val url = amllLyricsEndpoint().newBuilder().addQueryParameter("appleMusicId", id).build()
+        val url = endpoint.url.newBuilder().addQueryParameter("appleMusicId", id).build()
         val response = fetch(url, lyricsClient)
         if (response.code == 404 || response.code == 204) return null
-        if (response.code !in 200..299) throw IOException(BackendText.amllHttpFailed(response.code))
+        if (response.code !in 200..299) throw IOException(BackendText.communityHttpFailed(endpoint.source, response.code))
         val body = try {
             json.parseToJsonElement(response.body) as? JsonObject
         } catch (error: SerializationException) {
-            throw IOException(BackendText.amllLyricsJsonInvalid, error)
-        } ?: throw IOException(BackendText.amllLyricsNotObject)
+            throw IOException(BackendText.communityLyricsJsonInvalid(endpoint.source), error)
+        } ?: throw IOException(BackendText.communityLyricsNotObject(endpoint.source))
         return (body["data"] as? JsonObject)?.text("lyrics")?.takeIf { it.isNotBlank() }
     }
 
-    private suspend fun amllLyricsEndpoint(): HttpUrl {
+    internal suspend fun communityLyricsEndpoint(): CommunityLyricsEndpoint {
         val hostUrl = api.url("/assets/host.js")
-        amllEndpoint?.let { (server, endpoint) -> if (server == hostUrl) return endpoint }
+        communityEndpoint?.let { (server, endpoint) -> if (server == hostUrl) return endpoint }
         val response = fetch(hostUrl.toHttpUrl(), lyricsClient)
         if (response.code !in 200..299) throw httpFailure(response)
         val config = HOST_CONFIG.find(response.body)?.groupValues?.get(1)
@@ -455,9 +455,12 @@ class AppleCatalogApi(
         } catch (error: SerializationException) {
             throw IOException(BackendText.lyricsHostJsonInvalid, error)
         } ?: throw IOException(BackendText.lyricsHostNotObject)
-        val base = host.text("amllApi")?.takeIf { it.isNotBlank() } ?: "https://api.amll.dev"
-        val endpoint = base.toHttpUrl().newBuilder().addPathSegments("v1/lyrics/get").build()
-        amllEndpoint = hostUrl to endpoint
+        val base = (host.text("amllApi")?.takeIf { it.isNotBlank() } ?: "https://api.amll.dev").toHttpUrl()
+        val endpoint = CommunityLyricsEndpoint(
+            source = if (base.host == "api.amll.dev") "AMLL" else "1412",
+            url = base.newBuilder().addPathSegments("v1/lyrics/get").build(),
+        )
+        communityEndpoint = hostUrl to endpoint
         return endpoint
     }
 
@@ -876,6 +879,8 @@ data class AppleStorefront(
     val supportedLanguageTags: List<String>,
     val defaultLanguageTag: String,
 )
+
+internal data class CommunityLyricsEndpoint(val source: String, val url: HttpUrl)
 
 data class AppleLyricsOptions(val language: String = "zh-Hans-CN", val script: String = "zh-Latn") {
     companion object {

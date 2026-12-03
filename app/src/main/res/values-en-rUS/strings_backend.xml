@@ -142,12 +142,15 @@
     <string name="backend_lyric_stage_parse">Parse</string>
     <string name="backend_lyric_stage_complete">Complete</string>
     <string name="backend_lyric_cache_hit">Source=%1$s Stage=Lyric cache hit (%2$d lines); refreshing from network</string>
-    <string name="backend_lyric_parallel_request">Source=amll,apple Stage=Request Mode=parallel%1$s</string>
+    <string name="backend_lyric_parallel_request">Stage=Request Mode=community and Apple in parallel%1$s</string>
     <string name="backend_lyric_request">Source=%1$s Stage=Request%2$s%3$s</string>
     <string name="backend_lyric_parse_timing">Source=%1$s Stage=Parse Request time=%2$dms%3$s</string>
-    <string name="backend_lyric_amll_fallback_missing">AMLL fallback=Not indexed or no valid lyrics</string>
-    <string name="backend_lyric_amll_fallback_error"> AMLL fallback=%1$s failed: %2$s</string>
-    <string name="backend_lyric_timing">Source=amll Stage=%1$s Request time=%2$dms Parse time=%3$dms%4$s</string>
+    <string name="backend_lyric_community_fallback_missing">%1$s fallback=Not indexed or no valid lyrics</string>
+    <string name="backend_lyric_community_fallback_error"> %1$s fallback=%2$s failed: %3$s</string>
+    <string name="backend_lyric_timing">Source=%1$s Stage=%2$s Request time=%3$dms Parse time=%4$dms%5$s</string>
+    <string name="backend_lyric_language_details"> Target language=%1$s Declared primary language=%2$s Effective primary languages=%3$s%4$s</string>
+    <string name="backend_lyric_language_unknown">Unknown</string>
+    <string name="backend_lyric_language_mismatch_kept"> Chinese script mismatch: keeping usable community lyrics without switching to AM</string>
     <string name="backend_lyric_cache_no_result">Source=%1$s Stage=Complete Latest request had no lyrics; keeping cache</string>
     <string name="backend_lyric_no_result">Source=%1$s Stage=Complete Latest request had no lyrics</string>
     <string name="backend_lyric_success_details">Source=%1$s Stage=Complete Request=%2$dms Parse=%3$dms Total=%4$dms %5$d lines, %6$d characters%7$s</string>
@@ -222,8 +225,8 @@
     <string name="backend_apple_resource_id_invalid">Apple Music resource ID is invalid</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d: %2$s</string>
-    <string name="backend_amll_http_failed">AMLL HTTP %1$d</string>
-    <string name="backend_amll_lyrics_not_object">AMLL lyrics response is invalid</string>
+    <string name="backend_community_http_failed">%1$s HTTP %2$d</string>
+    <string name="backend_community_lyrics_not_object">%1$s lyrics response is invalid</string>
     <string name="backend_qq_credits_response_invalid">QQ song credits response is invalid</string>
     <string name="backend_qq_media_id_invalid">QQ media ID is invalid</string>
     <string name="backend_library_file_too_large">Library file is too large</string>
@@ -232,7 +235,7 @@
     <string name="backend_library_version_invalid">Library version is invalid</string>
     <string name="backend_library_newer_version">Library file is from a newer version</string>
     <string name="backend_library_array_invalid">Library field %1$s is not an array</string>
-    <string name="backend_amll_lyrics_json_invalid">AMLL lyrics response is not valid JSON</string>
+    <string name="backend_community_lyrics_json_invalid">%1$s lyrics response is not valid JSON</string>
     <string name="backend_audio_range_unsupported">The source does not support verifiable range reads</string>
     <string name="backend_audio_changed">The audio source changed and must be reloaded</string>
     <string name="backend_audio_redirect_untrusted">The audio redirect address is not trusted</string>
