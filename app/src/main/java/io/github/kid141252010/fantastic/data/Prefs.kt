@@ -188,9 +188,6 @@ class Prefs(context: Context) {
 
         val QQ_QUALITIES = listOf(
             QualityOption("RS", R.string.quality_hires_flac), QualityOption("SQ", R.string.quality_lossless_flac),
-            QualityOption("RA360", R.string.quality_360), QualityOption("DTS", R.string.quality_dts), QualityOption("DTSX", R.string.quality_dtsx),
-            QualityOption("DAEAC3", R.string.quality_eac3_joc), QualityOption("DA", R.string.quality_ac4_atmos),
-            QualityOption("DA448", R.string.quality_ac4_448), QualityOption("DA1500", R.string.quality_ac4_1500),
             QualityOption("HQ", R.string.quality_mp3_320), QualityOption("AAC192", R.string.quality_aac_192), QualityOption("WEB", R.string.quality_aac_96), QualityOption("AAC48", R.string.quality_aac_48),
             QualityOption("OGG192", R.string.quality_vorbis_192), QualityOption("OGG96", R.string.quality_vorbis_96), QualityOption("MP3128", R.string.quality_mp3_128),
         )
