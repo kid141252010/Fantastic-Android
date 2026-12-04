@@ -101,7 +101,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val token: LyricToken, val main: StaticLayout, val reading: StaticLayout?,
         val ruby: List<RubyCell>, val baseCenter: Float, val mainOffset: Float,
         var width: Float, var gap: Float, var scale: Float, val offset: Int, val tokenIndex: Int,
-        val grouped: Boolean, val total: Int, var wrapped: Boolean = false,
+        val grouped: Boolean, val total: Int, val sourceEnd: Int, var wrapped: Boolean = false,
     )
 
     private class RubyCell(val token: LyricToken, val layout: StaticLayout)
@@ -801,7 +801,7 @@ internal class LyricInkView(context: Context) : View(context) {
             val gap = maxOf(mainAutoGap, if (paired) readingAutoGap else 0f)
             columns += SpanColumn(token, mainLayout, readingLayout, ruby, baseCenter, mainOffset,
                 minOf(width, available.toFloat()), gap,
-                (available / width).coerceAtMost(1f), offset, tokenIndex, tokenIndex != wordLast, wordTotal)
+                (available / width).coerceAtMost(1f), offset, tokenIndex, tokenIndex != wordLast, wordTotal, gapEnd)
             sourceOffset += token.text.length + if (token.spaceAfter) 1 else 0
             readingOffset += token.pronunciation.length
         }
@@ -814,13 +814,10 @@ internal class LyricInkView(context: Context) : View(context) {
             var groupEnd = groupStart + 1
             while (groupEnd < columns.size && columns[groupEnd - 1].grouped) groupEnd++
             var groupWidth = 0f
-            val groupText = StringBuilder()
             for (index in groupStart until groupEnd) {
                 val column = columns[index]
                 groupWidth += column.width
                 if (index + 1 < groupEnd) groupWidth += column.gap
-                groupText.append(column.token.text)
-                if (column.token.spaceAfter) groupText.append(' ')
             }
             if (groupWidth > available) {
                 val groupScale = available / groupWidth
@@ -839,11 +836,11 @@ internal class LyricInkView(context: Context) : View(context) {
             wrapColumns += LyricTextWrapEngine.Column(
                 width = groupWidth,
                 gapAfter = columns[groupEnd - 1].gap,
-                wordCount = LyricTextWrapEngine.wordCount(groupText),
+                endOffset = columns[groupEnd - 1].sourceEnd,
             )
             groupStart = groupEnd
         }
-        val rowPlan = LyricTextWrapEngine.planRows(wrapColumns, available.toFloat())
+        val rowPlan = LyricTextWrapEngine.planRows(wrapColumns, available.toFloat(), rawSource)
         val rowEnds = IntArray(rowPlan.size) { row -> groupEnds[rowPlan[row].endExclusive - 1] }
         var y = top
         var start = 0
@@ -854,6 +851,16 @@ internal class LyricInkView(context: Context) : View(context) {
             for (index in start until end) {
                 if (index > start) rowWidth += columns[index - 1].gap
                 rowWidth += columns[index].width
+            }
+            // A grapheme crossing source-token boundaries is still indivisible when it is over-wide.
+            if (rowWidth > available) {
+                val scale = available / rowWidth
+                for (index in start until end) {
+                    columns[index].width *= scale
+                    columns[index].scale *= scale
+                    if (index + 1 < end) columns[index].gap *= scale
+                }
+                rowWidth = available.toFloat()
             }
             val row = Array(end - start) { columns[start + it] }
             val levels = ByteArray(row.size) { bidi.getLevelAt(row[it].offset).toByte() }
@@ -1030,7 +1037,7 @@ internal class LyricInkView(context: Context) : View(context) {
             val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing && !agentName
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
             val layoutWidth = (available - badgeWidth).coerceAtLeast(1)
-            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth)
+            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth, spaced)
             val layout = textLayout(wrappedText, paint, layoutWidth,
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
