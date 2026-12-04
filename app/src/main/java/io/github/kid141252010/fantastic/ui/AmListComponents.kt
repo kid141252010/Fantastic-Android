@@ -232,16 +232,16 @@ internal fun AmCollectionHeader(
         if (subtitle.isNotBlank() || subtitleSource.isNotBlank()) {
             val subtitleText = remember(subtitle, subtitleSource, busy, onSubtitle) {
                 buildAnnotatedString {
+                    if (subtitleSource.isNotBlank()) {
+                        append(subtitleSource)
+                        if (subtitle.isNotBlank()) append(" · ")
+                    }
                     if (subtitle.isNotBlank()) {
                         if (onSubtitle != null && !busy) {
                             withLink(LinkAnnotation.Clickable(tag = "artist", linkInteractionListener = { onSubtitle() })) {
                                 append(subtitle)
                             }
                         } else append(subtitle)
-                    }
-                    if (subtitleSource.isNotBlank()) {
-                        if (subtitle.isNotBlank()) append(" · ")
-                        append(subtitleSource)
                     }
                 }
             }

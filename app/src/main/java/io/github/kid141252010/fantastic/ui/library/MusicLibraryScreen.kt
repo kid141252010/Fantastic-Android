@@ -1084,7 +1084,7 @@ private fun asTrack(hit: CatalogHit): Track {
 internal fun Source.librarySubtitle(subtitle: String, showSource: Boolean): String = when {
     !showSource -> subtitle
     subtitle.isBlank() -> libraryName()
-    else -> AppText.get(R.string.library_source_subtitle, subtitle, libraryName())
+    else -> AppText.get(R.string.library_source_subtitle, libraryName(), subtitle)
 }
 
 internal fun Source.libraryName(): String = AppText.get(when (this) {
