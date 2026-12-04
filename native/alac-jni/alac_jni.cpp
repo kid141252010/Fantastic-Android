@@ -20,6 +20,8 @@ struct DecoderContext {
     uint32_t sampleRate = 0;
     uint32_t bits = 0;
     uint32_t frameLength = 0;
+    std::vector<uint8_t> packet;
+    std::vector<uint8_t> nativeOutput;
     std::mutex mutex;
 };
 
@@ -31,10 +33,6 @@ std::shared_ptr<DecoderContext> findHandle(jlong handle) {
     std::lock_guard<std::mutex> lock(gHandlesMutex);
     const auto it = gHandles.find(handle);
     return it == gHandles.end() ? nullptr : it->second;
-}
-
-jbyteArray emptyArray(JNIEnv* env) {
-    return env->NewByteArray(0);
 }
 
 jlong open(JNIEnv* env, jobject, jbyteArray cookieArray) {
@@ -65,6 +63,12 @@ jlong open(JNIEnv* env, jobject, jbyteArray cookieArray) {
     context->sampleRate = config.sampleRate;
     context->bits = config.bitDepth;
     context->frameLength = config.frameLength;
+    const uint32_t nativeBytesPerSample = context->bits == 16 ? 2u :
+                                          (context->bits == 20 || context->bits == 24) ? 3u : 4u;
+    const uint64_t nativeCapacity64 = static_cast<uint64_t>(context->frameLength) *
+                                      context->channels * nativeBytesPerSample;
+    if (nativeCapacity64 > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) return 0;
+    if (context->bits != 16) context->nativeOutput.resize(static_cast<size_t>(nativeCapacity64));
 
     std::lock_guard<std::mutex> lock(gHandlesMutex);
     const jlong handle = gNextHandle++;
@@ -73,54 +77,44 @@ jlong open(JNIEnv* env, jobject, jbyteArray cookieArray) {
     return handle;
 }
 
-jbyteArray decode(JNIEnv* env, jobject, jlong handle, jbyteArray packetArray) {
+jint decodeInto(JNIEnv* env, jobject, jlong handle, jbyteArray packetArray, jobject outputBuffer) {
     const auto context = findHandle(handle);
-    if (context == nullptr || packetArray == nullptr) return emptyArray(env);
+    if (context == nullptr || packetArray == nullptr || outputBuffer == nullptr) return 0;
     const jsize packetLength = env->GetArrayLength(packetArray);
-    if (packetLength <= 0) return emptyArray(env);
+    if (packetLength <= 0) return 0;
 
-    std::vector<uint8_t> packet(static_cast<size_t>(packetLength));
-    env->GetByteArrayRegion(packetArray, 0, packetLength,
-                            reinterpret_cast<jbyte*>(packet.data()));
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return emptyArray(env);
-    }
-
-    const uint32_t nativeBytesPerSample = context->bits == 16 ? 2u :
-                                          (context->bits == 20 || context->bits == 24) ? 3u : 4u;
-    const uint64_t nativeCapacity64 = static_cast<uint64_t>(context->frameLength) *
-                                      context->channels * nativeBytesPerSample;
-    if (nativeCapacity64 > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) {
-        return emptyArray(env);
-    }
-    std::vector<uint8_t> nativeOutput(static_cast<size_t>(nativeCapacity64), 0);
+    auto* output = static_cast<uint8_t*>(env->GetDirectBufferAddress(outputBuffer));
+    const jlong outputCapacity = env->GetDirectBufferCapacity(outputBuffer);
+    const uint64_t requiredCapacity = static_cast<uint64_t>(context->frameLength) *
+                                      context->channels * (context->bits == 16 ? 2u : 4u);
+    if (output == nullptr || outputCapacity < 0 ||
+        requiredCapacity > static_cast<uint64_t>(outputCapacity)) return 0;
 
     std::lock_guard<std::mutex> lock(context->mutex);
+    context->packet.resize(static_cast<size_t>(packetLength));
+    env->GetByteArrayRegion(packetArray, 0, packetLength,
+                            reinterpret_cast<jbyte*>(context->packet.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return 0;
+    }
+
+    // PCM16 needs no conversion; higher depths retain the existing float32 representation.
+    uint8_t* nativeOutput = context->bits == 16 ? output : context->nativeOutput.data();
     BitBuffer bits;
-    BitBufferInit(&bits, packet.data(), static_cast<uint32_t>(packet.size()));
+    BitBufferInit(&bits, context->packet.data(), static_cast<uint32_t>(packetLength));
     uint32_t decodedSamples = context->frameLength;
-    if (context->decoder.Decode(&bits, nativeOutput.data(), context->frameLength,
+    if (context->decoder.Decode(&bits, nativeOutput, context->frameLength,
                                 context->channels, &decodedSamples) != ALAC_noErr ||
         decodedSamples == 0 || decodedSamples > context->frameLength) {
-        return emptyArray(env);
+        return 0;
     }
 
-    const uint64_t sampleCount64 = static_cast<uint64_t>(decodedSamples) * context->channels;
-    const uint64_t outputBytes64 = sampleCount64 * (context->bits == 16 ? 2u : 4u);
-    if (outputBytes64 > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) {
-        return emptyArray(env);
-    }
-    const jsize outputBytes = static_cast<jsize>(outputBytes64);
-    jbyteArray result = env->NewByteArray(outputBytes);
-    if (result == nullptr) return nullptr;
-
-    jbyte* output = env->GetByteArrayElements(result, nullptr);
-    if (output == nullptr) return nullptr;
-    if (context->bits == 16) {
-        std::memcpy(output, nativeOutput.data(), static_cast<size_t>(outputBytes));
-    } else {
-        for (size_t i = 0; i < static_cast<size_t>(sampleCount64); ++i) {
+    if (context->bits != 16) {
+        const size_t sampleCount = static_cast<size_t>(decodedSamples) * context->channels;
+        const float denominator = context->bits == 20 ? 524288.0f :
+                                  context->bits == 24 ? 8388608.0f : 2147483648.0f;
+        for (size_t i = 0; i < sampleCount; ++i) {
             int32_t value;
             if (context->bits == 20 || context->bits == 24) {
                 const size_t offset = i * 3;
@@ -131,16 +125,13 @@ jbyteArray decode(JNIEnv* env, jobject, jlong handle, jbyteArray packetArray) {
                 value = static_cast<int32_t>(packed);
                 if (context->bits == 20) value >>= 4;
             } else {
-                std::memcpy(&value, nativeOutput.data() + i * 4, sizeof(value));
+                std::memcpy(&value, nativeOutput + i * 4, sizeof(value));
             }
-            const float denominator = context->bits == 20 ? 524288.0f :
-                                      context->bits == 24 ? 8388608.0f : 2147483648.0f;
             const float normalized = static_cast<float>(value) / denominator;
             std::memcpy(output + i * sizeof(float), &normalized, sizeof(float));
         }
     }
-    env->ReleaseByteArrayElements(result, output, 0);
-    return result;
+    return static_cast<jint>(decodedSamples);
 }
 
 void close(JNIEnv*, jobject, jlong handle) {
@@ -171,10 +162,10 @@ Java_io_github_kid141252010_fantastic_playback_AlacDecoder_open(
     return open(env, receiver, cookie);
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_kid141252010_fantastic_playback_AlacDecoder_decode(
-    JNIEnv* env, jobject receiver, jlong handle, jbyteArray packet) {
-    return decode(env, receiver, handle, packet);
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_kid141252010_fantastic_playback_AlacDecoder_decodeInto(
+    JNIEnv* env, jobject receiver, jlong handle, jbyteArray packet, jobject output) {
+    return decodeInto(env, receiver, handle, packet, output);
 }
 
 extern "C" JNIEXPORT void JNICALL

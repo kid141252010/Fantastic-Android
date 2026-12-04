@@ -1661,13 +1661,18 @@ internal object AlacDecoder {
     }
 
     external fun open(cookie: ByteArray): Long
-    external fun decode(handle: Long, packet: ByteArray): ByteArray
+    /**
+     * Writes PCM at offset zero into a cleared direct buffer with capacity
+     * maxBlock * channels * (2 bytes for 16-bit, otherwise 4). Returns decoded frames;
+     * the caller sets the byte limit and seek-trimmed position before submitting to the sink.
+     */
+    external fun decodeInto(handle: Long, packet: ByteArray, output: ByteBuffer): Int
     external fun close(handle: Long)
     external fun channels(handle: Long): Int
     external fun sampleRate(handle: Long): Int
     external fun bits(handle: Long): Int
     fun openSafe(cookie: ByteArray): Long = if (available) runCatching { open(cookie) }.getOrDefault(0L) else 0L
-    fun decodeSafe(handle: Long, packet: ByteArray): ByteArray =
-        if (available) runCatching { decode(handle, packet) }.getOrDefault(ByteArray(0)) else ByteArray(0)
+    fun decodeIntoSafe(handle: Long, packet: ByteArray, output: ByteBuffer): Int =
+        if (available) runCatching { decodeInto(handle, packet, output) }.getOrDefault(0) else 0
     fun closeSafe(handle: Long) { if (available && handle != 0L) runCatching { close(handle) } }
 }
