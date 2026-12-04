@@ -19,7 +19,7 @@
 ## 项目取舍
 
 - Fantastic 提供 Apple Music、QQ 音乐和网易云音乐。各音源的设置提供该来源的音质选项，播放页依据实际报告的编码与规格显示徽标和详情。媒体输出使用 Android 系统入口。
-- Apple 在线音频仍由原生播放引擎处理；Media3 保留解码、会话与非 PCM 路径。对满足属性、格式和设备条件的单声道／立体声 PCM，`AAudioAudioSink` 经 Media3 `AudioSink` 接口请求 AAudio 共享低延迟输出；格式不匹配、打开失败或设备断开时转回 `DefaultAudioSink`。Apple 在线与完整缓存 ALAC 继续共用 JNI 解码和同一输出时钟契约。AAudio 的请求模式不保证实际延迟更低；设备路由、首响、断开恢复与可听播放仍需实机验收。
+- Apple 在线音频由原生播放引擎处理；在线和完整缓存 ALAC 共用 JNI 解码及 Media3 `DefaultAudioSink` 输出，不依赖设备 MediaCodec 的 ALAC 支持。Apple 媒体页仍保留 WebView。
 - 当前服务不提供推荐队列、协作、SharePlay 或人声衰减。自动播放入口显示禁用状态，其他缺少数据或处理能力的入口按实际能力显示。
 - 歌词可用时，歌曲菜单显示禁用的「分享歌词」。定时歌词仍可单点定位。歌词尾部创作者文字使用固定透明度，自动跟随由列表管理。
 - 「查看歌曲制作信息」按需读取当前录音的署名。Apple Music 通过配置服务读取人员和角色分组，缺少有效人员时使用 `composerName`。QQ 音乐读取官方歌曲详情中的明确角色。网易云音乐只显示官方 LRC 明确标注的「网易云音乐歌词署名」。[Apple Music 制作信息说明](https://support.apple.com/guide/music-web/view-song-credits-apdm3b93fb16/web)

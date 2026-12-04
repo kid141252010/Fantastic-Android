@@ -143,7 +143,6 @@ class PlaybackService : MediaSessionService() {
                 if (loadErrorInfo.exception is AudioChanged) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
         })
         val native = ExoPlayer.Builder(this)
-            .setRenderersFactory(AAudioRenderersFactory(this))
             .setMediaSourceFactory(mediaSources)
             .setAudioAttributes(
                 AudioAttributes.Builder()
