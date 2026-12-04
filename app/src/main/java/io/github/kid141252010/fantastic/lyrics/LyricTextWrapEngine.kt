@@ -22,8 +22,9 @@ internal object LyricTextWrapEngine {
         val characters: IntArray,
         val words: BooleanArray,
         val preferred: BooleanArray,
+        val spaceEnds: IntArray?,
     ) {
-        val cacheUnits: Int get() = 2 * (lines.size + characters.size) + words.size + preferred.size
+        val cacheUnits: Int get() = 2 * (lines.size + characters.size + (spaceEnds?.size ?: 0)) + words.size + preferred.size
     }
 
     // UTF-16-sized units: bounded text/offset storage, independent of width, font and playback frames.
@@ -202,6 +203,17 @@ internal object LyricTextWrapEngine {
     ): IntArray {
         val itemCount = offsets.lastIndex
         if (itemCount == 0) return IntArray(0)
+        // Measure each source-space group once per layout, never once per row candidate or frame.
+        val fittingSpaces = analysis.spaceEnds?.let { spaceEnds ->
+            BooleanArray(offsets.size) { index ->
+                val sourceEnd = spaceEnds[offsets[index]]
+                if (sourceEnd == 0 || allowed?.get(index) == false) false else {
+                    val found = offsets.binarySearch(sourceEnd)
+                    val end = if (found >= 0) found else -found - 1
+                    measure(index, end) <= available
+                }
+            }
+        }
         val ends = ArrayList<Int>()
         var start = 0
         while (start < itemCount) {
@@ -209,6 +221,7 @@ internal object LyricTextWrapEngine {
             var lastFit = start
             var lastWord = start
             var lastPreferred = start
+            var lastSpace = start
             var hardEnd = start
             for (end in start + 1..itemCount) {
                 if (allowed?.get(end) == false) continue
@@ -217,6 +230,7 @@ internal object LyricTextWrapEngine {
                 lastFit = end
                 if (analysis.words[offsets[end]]) lastWord = end
                 if (analysis.preferred[offsets[end]]) lastPreferred = end
+                if (fittingSpaces?.get(end) == true) lastSpace = end
                 if (forced?.get(end) == true) {
                     hardEnd = end
                     break
@@ -225,6 +239,7 @@ internal object LyricTextWrapEngine {
             val end = when {
                 hardEnd > start -> hardEnd
                 lastFit == itemCount -> itemCount
+                lastSpace > start -> lastSpace
                 lastPreferred > start -> lastPreferred
                 lastWord > start -> lastWord
                 lastFit > start -> lastFit
@@ -260,8 +275,29 @@ internal object LyricTextWrapEngine {
                 preferred[offset] = true
             }
         }
-        return Boundaries(lines, characters, wordBreaks, preferred)
+        return Boundaries(lines, characters, wordBreaks, preferred, spaceEnds(source))
             .also { boundaryCache.put(source, it) }
+    }
+
+    /** Map real breakable-space positions to the end of their following source-text group. */
+    private fun spaceEnds(source: String): IntArray? {
+        var result: IntArray? = null
+        var offset = 0
+        while (offset < source.length) {
+            if (!Character.isWhitespace(source[offset]) || isHardBreak(source[offset])) {
+                offset++
+                continue
+            }
+            val start = offset
+            while (offset < source.length && Character.isWhitespace(source[offset]) && !isHardBreak(source[offset])) offset++
+            val spaceEnd = offset
+            while (offset < source.length && !Character.isWhitespace(source[offset]) && !isHardBreak(source[offset])) offset++
+            if (start > 0 && spaceEnd < offset && !isHardBreak(source[start - 1])) {
+                val ends = result ?: IntArray(source.length + 1).also { result = it }
+                ends.fill(offset, start, spaceEnd + 1)
+            }
+        }
+        return result
     }
 
     private fun offsets(iterator: BreakIterator, source: String): IntArray {

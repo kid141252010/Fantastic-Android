@@ -46,9 +46,9 @@ internal object LyricPhraseSegmenter {
         val boundaries = when {
             family == 2 -> thai.parseBoundaries(run)
             japaneseText -> japanese.parseBoundaries(run)
-            // Without source-language metadata, either Chinese model may suggest a boundary.
-            // This conservative union handles both scripts without using the UI/translation language.
-            else -> union(simplifiedChinese.parseBoundaries(run), traditionalChinese.parseBoundaries(run))
+            // Without source-language metadata, preserve a Chinese phrase when either model protects it.
+            // A preferred cut requires both models to agree; overlong phrases can still fall back to ICU.
+            else -> intersection(simplifiedChinese.parseBoundaries(run), traditionalChinese.parseBoundaries(run))
         }
         var previous = 0
         for (boundary in boundaries) {
@@ -64,22 +64,27 @@ internal object LyricPhraseSegmenter {
         }
     }
 
-    private fun union(first: IntArray, second: IntArray): IntArray {
-        if (first.isEmpty()) return second
-        if (second.isEmpty()) return first
-        val result = IntArray(first.size + second.size)
+    private fun intersection(first: IntArray, second: IntArray): IntArray {
+        if (first.isEmpty() || second.isEmpty()) return empty
+        val result = IntArray(minOf(first.size, second.size))
         var left = 0
         var right = 0
         var size = 0
-        while (left < first.size || right < second.size) {
-            val value = when {
-                right == second.size || (left < first.size && first[left] < second[right]) -> first[left++]
-                left == first.size || second[right] < first[left] -> second[right++]
-                else -> first[left++].also { right++ }
+        while (left < first.size && right < second.size) {
+            when {
+                first[left] < second[right] -> left++
+                second[right] < first[left] -> right++
+                else -> {
+                    result[size++] = first[left++]
+                    right++
+                }
             }
-            result[size++] = value
         }
-        return if (size == result.size) result else result.copyOf(size)
+        return when (size) {
+            0 -> empty
+            result.size -> result
+            else -> result.copyOf(size)
+        }
     }
 
     private fun hasKana(text: String): Boolean {
