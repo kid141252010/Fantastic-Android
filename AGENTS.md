@@ -35,8 +35,6 @@ There is no Gradle wrapper. Use Gradle 8.11.1, JDK 17, and Android SDK 35 from t
 
 ```sh
 gradle :app:assembleDebug
-gradle :app:installDebug
-adb shell am start -n io.github.kid141252010.fantastic/.MainActivity
 ```
 
 The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Set `sdk.dir` in ignored `local.properties` or configure the Android SDK through the environment; do not commit machine-specific paths.
@@ -53,13 +51,13 @@ For local font assets, preparation, build switches, fallback families, and weigh
 - 任务完成后，逐块核对并只提交本次改动，保留其他已暂存和未暂存的改动。主动将任务分支推送到 `origin`，无需等待用户提醒或另行确认。
 - 推送成功后，询问用户是否合入。用户明确批准后，同一个任务改动先合入发行主线 `main`，再将 `main` 同步到本地调试主线 `fix/debug-side-by-side`。已明确批准时不重复询问。
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
-- 用户明确只要求 Debug 验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
+- 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
 - 双线交付使用上文固定的工具链和独立构建目录：从 `main` 构建并用既有发行密钥签署 Release APK，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。两边本机交付均显式传 `-PincludeLocalAmFonts=true`，缺少字体则停止交付；不提交私有字体和签名材料，公开 CI 继续使用系统字体。
 - 每次将任务更新合入 `main`，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
 - 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化、依赖维护及文档更新，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。不要因普通合入自动升级主版本（major）。
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及上次交付的本地正式版/Debug APK；保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
 - 将该 `main` 同步到本地 `fix/debug-side-by-side` 时使用相同的版本，不为同步、重建或重新签名再次升级；保留两线各自的应用 ID 和签名。打包后用 `aapt2 dump badging` 核对最终 `versionName`/`versionCode`，交付时说明本次采用 patch 或 minor 的依据。
-- 交付前核对两种应用 ID、APK 签名、字体资产和 SHA-256，分别给出 Release 和 Debug 路径。构建和静态检查通过不等于实机验收。
+- 交付前核对两种应用 ID、APK 签名、字体资产和 SHA-256，分别给出 Release 和 Debug 路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
 
 ## Code Conventions & Common Patterns
 
@@ -91,9 +89,12 @@ For local font assets, preparation, build switches, fallback families, and weigh
 - Android builds and runtime require only the Android and Gradle toolchain.
 - Keep downloaded tools, temporary build setup, and diagnostic artifacts under ignored `.work/`. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
 
-## Testing & QA
+## Testing & QA（验收仅由用户负责，强制）
 
-- The repository currently has no automated test sources, fixtures, test-only dependencies, or coverage threshold. Do not add, modify, or run automated tests/assertions unless explicitly requested.
+- 除非用户明确要求，不新增、修改或运行自动化测试／断言，不引入测试依赖或覆盖率门槛。
 - CI builds the debug APK and publishes a nightly release from `main`; it has no device-install job.
-- Build success does not verify the RecyclerView/Canvas lyric surface or network-backed playback. Device, server, and playback acceptance is performed manually; state explicitly which such checks were not run.
-- In Settings → 歌词诊断, tap the report to copy lyric status/build details. The `FantasticLyrics` Logcat tag records lyric requests, parsing, timings, and fallbacks.
+- 本项目所有功能与运行验收仅由用户执行。助手不做模拟器、AVD、实机、UI、手势、歌词同步、音频播放、音质、前后台切换、seek、缓存／下载或服务器／账号联调验收。
+- 助手不得为验收探测或等待设备、启动模拟器、运行 ADB、安装或启动应用、截图或录屏、操作账号或服务器、创建测试下载，也不得改用模拟验收替代实机验收。
+- 助手只执行与改动直接相关的源码静态检查、必要编译／构建，以及签名、应用 ID、版本、字体／资产、JNI／APK 对齐和哈希等包体完整性检查；如实报告这些检查结果，不将其称为功能验收通过。
+- 不将缺少设备、账号、曲目或用户尚未验收记为助手的阻塞或待办，不以此延迟已获授权的提交、推送、合入和 APK 交付，也不得宣称用户已经验收。
+- 用户可在设置 → 歌词诊断中手动复制歌词状态和构建信息供分析；`FantasticLyrics` 日志记录歌词请求、解析、时序和回退。
