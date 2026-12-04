@@ -819,9 +819,11 @@ internal class LyricInkView(context: Context) : View(context) {
             var groupEnd = groupStart + 1
             while (groupEnd < columns.size && columns[groupEnd - 1].grouped) groupEnd++
             var groupWidth = 0f
+            var mainLines = 1
             for (index in groupStart until groupEnd) {
                 val column = columns[index]
                 groupWidth += column.width
+                mainLines = maxOf(mainLines, column.main.lineCount)
                 if (index + 1 < groupEnd) groupWidth += column.gap
             }
             if (groupWidth > available) {
@@ -842,6 +844,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 width = groupWidth,
                 gapAfter = columns[groupEnd - 1].gap,
                 endOffset = columns[groupEnd - 1].sourceEnd,
+                mainLines = mainLines,
             )
             groupStart = groupEnd
         }
