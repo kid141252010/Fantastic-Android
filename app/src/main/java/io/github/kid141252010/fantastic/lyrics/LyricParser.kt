@@ -27,6 +27,6 @@ internal class LyricParser {
         selectNativeLyrics(kind, data, language)?.toLyricSong()
 
     private suspend fun onParserThread(parse: suspend () -> LyricSong?): LyricSong? = withTimeout(15_000) {
-        withContext(Dispatchers.Default) { parse() }
+        withContext(Dispatchers.Default) { parse()?.also { LyricTextWrapEngine.prepare(it) } }
     }
 }
