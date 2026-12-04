@@ -31,7 +31,10 @@ internal class LyricsCache(context: Context) {
                 if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
                 disk.fileSystem.read(it.data) { Json.decodeFromString<CachedLyrics>(readUtf8(size)) }
             }
-            if (cached.song.lines.isNotEmpty()) return@withContext cached
+            if (cached.song.lines.isNotEmpty()) {
+                withContext(Dispatchers.Default) { LyricTextWrapEngine.prepare(cached.song) }
+                return@withContext cached
+            }
             disk.remove(key)
         } catch (error: Exception) {
             if (error !is IOException && error !is IllegalArgumentException) throw error

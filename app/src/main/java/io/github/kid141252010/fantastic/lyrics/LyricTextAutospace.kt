@@ -15,6 +15,7 @@ internal object LyricTextAutospace {
         val text: String,
         private val sourceOffsets: IntArray?,
         private val gapOffsets: IntArray?,
+        val source: String = text,
     ) {
         fun displayOffset(sourceOffset: Int): Int =
             sourceOffsets?.getOrNull(sourceOffset) ?: sourceOffset
@@ -64,7 +65,7 @@ internal object LyricTextAutospace {
             start = end
             end = iterator.next()
         }
-        return output?.let { Result(it.toString(), offsets, gaps?.toIntArray()) } ?: Result(source, null, null)
+        return output?.let { Result(it.toString(), offsets, gaps?.toIntArray(), source) } ?: Result(source, null, null)
     }
 
     private fun classify(text: String, start: Int, end: Int): Kind {

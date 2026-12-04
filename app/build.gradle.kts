@@ -57,9 +57,9 @@ android {
         }
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
-        val releaseVersionCode = 52
+        val releaseVersionCode = 53
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
-        versionName = "1.12.6"
+        versionName = "1.13.0"
         // 设置页「歌词诊断」显示构建对应的提交，便于确认手机上装的是哪个 nightly
         buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
     }
@@ -142,6 +142,8 @@ dependencies {
     // 玻璃效果：背后内容模糊（API 31+ RenderEffect，低版本退化为半透明底色）
     implementation("dev.chrisbanes.haze:haze:1.1.1")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    // Phrase-boundary hints for native lyric wrapping; Unicode legality remains in Android ICU.
+    implementation("com.google.budoux:budoux:0.10.5")
 
     testImplementation("junit:junit:4.13.2")
     testRuntimeOnly("net.sf.kxml:kxml2:2.3.0")
