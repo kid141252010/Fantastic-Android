@@ -620,7 +620,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
             .setAlignment(if (opposite) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL)
             .setTextDirection(direction)
-            .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             .setIncludePad(false)
         if (staticLineHeight && Build.VERSION.SDK_INT >= 28) {
@@ -764,8 +764,10 @@ internal class LyricInkView(context: Context) : View(context) {
             val hasRuby = rubyPaint != null && token.ruby.any { it.text.isNotBlank() }
             // Keep ruby word bodies together while allowing other columns to wrap within the row.
             val wrapMain = !hasRuby && containsCjk(token.text) && naturalMainWidth > available
-            val mainLayout = textLayout(mainLayoutText, mainPaint, if (wrapMain) available else naturalMainWidth,
-                staticLineHeight = isStatic)
+            val mainLayout = textLayout(
+                if (wrapMain) LyricTextWrapEngine.wrap(mainLayoutText, mainPaint, available, mainSpaced) else mainLayoutText,
+                mainPaint, if (wrapMain) available else naturalMainWidth, staticLineHeight = isStatic,
+            )
             val readingLeading = token.pronunciation.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
             val readingStart = when {
                 columns.isEmpty() -> 0
@@ -773,12 +775,15 @@ internal class LyricInkView(context: Context) : View(context) {
                 else -> readingOffset + readingLeading
             }
             val readingText = if (paired) rawReading.substring(readingStart, readingGapEnd) else ""
-            val readingLayoutText = LyricTextAutospace.apply(readingText).layoutText()
+            val readingSpaced = LyricTextAutospace.apply(readingText)
+            val readingLayoutText = readingSpaced.layoutText()
             val naturalReadingWidth = if (readingText.isBlank()) 1 else
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
             val wrapReading = !hasRuby && containsCjk(readingText) && naturalReadingWidth > available
-            val readingLayout = if (readingText.isBlank()) null else textLayout(readingLayoutText, readingPaint,
-                if (wrapReading) available else naturalReadingWidth)
+            val readingLayout = if (readingText.isBlank()) null else textLayout(
+                if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, readingSpaced) else readingLayoutText,
+                readingPaint, if (wrapReading) available else naturalReadingWidth,
+            )
             val ruby = if (hasRuby) token.ruby.filter { it.text.isNotBlank() }.map { segment ->
                 val paint = checkNotNull(rubyPaint)
                 val text = LyricTextAutospace.apply(segment.text).layoutText()
