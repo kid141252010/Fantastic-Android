@@ -708,7 +708,10 @@ internal class FantasticSessionPlayer(
             val ended = if (appleActive) appleState.ended else native.playbackState == Player.STATE_ENDED
             if (ended && requestedPosition == 0L) start(target, 0L, wantsPlay())
             else if (appleActive) apple.seekTo(requestedPosition) else native.seekTo(requestedPosition)
-            if (appleActive) publish() else publishCurrentAudio()
+            if (appleActive) {
+                discontinuity = Player.DISCONTINUITY_REASON_SEEK to requestedPosition
+                publish()
+            } else publishCurrentAudio()
             checkpoint()
             return Futures.immediateVoidFuture()
         }

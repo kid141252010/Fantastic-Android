@@ -117,7 +117,6 @@
     <string name="backend_offline_audio_format_invalid">Offline audio format is invalid</string>
     <string name="backend_alac_decoder_init_failed">Could not initialize the ALAC decoder</string>
     <string name="backend_alac_segment_decode_failed">Could not decode ALAC segment</string>
-    <string name="backend_alac_buffer_invalid">ALAC AudioTrack buffer configuration is invalid</string>
     <string name="backend_alac_pcm_frame_invalid">ALAC PCM frame boundary is invalid</string>
     <string name="backend_alac_pcm_unconsumed">ALAC PCM output was not fully consumed</string>
     <string name="backend_server_changed">The server changed. Tap Play to reconnect.</string>
