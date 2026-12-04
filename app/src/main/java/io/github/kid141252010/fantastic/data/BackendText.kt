@@ -123,7 +123,6 @@ internal object BackendText {
     val offlineAudioFormatInvalid get() = AppText.get(R.string.backend_offline_audio_format_invalid)
     val alacDecoderInitFailed get() = AppText.get(R.string.backend_alac_decoder_init_failed)
     val alacSegmentDecodeFailed get() = AppText.get(R.string.backend_alac_segment_decode_failed)
-    val alacBufferInvalid get() = AppText.get(R.string.backend_alac_buffer_invalid)
     val alacPcmFrameInvalid get() = AppText.get(R.string.backend_alac_pcm_frame_invalid)
     val alacPcmUnconsumed get() = AppText.get(R.string.backend_alac_pcm_unconsumed)
     val serverChanged get() = AppText.get(R.string.backend_server_changed)

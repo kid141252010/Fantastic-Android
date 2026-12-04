@@ -861,17 +861,18 @@ internal class ApplePlaybackEngine(
                 awaitPlayWhenReady(serial, generation)
                 val packet = opened.readPacket() ?: break
                 val decoderHandle = currentRun.handle
-                val pcm = withContext(Dispatchers.Default) { AlacDecoder.decodeSafe(decoderHandle, packet) }
-                if (pcm.isEmpty() || pcm.size % frameBytes != 0 || pcm.size / frameBytes > opened.maxBlock) {
+                direct.clear()
+                val frames = withContext(Dispatchers.Default) { AlacDecoder.decodeIntoSafe(decoderHandle, packet, direct) }
+                if (frames <= 0 || frames > opened.maxBlock) {
                     decodeFailure(BackendText.alacSegmentDecodeFailed)
                 }
-                val frames = pcm.size / frameBytes
                 val skipped = minOf(skipFrames, frames.toLong()).toInt()
                 skipFrames -= skipped
-                if (skipped < frames) {
-                    if (currentRun.submittedFrames == 0L) logSeekStage(serial, generation, "first-pcm")
-                    writeAlacPcm(currentRun, pcm, skipped, frames - skipped, direct)
-                }
+                if (skipped == frames) continue
+                direct.limit(Math.multiplyExact(frames, frameBytes))
+                direct.position(Math.multiplyExact(skipped, frameBytes))
+                if (currentRun.submittedFrames == 0L) logSeekStage(serial, generation, "first-pcm")
+                writeAlacPcm(currentRun, frames - skipped, direct)
             }
             if (currentRun.submittedFrames == 0L) decodeFailure(BackendText.appleAudioTrackEmpty)
             currentRun.sourceEnded = true
@@ -1057,12 +1058,6 @@ internal class ApplePlaybackEngine(
             .build()
         val sink = DefaultAudioSink.Builder(appContext)
             .setEnableFloatOutput(enableFloatOutput)
-            .setAudioTrackBufferSizeProvider { minimum, _, _, frameSize, _, _, _ ->
-                if (minimum <= 0 || frameSize <= 0) throw IOException(BackendText.alacBufferInvalid)
-                val bytes = maxOf(minimum, 32 * 1024)
-                val frames = Math.addExact(bytes, frameSize - 1) / frameSize
-                Math.multiplyExact(frames, frameSize)
-            }
             .build()
         try {
             sink.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
@@ -1082,17 +1077,11 @@ internal class ApplePlaybackEngine(
 
     private suspend fun writeAlacPcm(
         run: AlacRun,
-        pcm: ByteArray,
-        skipFrames: Int,
         frames: Int,
         direct: ByteBuffer,
     ) {
         val frameBytes = run.channels * if (run.bits == 16) 2 else 4
-        withContext(Dispatchers.Default) {
-            direct.clear()
-            direct.put(pcm, Math.multiplyExact(skipFrames, frameBytes), Math.multiplyExact(frames, frameBytes))
-            direct.flip()
-        }
+        val startPosition = direct.position()
         val presentationTimeUs = Math.addExact(run.startPositionUs,
             Math.multiplyExact(run.submittedFrames, 1_000_000L) / run.sampleRate)
         var floatFailure: AudioSink.InitializationException? = null
@@ -1103,7 +1092,7 @@ internal class ApplePlaybackEngine(
                 run.output.handleBuffer(direct, presentationTimeUs, 1)
             } catch (error: AudioSink.InitializationException) {
                 if (run.bits == 16 || run.floatFallbackAttempted || run.outputStarted ||
-                    run.submittedFrames != 0L || direct.position() != 0) {
+                    run.submittedFrames != 0L || direct.position() != startPosition) {
                     floatFailure?.let(error::addSuppressed)
                     throw error
                 }
