@@ -672,7 +672,8 @@ private fun LyricLayoutPreference(value: Int, onChange: (Int) -> Unit) {
             },
             onValueChangeFinished = { onChange(percent) },
             valueRange = LyricLayoutOptions.MIN_FILL_PERCENT.toFloat()..LyricLayoutOptions.MAX_FILL_PERCENT.toFloat(),
-            steps = LyricLayoutOptions.MAX_FILL_PERCENT - LyricLayoutOptions.MIN_FILL_PERCENT - 1,
+            steps = (LyricLayoutOptions.MAX_FILL_PERCENT - LyricLayoutOptions.MIN_FILL_PERCENT) /
+                LyricLayoutOptions.FILL_STEP_PERCENT - 1,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_lyric_minimum_fill) },
         )
         Text(
