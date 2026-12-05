@@ -42,6 +42,17 @@ internal data class LyricBlurOptions(val enabled: Boolean = true, val radiusOffs
     }
 }
 
+internal data class LyricLayoutOptions(val minimumFillPercent: Int = DEFAULT_FILL_PERCENT) {
+    val minimumFillFraction: Float get() = minimumFillPercent / 100f
+
+    companion object {
+        const val MIN_FILL_PERCENT = 30
+        const val MAX_FILL_PERCENT = 100
+        const val DEFAULT_FILL_PERCENT = 60
+        val DEFAULT = LyricLayoutOptions()
+    }
+}
+
 /** 简单的键值设置。服务器地址指向用户自己部署的 Fantastic。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
@@ -59,6 +70,11 @@ class Prefs(context: Context) {
             .coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET),
     ))
     internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
+    private val _lyricLayoutState = MutableStateFlow(LyricLayoutOptions(
+        minimumFillPercent = sp.getInt("lyricMinimumFillPercent", LyricLayoutOptions.DEFAULT_FILL_PERCENT)
+            .coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT),
+    ))
+    internal val lyricLayoutState: StateFlow<LyricLayoutOptions> = _lyricLayoutState.asStateFlow()
 
     private fun savedFontWeight(key: String): Int =
         sp.getInt(key, 0).takeIf { it in FontWeights.MIN..FontWeights.MAX } ?: 0
@@ -86,6 +102,16 @@ class Prefs(context: Context) {
                 putInt("lyricBlurRadiusOffsetPx", normalized.radiusOffsetPx)
             }
             _lyricBlurState.value = normalized
+        }
+
+    internal var lyricLayout: LyricLayoutOptions
+        get() = _lyricLayoutState.value
+        set(value) {
+            val percent = value.minimumFillPercent.coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT)
+            val normalized = if (percent == value.minimumFillPercent) value else value.copy(minimumFillPercent = percent)
+            if (normalized == _lyricLayoutState.value) return
+            sp.edit { putInt("lyricMinimumFillPercent", normalized.minimumFillPercent) }
+            _lyricLayoutState.value = normalized
         }
 
     var baseUrl: String

@@ -33,6 +33,10 @@
     <string name="settings_body">Body</string>
     <string name="settings_heading">Headings</string>
     <string name="settings_lyrics">Lyrics</string>
+    <string name="settings_lyric_layout">Typography</string>
+    <string name="settings_lyric_minimum_fill">Minimum Line Fill</string>
+    <string name="settings_lyric_fill_percent">%1$d%%</string>
+    <string name="settings_lyric_minimum_fill_summary">If a space would break the line before this percentage, look for a later phrase boundary. Keep the line count unchanged; final lines and explicit line breaks do not need to reach this value.</string>
     <string name="settings_weights_notice">100–900; higher values are bolder. Changes are saved immediately and kept after restarting. Resetting restores each original style. Static and system fonts use the closest available weight.</string>
     <string name="settings_library">Library</string>
     <string name="settings_show_sources">Show Music Sources</string>

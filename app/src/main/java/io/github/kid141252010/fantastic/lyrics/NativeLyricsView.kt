@@ -2,6 +2,7 @@ package io.github.kid141252010.fantastic.lyrics
 
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 
 import android.content.Context
 import android.graphics.Canvas
@@ -107,6 +108,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var pronunciation = false
     private var showAgentNames = false
     private var lyricFontWeight = 0
+    private var layoutOptions = LyricLayoutOptions.DEFAULT
     private var playing = false
     private var followOutput = false
     private val playbackClock = LyricPlaybackClock()
@@ -279,6 +281,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun setFontWeight(value: Int) {
         if (lyricFontWeight == value) return
         lyricFontWeight = value
+        prepareResize()
+        ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
+    }
+
+    fun setLayoutOptions(value: LyricLayoutOptions) {
+        if (layoutOptions == value) return
+        layoutOptions = value
         prepareResize()
         ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
     }
@@ -1013,7 +1022,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
                 view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
-                    translation, showAgentNames, pronunciation, lyricFontWeight)
+                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
                 return
             }
@@ -1039,7 +1048,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)
             }
             view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
-                translation, showAgentNames, pronunciation, lyricFontWeight)
+                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {

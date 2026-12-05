@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.lyrics
 
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 
 import android.content.Context
 import android.graphics.Canvas
@@ -163,6 +164,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var showAgentNames = false
     private var showPronunciation = false
     private var lyricFontWeight = 0
+    private var minimumFill = LyricLayoutOptions.DEFAULT.minimumFillFraction
     private var scaleInitialized = false
     private var scaleFrom = LyricMotion.normalScale
     private var scaleTarget = LyricMotion.normalScale
@@ -220,13 +222,14 @@ internal class LyricInkView(context: Context) : View(context) {
         agentNamesVisible: Boolean,
         pronunciation: Boolean,
         fontWeight: Int,
+        minimumFill: Float,
     ) {
         val sameLine = this.line === line && this.credits == credits &&
             this.creditsAttribution == attribution && this.interlude == interlude
         val wordModeChanged = isWord != (timing == "Word")
         val layoutChanged = !sameLine || wordModeChanged || isStatic != (timing == "None") ||
             showTranslation != translation || showAgentNames != agentNamesVisible ||
-            showPronunciation != pronunciation || lyricFontWeight != fontWeight
+            showPronunciation != pronunciation || lyricFontWeight != fontWeight || this.minimumFill != minimumFill
         if (!sameLine || wordModeChanged) {
             clearBlur()
             resetWordLift()
@@ -242,6 +245,7 @@ internal class LyricInkView(context: Context) : View(context) {
         showAgentNames = agentNamesVisible
         showPronunciation = pronunciation
         lyricFontWeight = fontWeight
+        this.minimumFill = minimumFill
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
             lineMoveNotBefore = 0L
@@ -765,7 +769,7 @@ internal class LyricInkView(context: Context) : View(context) {
             // Keep ruby word bodies together while allowing other columns to wrap within the row.
             val wrapMain = !hasRuby && containsCjk(token.text) && naturalMainWidth > available
             val mainLayout = textLayout(
-                if (wrapMain) LyricTextWrapEngine.wrap(mainLayoutText, mainPaint, available, mainSpaced) else mainLayoutText,
+                if (wrapMain) LyricTextWrapEngine.wrap(mainLayoutText, mainPaint, available, minimumFill, mainSpaced) else mainLayoutText,
                 mainPaint, if (wrapMain) available else naturalMainWidth, staticLineHeight = isStatic,
             )
             val readingLeading = token.pronunciation.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
@@ -781,7 +785,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
             val wrapReading = !hasRuby && containsCjk(readingText) && naturalReadingWidth > available
             val readingLayout = if (readingText.isBlank()) null else textLayout(
-                if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, readingSpaced) else readingLayoutText,
+                if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, minimumFill, readingSpaced) else readingLayoutText,
                 readingPaint, if (wrapReading) available else naturalReadingWidth,
             )
             val ruby = if (hasRuby) token.ruby.filter { it.text.isNotBlank() }.map { segment ->
@@ -848,7 +852,7 @@ internal class LyricInkView(context: Context) : View(context) {
             )
             groupStart = groupEnd
         }
-        val rowPlan = LyricTextWrapEngine.planRows(wrapColumns, available.toFloat(), rawSource)
+        val rowPlan = LyricTextWrapEngine.planRows(wrapColumns, available.toFloat(), rawSource, minimumFill)
         val rowEnds = IntArray(rowPlan.size) { row -> groupEnds[rowPlan[row].endExclusive - 1] }
         var y = top
         var start = 0
@@ -1045,7 +1049,7 @@ internal class LyricInkView(context: Context) : View(context) {
             val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing && !agentName
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
             val layoutWidth = (available - badgeWidth).coerceAtLeast(1)
-            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth, spaced)
+            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth, minimumFill, spaced)
             val layout = textLayout(wrappedText, paint, layoutWidth,
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
@@ -1163,7 +1167,7 @@ internal class LyricInkView(context: Context) : View(context) {
         if (prefixEnd > 0) styled.setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, prefixEnd,
             android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         val paint = lyricPaint(size, 400, customize = false)
-        val wrapped = LyricTextWrapEngine.wrap(styled, paint, available)
+        val wrapped = LyricTextWrapEngine.wrap(styled, paint, available, minimumFill)
         val layout = textLayout(wrapped, paint, available)
         blocks += Block(layout.text.toString(), paint, layout, x, y).apply { writerCredit = true }
         return layout.height

@@ -33,6 +33,10 @@
     <string name="settings_body">內文</string>
     <string name="settings_heading">標題</string>
     <string name="settings_lyrics">歌詞</string>
+    <string name="settings_lyric_layout">排版</string>
+    <string name="settings_lyric_minimum_fill">必須填充範圍</string>
+    <string name="settings_lyric_fill_percent">%1$d%%</string>
+    <string name="settings_lyric_minimum_fill_summary">在空格處換行不足此比例時，繼續尋找後面的短語邊界；不增加行數，不強求末行或原文換行填滿。</string>
     <string name="settings_weights_notice">100–900，數值越大越粗。調整後立即儲存並生效，重新啟動後保留；回復預設會沿用各處原有樣式。靜態或系統字體會比對可用的字體粗細。</string>
     <string name="settings_library">資料庫</string>
     <string name="settings_show_sources">顯示音樂來源</string>
