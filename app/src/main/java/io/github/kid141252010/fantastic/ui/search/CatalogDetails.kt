@@ -82,6 +82,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,6 +141,8 @@ import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.formatTime
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
+import io.github.kid141252010.fantastic.ui.library.libraryName
+import io.github.kid141252010.fantastic.ui.library.librarySubtitle
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
@@ -622,6 +627,7 @@ private fun DetailBody(
                     } else null
                     if (target.kind == "album") {
                         AlbumDetailHeader(
+                            source = target.source,
                             page = loaded,
                             caption = caption,
                             busy = headerBusy,
@@ -636,6 +642,7 @@ private fun DetailBody(
                             artworkUrl = loaded.artwork,
                             title = loaded.title,
                             subtitle = loaded.subtitle,
+                            subtitleSource = target.source.libraryName(),
                             caption = caption,
                             description = loaded.description,
                             busy = headerBusy,
@@ -648,6 +655,7 @@ private fun DetailBody(
                     }
                 } else if (artistPage) {
                     ArtistDetailHero(
+                        source = target.source,
                         page = loaded,
                         busy = collectionPlayBusy != null || !interactive,
                         motionEnabled = interactive && moreEntry == null && heroVisible,
@@ -660,6 +668,7 @@ private fun DetailBody(
                     )
                 } else {
                     DetailHero(
+                        source = target.source,
                         page = loaded,
                         video = target.kind == "music-video",
                         busy = collectionPlayBusy != null || !interactive,
@@ -780,7 +789,7 @@ private fun DetailBody(
                         }
                         AmSongRow(
                             title = track.title,
-                            subtitle = if (numberedAlbumSection) "" else track.artist,
+                            subtitle = if (numberedAlbumSection) "" else track.source.librarySubtitle(track.artist, showSource = true),
                             style = if (numberedAlbumSection) AmSongRowStyle.AlbumNumbered else AmSongRowStyle.Collection,
                             artworkUrl = entry.artwork ?: track.artwork(120),
                             trackNumber = number,
@@ -938,6 +947,7 @@ private fun AlbumDetailMetadata(page: DetailPage, tracks: DetailSection) {
 @Composable
 private fun AlbumDetailHeader(
     page: DetailPage,
+    source: Source,
     caption: String,
     busy: Boolean,
     onArtist: (() -> Unit)?,
@@ -952,6 +962,7 @@ private fun AlbumDetailHeader(
                 artworkUrl = page.artwork,
                 title = page.title,
                 subtitle = page.subtitle,
+                subtitleSource = source.libraryName(),
                 caption = caption,
                 description = page.description,
                 busy = busy,
@@ -969,6 +980,7 @@ private fun AlbumDetailHeader(
 @Composable
 private fun ArtistDetailHero(
     page: DetailPage,
+    source: Source,
     busy: Boolean,
     onPlay: (() -> Unit)?,
     motionEnabled: Boolean,
@@ -1020,7 +1032,7 @@ private fun ArtistDetailHero(
                         if (!logoReady || logoFailed) Text(page.title, color = Color.White, style = MaterialTheme.typography.headlineLarge,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (page.subtitle.isNotBlank()) Text(page.subtitle, color = Color.White.copy(alpha = .82f),
+                    Text(source.librarySubtitle(page.subtitle, showSource = true), color = Color.White.copy(alpha = .82f),
                         style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -1073,6 +1085,7 @@ private fun ArtistLatestReleaseCard(section: DetailSection, interactive: Boolean
 @Composable
 private fun DetailHero(
     page: DetailPage,
+    source: Source,
     video: Boolean,
     busy: Boolean,
     onArtist: (() -> Unit)?,
@@ -1100,13 +1113,22 @@ private fun DetailHero(
                 ) {
                     Text(page.title, style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-                    if (page.subtitle.isNotBlank()) {
-                        if (onArtist != null) TextButton(onClick = onArtist) {
-                            Text(page.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        } else Text(page.subtitle, style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    val subtitleText = remember(page.subtitle, source, busy, onArtist) {
+                        buildAnnotatedString {
+                            append(source.libraryName())
+                            if (page.subtitle.isNotBlank()) {
+                                append(" · ")
+                                if (onArtist != null && !busy) {
+                                    withLink(LinkAnnotation.Clickable(tag = "artist", linkInteractionListener = { onArtist() })) {
+                                        append(page.subtitle)
+                                    }
+                                } else append(page.subtitle)
+                            }
+                        }
                     }
+                    Text(subtitleText, style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val caption = remember(page.facts) {
                         page.facts.filter { it.first in heroFactNames() && it.second.isNotBlank() }.joinToString(" · ") { it.second }
                     }
@@ -1152,7 +1174,7 @@ private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Mod
         )
         Text(entry.title, color = amLabelColor(), style = MaterialTheme.typography.bodyLarge,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(entry.subtitle.ifBlank { kindLabel(entry.target.kind) }, color = amSecondaryLabelColor(),
+        Text(entry.target.source.librarySubtitle(entry.subtitle.ifBlank { kindLabel(entry.target.kind) }, showSource = true), color = amSecondaryLabelColor(),
             style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1161,7 +1183,8 @@ private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Mod
 private fun DetailRelationRow(entry: DetailEntry, onClick: () -> Unit) {
     Md3MediaRow(
         title = entry.title,
-        subtitle = listOf(kindLabel(entry.target.kind), entry.subtitle).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+        subtitle = entry.target.source.librarySubtitle(
+            listOf(kindLabel(entry.target.kind), entry.subtitle).filter { it.isNotBlank() }.distinct().joinToString(" · "), showSource = true),
         onClick = onClick,
         leading = {
             val artist = entry.target.kind == "artist"

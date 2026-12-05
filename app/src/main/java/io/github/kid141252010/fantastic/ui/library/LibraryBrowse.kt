@@ -315,8 +315,7 @@ internal fun LibraryCoverGrid(
 private fun CatalogCoverCard(entry: LibraryEntry, onCatalog: (CatalogHit) -> Unit, onOptions: (LibraryEntry) -> Unit, showLibrarySources: Boolean) {
     val hit = entry.hit
     val icon = if (hit.kind == "album") Icons.Rounded.Album else Icons.AutoMirrored.Rounded.QueueMusic
-    val subtitle = if (hit.kind == "album") hit.source.librarySubtitle(hit.subtitle, showLibrarySources)
-        else hit.subtitle.ifBlank { hit.source.libraryName() }
+    val subtitle = hit.source.librarySubtitle(hit.subtitle, showLibrarySources)
     LibraryCoverCard(hit.title, subtitle, hit.artwork, icon, onOptions = { onOptions(entry) }) { onCatalog(hit) }
 }
 
