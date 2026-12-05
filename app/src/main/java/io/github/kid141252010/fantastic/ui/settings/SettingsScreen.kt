@@ -59,6 +59,7 @@ import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.NeteaseCapabilities
 import io.github.kid141252010.fantastic.data.FontWeights
 import io.github.kid141252010.fantastic.data.LyricBlurOptions
+import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.Prefs
@@ -94,6 +95,7 @@ fun SettingsScreen(
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
+    val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
@@ -376,6 +378,9 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Appearance) {
                         Md3SectionHeader(AppText.get(R.string.settings_lyrics))
+                        LyricLayoutPreference(lyricLayout.minimumFillPercent) {
+                            prefs.lyricLayout = prefs.lyricLayout.copy(minimumFillPercent = it)
+                        }
                         Md3PreferenceRow(
                             title = AppText.get(R.string.settings_lyric_blur),
                             summary = AppText.get(if (lyricBlurSupported) R.string.settings_lyric_blur_summary else R.string.settings_lyric_blur_android_requirement),
@@ -647,6 +652,40 @@ private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, 
             onValueChange = { onChange(it.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX)) },
             valueRange = FontWeights.MIN.toFloat()..FontWeights.MAX.toFloat(),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_weight_description, title) },
+        )
+    }
+}
+
+@Composable
+private fun LyricLayoutPreference(value: Int, onChange: (Int) -> Unit) {
+    var percent by remember(value) { mutableIntStateOf(value) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Text(AppText.get(R.string.settings_lyric_layout), style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(AppText.get(R.string.settings_lyric_minimum_fill), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text(AppText.get(R.string.settings_lyric_fill_percent, percent), style = MaterialTheme.typography.bodyMedium)
+            TextButton(
+                onClick = {
+                    percent = LyricLayoutOptions.DEFAULT_FILL_PERCENT
+                    onChange(percent)
+                },
+                enabled = percent != LyricLayoutOptions.DEFAULT_FILL_PERCENT,
+            ) { Text(AppText.get(R.string.settings_reset)) }
+        }
+        Slider(
+            value = percent.toFloat(),
+            onValueChange = {
+                percent = it.roundToInt().coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT)
+            },
+            onValueChangeFinished = { onChange(percent) },
+            valueRange = LyricLayoutOptions.MIN_FILL_PERCENT.toFloat()..LyricLayoutOptions.MAX_FILL_PERCENT.toFloat(),
+            steps = LyricLayoutOptions.MAX_FILL_PERCENT - LyricLayoutOptions.MIN_FILL_PERCENT - 1,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_lyric_minimum_fill) },
+        )
+        Text(
+            AppText.get(R.string.settings_lyric_minimum_fill_summary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.kid141252010.fantastic.data.LyricBlurOptions
+import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.ui.theme.LocalFontWeights
@@ -195,6 +196,7 @@ internal fun LyricsPlayerPane(
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
     blur: LyricBlurOptions,
+    layoutOptions: LyricLayoutOptions,
     onSheetDragBy: (Float) -> Boolean,
     onSheetScrollEnd: (Float, Float) -> Boolean,
     header: @Composable () -> Unit,
@@ -244,6 +246,7 @@ internal fun LyricsPlayerPane(
                         modifier = Modifier.fillMaxSize(),
                         update = { view ->
                             view.setFontWeight(lyricFontWeight)
+                            view.setLayoutOptions(layoutOptions)
                             view.setBlur(blur.enabled, blur.radiusOffsetPx)
                             view.onSheetDragBy = onSheetDragBy
                             view.onSheetScrollEnd = onSheetScrollEnd

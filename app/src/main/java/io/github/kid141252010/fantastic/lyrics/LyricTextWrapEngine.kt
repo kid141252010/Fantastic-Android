@@ -71,6 +71,7 @@ internal object LyricTextWrapEngine {
         text: CharSequence,
         paint: TextPaint,
         width: Int,
+        minimumFill: Float,
         spacing: LyricTextAutospace.Result? = null,
     ): CharSequence {
         if (text.isEmpty() || width <= 0) return text
@@ -86,7 +87,7 @@ internal object LyricTextWrapEngine {
         val output = SpannableStringBuilder()
         var insertedWrap = false
         paragraphs(source) { start, end, separatorEnd ->
-            insertedWrap = appendParagraph(output, text, slice(source, start, end), paint, available) {
+            insertedWrap = appendParagraph(output, text, slice(source, start, end), paint, available, minimumFill) {
                 display(start + it)
             } || insertedWrap
             output.append(text, display(end), display(separatorEnd))
@@ -98,7 +99,7 @@ internal object LyricTextWrapEngine {
     }
 
     /** Atomic timed/ruby groups share the text planner; column-internal main lines also cost budget. */
-    fun planRows(columns: List<Column>, available: Float, source: String): List<RowRange> {
+    fun planRows(columns: List<Column>, available: Float, source: String, minimumFill: Float): List<RowRange> {
         if (columns.isEmpty()) return emptyList()
         val offsets = IntArray(columns.size + 1)
         val widthPrefix = FloatArray(columns.size + 1)
@@ -141,6 +142,7 @@ internal object LyricTextWrapEngine {
         val ends = chooseEnds(
             offsets = offsets,
             available = available,
+            minimumFill = minimumFill,
             analysis = analysis,
             allowed = allowed,
             forced = forced,
@@ -166,6 +168,7 @@ internal object LyricTextWrapEngine {
         source: String,
         paint: TextPaint,
         available: Float,
+        minimumFill: Float,
         display: (Int) -> Int,
     ): Boolean {
         if (source.isEmpty() || desiredWidth(text, paint, display(0), display(source.length)) <= available) {
@@ -191,6 +194,7 @@ internal object LyricTextWrapEngine {
         val rowEnds = chooseEnds(
             offsets = offsets,
             available = available,
+            minimumFill = minimumFill,
             analysis = analysis,
             measure = { start, end -> desiredWidth(text, paint, display(offsets[start]), display(offsets[end])) },
         )
@@ -207,6 +211,7 @@ internal object LyricTextWrapEngine {
     private fun chooseEnds(
         offsets: IntArray,
         available: Float,
+        minimumFill: Float,
         analysis: Boundaries,
         allowed: BooleanArray? = null,
         forced: BooleanArray? = null,
@@ -223,6 +228,7 @@ internal object LyricTextWrapEngine {
         fun item(index: Int): Int = candidates?.get(index) ?: index
         fun lines(start: Int, end: Int): Int = rowLines?.invoke(item(start), item(end)) ?: 1
         val last = candidates?.lastIndex ?: offsets.lastIndex
+        val minimumWidth = available * minimumFill
         val farthest = IntArray(last + 1)
         val suffixLines = IntArray(last + 1)
         var hardEnd = last
@@ -250,11 +256,17 @@ internal object LyricTextWrapEngine {
         while (start < last) {
             val fit = farthest[start]
             var chosen = fit
-            // Keep hard breaks and an already-fitting complete suffix. Otherwise choose the
-            // rightmost source space, phrase or word that cannot increase the baseline count.
+            // Keep hard breaks and an already-fitting complete suffix. Preferred soft cuts must
+            // also fill enough width; if none qualifies, retain the maximum-fill legal end.
             if (fit != last && forced?.get(item(fit)) != true) {
+                var low = start + 1
+                var high = fit
+                while (low <= high) {
+                    val end = (low + high) ushr 1
+                    if (measure(item(start), item(end)) < minimumWidth) low = end + 1 else high = end - 1
+                }
                 var priority = 3
-                for (end in fit downTo start + 1) {
+                for (end in fit downTo low) {
                     if (lines(start, end) + suffixLines[end] > remaining) continue
                     val offset = offsets[item(end)]
                     val candidatePriority = when {
