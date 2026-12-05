@@ -48,7 +48,8 @@ internal data class LyricLayoutOptions(val minimumFillPercent: Int = DEFAULT_FIL
     companion object {
         const val MIN_FILL_PERCENT = 30
         const val MAX_FILL_PERCENT = 100
-        const val DEFAULT_FILL_PERCENT = 60
+        const val FILL_STEP_PERCENT = 5
+        const val DEFAULT_FILL_PERCENT = 55
         val DEFAULT = LyricLayoutOptions()
     }
 }
