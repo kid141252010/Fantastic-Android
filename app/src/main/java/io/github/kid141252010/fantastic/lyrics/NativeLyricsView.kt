@@ -46,6 +46,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val cueEnd: Long = end,
         val gapBeforeOrdinal: Int = -1,
     ) {
+        var retiring = false
         val blur = LyricBlurTransition()
     }
     private val layout = object : LinearLayoutManager(context) {
@@ -706,7 +707,16 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         view.reduceMotion = !animate
         val deferRetirement = animate && !touch && !browsing && scrollState == SCROLL_STATE_IDLE &&
             (pendingMovePosition != NO_POSITION || now < view.lineMoveNotBefore)
-        view.setLinePresentation(emphasized, snap || !animate, now, deferRetirement)
+        val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, deferRetirement)
+        if (emphasized) {
+            if (row.retiring) {
+                row.retiring = false
+                blurTargetsDirty = true
+            }
+        } else if (retirementStarted && !row.retiring) {
+            row.retiring = true
+            blurTargetsDirty = true
+        }
         view.interludeStart = row.begin
         view.interludeEnd = row.end
         if (paintChanged) view.invalidate()
@@ -735,7 +745,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
             val row = displayed.getOrNull(getChildAdapterPosition(view)) ?: continue
-            if (row.lyric != null && view.hasActiveTextSweep(now)) nextBlurTextIds.put(row.id, true)
+            if (row.lyric != null && !row.retiring && view.hasActiveTextSweep(now)) nextBlurTextIds.put(row.id, true)
         }
         if (!sameIds(blurTextIds, nextBlurTextIds)) {
             copyIds(nextBlurTextIds, blurTextIds)
@@ -790,7 +800,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun targetBlur(row: Row): Float {
         if (row.dots || blurBrowsing || (row.lyric != null &&
-                (emphasizedLyricIds[row.id] || blurTextIds[row.id]))) return 0f
+                (emphasizedLyricIds[row.id] || (!row.retiring && blurTextIds[row.id])))) return 0f
         val ordinal = if (row.lyric != null) row.lyricIndex else song?.lines?.lastIndex ?: return 0f
         val gap = blurGapBeforeOrdinal
         val radius = if (gap != NO_POSITION) {
@@ -1012,7 +1022,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         override fun getItemId(position: Int) = displayed[position].id.toLong()
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
             val view = LyricInkView(parent.context)
-            view.onContentLayoutChanged = ::prepareResize
             view.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             return object : ViewHolder(view) {}
         }
