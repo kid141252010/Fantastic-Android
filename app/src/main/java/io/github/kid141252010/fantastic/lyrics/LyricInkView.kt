@@ -100,12 +100,15 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private class SpanColumn(
         val token: LyricToken, val main: StaticLayout, val reading: StaticLayout?,
+        val readingGap: Float,
         val ruby: List<RubyCell>, val baseCenter: Float, val mainOffset: Float,
         var width: Float, var gap: Float, var scale: Float, val offset: Int, val tokenIndex: Int,
         val grouped: Boolean, val total: Int, val sourceEnd: Int, var wrapped: Boolean = false,
     )
 
-    private class RubyCell(val token: LyricToken, val layout: StaticLayout)
+    private class RubyCell(val token: LyricToken, val layout: StaticLayout, val gapAfter: Float) {
+        val width = layout.width + gapAfter
+    }
 
     private val density get() = resources.displayMetrics.density
     private fun dp(value: Float) = value * density
@@ -637,6 +640,10 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun isSpace(char: Char) = Character.isWhitespace(char) || Character.isSpaceChar(char)
 
+    private fun annotationGapAfter(text: String, next: String?, textSize: Float): Float =
+        if (text.lastOrNull()?.let(::isSpace) == false && next?.firstOrNull()?.let(::isSpace) == false)
+            textSize * LyricTextAutospace.GAP_EM else 0f
+
     private fun nextWordBegins(tokens: List<LyricToken>): LongArray {
         val result = LongArray(tokens.size)
         var next = Long.MAX_VALUE
@@ -711,7 +718,6 @@ internal class LyricInkView(context: Context) : View(context) {
         val spacedSource = LyricTextAutospace.apply(rawSource)
         val source = spacedSource.text
         val rawReading = if (paired) buildString { for (token in tokens) append(token.pronunciation) } else ""
-        val spacedReading = if (paired) LyricTextAutospace.apply(rawReading) else null
         val columns = ArrayList<SpanColumn>(tokens.size)
         val emphasis = if (animated) wordGroups(tokens, backing) else arrayOfNulls<Group>(tokens.size)
         val nextBegins = nextWordBegins(tokens)
@@ -749,10 +755,8 @@ internal class LyricInkView(context: Context) : View(context) {
             val nextLeading = next?.text?.indexOfFirst { !it.isWhitespace() }?.coerceAtLeast(0) ?: 0
             val nextReadingLeading = next?.pronunciation?.indexOfFirst { !it.isWhitespace() }?.coerceAtLeast(0) ?: 0
             val mainAutoGap = if (next != null && !token.spaceAfter) {
-                if (spacedSource.hasGapBefore(nextSourceOffset + nextLeading)) mainPaint.textSize * .125f else 0f
+                if (spacedSource.hasGapBefore(nextSourceOffset + nextLeading)) mainPaint.textSize * LyricTextAutospace.GAP_EM else 0f
             } else 0f
-            val readingAutoGap = if (next != null && spacedReading?.hasGapBefore(nextReadingOffset) == true)
-                readingPaint.textSize * .125f else 0f
             val gapEnd = nextSourceOffset + if (duetRightAligned == true) 0 else nextLeading
             val readingGapEnd = nextReadingOffset + if (duetRightAligned == true) 0 else nextReadingLeading
             // c0/b0 put real whitespace INSIDE the measured word View, including a wrap boundary.
@@ -788,28 +792,39 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, minimumFill, readingSpaced) else readingLayoutText,
                 readingPaint, if (wrapReading) available else naturalReadingWidth,
             )
-            val ruby = if (hasRuby) token.ruby.filter { it.text.isNotBlank() }.map { segment ->
-                val paint = checkNotNull(rubyPaint)
-                val text = LyricTextAutospace.apply(segment.text).layoutText()
-                val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
-                RubyCell(LyricToken(segment.begin, segment.end, segment.text), textLayout(text, paint, width))
+            // Reserve annotation-only padding inside its column, not a new gap between main-text spans.
+            val readingGap = if (readingLayout != null) {
+                (annotationGapAfter(readingText, next?.pronunciation, readingPaint.textSize) - mainAutoGap).coerceAtLeast(0f)
+            } else 0f
+            val readingWidth = if (readingLayout != null) readingLayout.width + readingGap else 0f
+            val ruby = if (hasRuby) {
+                val segments = token.ruby.filter { it.text.isNotBlank() }
+                val nextReading = next?.ruby?.firstOrNull { it.text.isNotBlank() }?.text
+                segments.mapIndexed { index, segment ->
+                    val paint = checkNotNull(rubyPaint)
+                    val text = LyricTextAutospace.apply(segment.text).layoutText()
+                    val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
+                    val nextText = segments.getOrNull(index + 1)?.text ?: nextReading
+                    val gap = (annotationGapAfter(segment.text, nextText, paint.textSize) -
+                        if (index == segments.lastIndex) mainAutoGap else 0f).coerceAtLeast(0f)
+                    RubyCell(LyricToken(segment.begin, segment.end, segment.text), textLayout(text, paint, width), gap)
+                }
             } else emptyList()
             var baseCenter = 0f
             var mainOffset = 0f
-            val width = if (!hasRuby) maxOf(mainLayout.width, readingLayout?.width ?: 0).toFloat() else {
+            val width = if (!hasRuby) maxOf(mainLayout.width.toFloat(), readingWidth) else {
                 // Whitespace belongs to a column for wrapping, but ruby covers only its base text.
                 val first = mainText.indexOfFirst { !isSpace(it) }.coerceAtLeast(0)
                 val last = mainText.indexOfLast { !isSpace(it) } + 1
                 mainLayout.getSelectionPath(mainSpaced.displayOffset(first), mainSpaced.displayEndOffset(last), glyphPath)
                 glyphPath.computeBounds(glyphBounds, true)
                 baseCenter = glyphBounds.centerX()
-                val annotationWidth = maxOf(ruby.sumOf { it.layout.width }, readingLayout?.width ?: 0).toFloat()
+                val annotationWidth = maxOf(ruby.fold(0f) { total, cell -> total + cell.width }, readingWidth)
                 mainOffset = (annotationWidth / 2f - baseCenter).coerceAtLeast(0f)
                 maxOf(mainLayout.width + mainOffset, mainOffset + baseCenter + annotationWidth / 2f)
             }
-            val gap = maxOf(mainAutoGap, if (paired) readingAutoGap else 0f)
-            columns += SpanColumn(token, mainLayout, readingLayout, ruby, baseCenter, mainOffset,
-                minOf(width, available.toFloat()), gap,
+            columns += SpanColumn(token, mainLayout, readingLayout, readingGap, ruby, baseCenter, mainOffset,
+                minOf(width, available.toFloat()), mainAutoGap,
                 (available / width).coerceAtMost(1f), offset, tokenIndex, tokenIndex != wordLast, wordTotal, gapEnd)
             sourceOffset += token.text.length + if (token.spaceAfter) 1 else 0
             readingOffset += token.pronunciation.length
@@ -897,8 +912,9 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (rightToLeft) left += gap
                 fun addCell(layout: StaticLayout, baseline: Float, sweep: SweepRow): Block {
                     val reading = sweep.pronunciation
+                    val readingInset = if (reading) (if (rightToLeft) column.readingGap else -column.readingGap) / 2f else 0f
                     val cellLeft = left + if (column.ruby.isNotEmpty()) {
-                        (column.mainOffset + if (reading) column.baseCenter - layout.width / 2f else 0f) * column.scale
+                        (column.mainOffset + if (reading) column.baseCenter - layout.width / 2f + readingInset else 0f) * column.scale
                     } else if (rightToLeft) column.width - layout.width * column.scale else 0f
                     val block = Block(layout.text.toString(), layout.paint, layout, cellLeft,
                         baseline - layout.getLineBaseline(0), scaleX = column.scale, rightAligned = rightAligned).apply {
@@ -966,13 +982,15 @@ internal class LyricInkView(context: Context) : View(context) {
             bidi.getLevelAt(offset).toByte().also { offset += cells[index].token.text.length }
         }
         Bidi.reorderVisually(levels, 0, cells, 0, cells.size)
-        val width = ruby.sumOf { it.layout.width }
+        val width = ruby.fold(0f) { total, cell -> total + cell.width }
         var cellLeft = left + (column.mainOffset + column.baseCenter - width / 2f) * column.scale
         for (cell in cells) {
             val layout = cell.layout
             val token = cell.token
             val rtl = layout.getParagraphDirection(0) == Layout.DIR_RIGHT_TO_LEFT
             val cellWidth = layout.width * column.scale
+            val gap = cell.gapAfter * column.scale
+            if (rtl) cellLeft += gap
             val sweep = SweepRow(cellLeft, cellWidth, rtl, ruby = true)
             if (animated) sweepRows += sweep
             val block = Block(layout.text.toString(), layout.paint, layout, cellLeft,
@@ -1003,7 +1021,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     clearsPreviousRows = false, geometryOffset = 0f)
             }
             blocks += block
-            cellLeft += cellWidth
+            cellLeft += cellWidth + if (rtl) 0f else gap
         }
     }
 
