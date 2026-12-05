@@ -8,6 +8,7 @@ import android.text.style.ScaleXSpan
 /** Applies AMLL's render-only CJK/Latin autospace rules without changing lyric source text. */
 internal object LyricTextAutospace {
     internal const val GAP_CHAR = '\u3000'
+    internal const val GAP_EM = .125f
 
     private enum class Kind { CJK, LATIN, NUMBER, WAVE, OTHER }
 
@@ -28,7 +29,7 @@ internal object LyricTextAutospace {
         fun layoutText(): CharSequence {
             val offsets = gapOffsets ?: return text
             return SpannableString(text).apply {
-                for (offset in offsets) setSpan(ScaleXSpan(.125f), offset, offset + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                for (offset in offsets) setSpan(ScaleXSpan(GAP_EM), offset, offset + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
     }
