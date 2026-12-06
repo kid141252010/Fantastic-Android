@@ -4,6 +4,12 @@
 
 这是一个无比简洁的播放器
 
+<p align="center">
+  <img src="img/player.jpg" width="45%" alt="播放器与歌词界面" />
+  &nbsp;
+  <img src="img/library.jpg" width="45%" alt="资料库界面" />
+</p>
+
 ## 亮点
 
 - **一个搜索，三个音源和本机资料库。** 在 QQ 音乐、Apple Music、网易云音乐中查找歌曲、专辑、艺人和歌单，也可搜索本机资料库中的歌曲、艺人和专辑。
