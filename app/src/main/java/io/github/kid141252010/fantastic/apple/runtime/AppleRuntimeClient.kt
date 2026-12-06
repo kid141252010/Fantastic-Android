@@ -34,6 +34,16 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+private val SAFE_APPLE_LOGIN_DIAGNOSTICS = setOf(
+    "apple_auth_rejected", "apple_auth_flow_unavailable", "apple_login_cancelled",
+    "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",
+)
+private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
+
+private fun isSafeAppleLoginDiagnostic(value: String): Boolean =
+    value in SAFE_APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
+
+
 internal class AppleRuntimeClient(context: Context, private val origin: StateFlow<AppleOrigin>) : AutoCloseable {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -223,20 +233,13 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     accept(link.owner, publicRuntimeSnapshot(result))
                     if (continuation.isActive) continuation.resume(Unit)
                 } catch (error: Exception) {
-                    var cause: Throwable? = error
-                    var diagnostic: String? = null
-                    repeat(6) {
-                        val message = cause?.message.orEmpty().substringAfterLast(": ")
-                        if (message.matches(Regex("apple_auth_rejected_(?:\\d+|response_\\d+)|[a-z][a-z0-9_]{0,95}"))) {
-                            diagnostic = message
-                            return@repeat
-                        }
-                        cause = cause?.cause
-                    }
-                    val safeDiagnostic = diagnostic ?: state.value.diagnostic?.takeIf {
-                        it.matches(Regex("[a-z][a-z0-9_]{0,95}"))
-                    } ?: "apple_login_failed"
-                    if (continuation.isActive) continuation.resumeWithException(IllegalStateException(safeDiagnostic))
+                    val diagnostic = generateSequence(error as Throwable?) { it.cause }
+                        .take(6)
+                        .mapNotNull { cause -> cause.message?.substringAfterLast(": ")?.takeIf(::isSafeAppleLoginDiagnostic) }
+                        .firstOrNull()
+                        ?: state.value.diagnostic?.takeIf(::isSafeAppleLoginDiagnostic)
+                        ?: "apple_login_failed"
+                    if (continuation.isActive) continuation.resumeWithException(IllegalStateException(diagnostic))
                 } finally { releaseLease(consumer) }
             }
             continuation.invokeOnCancellation {

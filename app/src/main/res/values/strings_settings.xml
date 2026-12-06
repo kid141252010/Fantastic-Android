@@ -286,5 +286,6 @@
     <string name="settings_apple_runtime_error_verification">验证码格式不符合要求，请重新输入 Apple 提供的验证码。</string>
     <string name="settings_apple_runtime_error_account">Apple 登录未返回有效账号。</string>
     <string name="settings_apple_runtime_error_generic">Apple 登录未完成。错误详情仅显示脱敏诊断码。</string>
-    <string name="settings_apple_runtime_error_native_code">Apple 登录被拒绝；具体原因仅以 Apple 返回的数值错误码显示，未保留原始响应。</string>
+    <string name="settings_apple_runtime_error_native_code">Apple 返回的错误码／响应类型：%1$s（原始响应未保存）。</string>
+    <string name="settings_apple_runtime_login_privacy">账号名只保留在当前设置页，便于重试；密码和验证码不会保存。</string>
 </resources>

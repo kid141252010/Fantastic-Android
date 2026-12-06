@@ -429,7 +429,6 @@ class AppleRuntimeService : Service() {
 
     private fun current(): AppleRuntimeSnapshot = synchronized(lock) { state }
 
-
     /** Map only known local native errors to stable, non-sensitive diagnostics. */
     private fun loginFailureDiagnostic(failure: Throwable): String {
         var cause: Throwable? = failure
@@ -442,11 +441,12 @@ class AppleRuntimeService : Service() {
                 "Invalid native verification code" -> return "apple_verification_invalid"
                 "Native Apple authentication returned no active account", "Native authentication returned no active account" -> return "apple_auth_account_missing"
             }
-            if (message?.matches(Regex("apple_auth_rejected_(?:\\d+|response_\\d+)")) == true) return message
+            if (message?.matches(Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")) == true) return message
             cause = cause?.cause
         }
         return "apple_login_failed"
     }
+
     private fun fail(code: String, login: AppleLoginState = AppleLoginState.Failed) {
         publish(AppleRuntimeSnapshot.starting.copy(
             availability = if (initialized) AppleRuntimeAvailability.Ready else AppleRuntimeAvailability.Failed,

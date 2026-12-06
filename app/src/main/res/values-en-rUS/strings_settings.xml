@@ -287,5 +287,6 @@
     <string name="settings_apple_runtime_error_verification">The verification code format was not accepted. Re-enter the code supplied by Apple.</string>
     <string name="settings_apple_runtime_error_account">Apple sign-in did not return a valid account.</string>
     <string name="settings_apple_runtime_error_generic">Apple sign-in did not complete. Only a redacted diagnostic code is shown.</string>
-    <string name="settings_apple_runtime_error_native_code">Apple rejected the sign-in. The numeric error code from Apple is shown; the raw response was not retained.</string>
+    <string name="settings_apple_runtime_error_native_code">Apple error code / response type: %1$s (raw response not retained).</string>
+    <string name="settings_apple_runtime_login_privacy">The account name stays only on this settings page for retry; passwords and verification codes are not saved.</string>
 </resources>

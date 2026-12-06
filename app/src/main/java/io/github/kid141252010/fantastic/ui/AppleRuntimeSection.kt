@@ -133,14 +133,16 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     else -> null
                 }
                 if (loginError != null) Text(AppText.get(loginError), color = MaterialTheme.colorScheme.error)
-                if (it.startsWith("apple_auth_rejected_")) {
-                    Text(AppText.get(R.string.settings_apple_runtime_error_native_code),
-                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                if (!it.startsWith("apple_auth_rejected_"))
+                val rejectionCode = it.removePrefix("apple_auth_rejected_")
+                    .takeIf { value -> Regex("(?:-?\\d+|response_-?\\d+)").matches(value) }
+                if (rejectionCode != null) Text(AppText.get(R.string.settings_apple_runtime_error_native_code, rejectionCode),
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (rejectionCode == null)
                     Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
+            if (failed && state.diagnostic == null)
+                Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
                 OutlinedTextField(value = username, onValueChange = { username = it },
                     modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
@@ -151,11 +153,12 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     label = { Text(AppText.get(R.string.settings_apple_runtime_password)) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                Text(AppText.get(R.string.settings_apple_runtime_login_privacy),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 TextButton(enabled = !busy && state.availability == AppleRuntimeAvailability.Ready &&
                     username.isNotBlank() && password.isNotEmpty(), onClick = {
                     val name = username.trim()
                     val secret = password
-                    username = ""
                     password = ""
                     busy = true
                     failed = false

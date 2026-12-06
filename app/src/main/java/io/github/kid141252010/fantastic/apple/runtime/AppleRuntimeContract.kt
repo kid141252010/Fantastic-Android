@@ -136,7 +136,7 @@ internal fun publicRuntimeSnapshot(json: String): AppleRuntimeSnapshot = JSONObj
 
 /** Only non-secret, machine-readable diagnostics may reach public state. */
 internal fun safeRuntimeDiagnostic(value: String): String =
-    value.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,95}")) } ?: "native_operation_failed"
+    value.takeIf { it.matches(Regex("[a-z][a-z0-9_-]{0,95}")) } ?: "native_operation_failed"
 
 internal interface AppleNativeEvents {
     fun onChallenge(id: Long, kind: String, title: String, message: String, choices: Array<String>)
