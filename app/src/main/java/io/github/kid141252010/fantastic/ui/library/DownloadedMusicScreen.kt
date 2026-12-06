@@ -76,6 +76,7 @@ import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.amPageBackground
+import io.github.kid141252010.fantastic.ui.amListDivider
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 @OptIn(ExperimentalMaterial3Api::class)
@@ -497,14 +498,17 @@ private fun DownloadedTrackRow(
     trackNumber: String?,
 ) {
     val track = record.track
+    val numbered = style == AmSongRowStyle.AlbumNumbered
     AmSongRow(
         title = track.title,
         subtitle = track.source.librarySubtitle(track.artist, showLibrarySources),
         style = style,
-        artworkUrl = if (style == AmSongRowStyle.AlbumNumbered) null else track.artwork(120),
+        artworkUrl = if (numbered) null else track.artwork(120),
         trackNumber = trackNumber,
         favorite = favorite,
         playing = playing,
+        modifier = Modifier.amListDivider(style, enabled = numbered),
+        showDivider = !numbered,
         onClick = onClick,
         queueSwipeActions = queueSwipeActions,
         onQueueSwipe = onQueueSwipe,

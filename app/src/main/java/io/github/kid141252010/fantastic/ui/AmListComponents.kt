@@ -45,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
@@ -57,6 +59,8 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,6 +82,34 @@ internal fun amSecondaryLabelColor(): Color = if (MaterialTheme.colorScheme.back
 private fun amDividerColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < .5f) Color(0xA6545458) else Color(0x4A3C3C43)
 
 internal enum class AmSongRowStyle { Library, Collection, AlbumNumbered, Search, Shelf, Chart }
+
+private val AmSongRowStyle.dividerStart: Dp
+    get() = when (this) {
+        AmSongRowStyle.AlbumNumbered -> 48.dp
+        AmSongRowStyle.Search -> 16.dp
+        AmSongRowStyle.Collection -> 76.dp
+        AmSongRowStyle.Chart -> 104.dp
+        else -> 80.dp
+    }
+
+/** 列表项只画一条底线；放在侧滑与圆角裁剪外，不占用行高。 */
+@Composable
+internal fun Modifier.amListDivider(style: AmSongRowStyle, enabled: Boolean = true): Modifier {
+    if (!enabled) return this
+    val color = amDividerColor()
+    return drawWithCache {
+        val start = style.dividerStart.roundToPx().toFloat()
+        val end = if (style == AmSongRowStyle.Collection || style == AmSongRowStyle.AlbumNumbered)
+            16.dp.roundToPx().toFloat() else 0f
+        val thickness = .5.dp.roundToPx().coerceAtLeast(1).toFloat()
+        val offset = Offset(if (layoutDirection == LayoutDirection.Ltr) start else end, size.height - thickness)
+        val lineSize = Size((size.width - start - end).coerceAtLeast(0f), thickness)
+        onDrawWithContent {
+            drawContent()
+            drawRect(color, offset, lineSize)
+        }
+    }
+}
 
 /** The six native XML layouts have distinct slots; none inherits Material ListItem geometry. */
 @Composable
@@ -119,13 +151,6 @@ internal fun AmSongRow(
         AmSongRowStyle.Library, AmSongRowStyle.Collection, AmSongRowStyle.AlbumNumbered -> 10.dp
         AmSongRowStyle.Search -> 8.dp
         else -> 0.dp
-    }
-    val dividerStart = when (style) {
-        AmSongRowStyle.AlbumNumbered -> 48.dp
-        AmSongRowStyle.Search -> 16.dp
-        AmSongRowStyle.Collection -> 76.dp
-        AmSongRowStyle.Chart -> 104.dp
-        else -> 80.dp
     }
     val label = amLabelColor()
     val secondary = if (style == AmSongRowStyle.Library || chart) Color(0xFF8E8E93) else amSecondaryLabelColor()
@@ -174,7 +199,7 @@ internal fun AmSongRow(
             if (showDivider) {
                 val bottom = collection || numbered
                 HorizontalDivider(Modifier.align(if (bottom) Alignment.BottomStart else Alignment.TopStart)
-                    .padding(start = dividerStart, end = if (bottom) 16.dp else 0.dp),
+                    .padding(start = style.dividerStart, end = if (bottom) 16.dp else 0.dp),
                     thickness = .5.dp, color = amDividerColor())
             }
         }

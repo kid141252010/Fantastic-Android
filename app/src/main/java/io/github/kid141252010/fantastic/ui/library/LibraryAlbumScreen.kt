@@ -78,6 +78,7 @@ import io.github.kid141252010.fantastic.ui.AmCollectionHeader
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
+import io.github.kid141252010.fantastic.ui.amListDivider
 import io.github.kid141252010.fantastic.ui.CollectionDownloads
 import io.github.kid141252010.fantastic.ui.CollectionDownloadRemoval
 import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
@@ -200,6 +201,8 @@ internal fun LibraryAlbumScreen(
             }
         }
     }
+    val showCompleteAlbum = !loadingMetadata && metadataError == null && album.id.isNotBlank() && album.id != "0" &&
+        metadata?.trackCount?.let { it > savedTracks.size } == true
     BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen && collectionRemoval == null, onBack = onBack)
     Column(Modifier.fillMaxSize().background(amPageBackground())) {
         TopAppBar(title = { Text(stringResource(R.string.library_category_albums)) }, navigationIcon = { Md3BackButton(onBack) }, windowInsets = WindowInsets(0, 0, 0, 0),
@@ -258,6 +261,9 @@ internal fun LibraryAlbumScreen(
                     trackNumber = number,
                     favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                     playing = player.mediaId == track.mediaId,
+                    modifier = Modifier.amListDivider(AmSongRowStyle.AlbumNumbered,
+                        enabled = !showCompleteAlbum || index < displayTracks.lastIndex),
+                    showDivider = false,
                     queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
                     onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(track), insertion) },
                     onClick = { app.player.playQueue(displayTracks, index) },
@@ -286,7 +292,7 @@ internal fun LibraryAlbumScreen(
                         TextButton(onClick = { retry++ }) { Text(stringResource(R.string.library_retry)) }
                     }
                 }
-                album.id.isNotBlank() && album.id != "0" && metadata!!.trackCount!! > savedTracks.size -> item("show_complete_album") {
+                showCompleteAlbum -> item("show_complete_album") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page)) {
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         Text(stringResource(R.string.library_show_complete_album), Modifier.fillMaxWidth().clickable { onOpenCatalog(album.copy(country = metadata?.country ?: album.country)) }.padding(vertical = 12.dp),
