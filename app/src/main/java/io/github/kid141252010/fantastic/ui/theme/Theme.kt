@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.data.FontWeights
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.fonts.FontSnapshot
 
 /** Apple Music 的品牌红。 */
 val AppleRed = Color(0xFFFA2D48)
@@ -51,11 +52,12 @@ private val Dark = darkColorScheme(
 internal enum class FontWeightRole { Body, Title }
 
 internal val LocalFontWeights = staticCompositionLocalOf { FontWeights() }
+internal val LocalFontSnapshot = staticCompositionLocalOf { FontSnapshot.System }
 private val LocalAccentColors = staticCompositionLocalOf { Light }
 
-private fun TextStyle.withLocalAmFont(context: Context, customWeight: Int = 0): TextStyle {
+private fun TextStyle.withLocalAmFont(context: Context, snapshot: FontSnapshot, customWeight: Int = 0): TextStyle {
     val weight = if (customWeight == 0) fontWeight?.weight ?: 400 else customWeight
-    val face = LocalAmFonts.typeface(context, fontSize.value, weight, exactWeight = customWeight != 0)
+    val face = LocalAmFonts.typeface(context, fontSize.value, weight, snapshot, exactWeight = customWeight != 0)
         ?: return if (customWeight == 0) this else copy(fontWeight = FontWeight(weight))
     val resolvedWeight = if (customWeight == 0) LocalAmFonts.resolvedWeight(weight) else weight
     return copy(fontFamily = FontFamily(face), fontWeight = FontWeight(resolvedWeight))
@@ -66,7 +68,8 @@ internal fun TextStyle.withLocalAmFont(): TextStyle {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val weight = LocalFontWeights.current.body
-    return remember(this, context, configuration, weight) { withLocalAmFont(context, weight) }
+    val snapshot = LocalFontSnapshot.current
+    return remember(this, context, configuration, weight, snapshot.generation) { withLocalAmFont(context, snapshot, weight) }
 }
 
 /** Apply an override after a screen's explicit weight without changing its default appearance. */
@@ -77,14 +80,15 @@ internal fun TextStyle.withUserFontWeight(role: FontWeightRole = FontWeightRole.
     if (weights.body == 0 && weights.title == 0) return this
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    return remember(this, context, configuration, weight, defaultWeight) {
+    val snapshot = LocalFontSnapshot.current
+    return remember(this, context, configuration, weight, defaultWeight, snapshot.generation) {
         val base = if (weight == 0 && defaultWeight != null) copy(fontWeight = FontWeight(defaultWeight)) else this
-        base.withLocalAmFont(context, weight)
+        base.withLocalAmFont(context, snapshot, weight)
     }
 }
 
 @Composable
-fun FantasticTheme(prefs: Prefs, content: @Composable () -> Unit) {
+internal fun FantasticTheme(prefs: Prefs, snapshot: FontSnapshot, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val dark = isSystemInDarkTheme()
@@ -96,27 +100,27 @@ fun FantasticTheme(prefs: Prefs, content: @Composable () -> Unit) {
     }
     val weights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val typography = remember(context.assets, configuration.locales, configuration.fontScale,
-        configuration.densityDpi, weights.body, weights.title) {
+        configuration.densityDpi, weights.body, weights.title, snapshot.generation) {
         val defaults = Typography()
         defaults.copy(
-            displayLarge = defaults.displayLarge.withLocalAmFont(context, weights.title),
-            displayMedium = defaults.displayMedium.withLocalAmFont(context, weights.title),
-            displaySmall = defaults.displaySmall.withLocalAmFont(context, weights.title),
-            headlineLarge = defaults.headlineLarge.withLocalAmFont(context, weights.title),
-            headlineMedium = defaults.headlineMedium.withLocalAmFont(context, weights.title),
-            headlineSmall = defaults.headlineSmall.withLocalAmFont(context, weights.title),
-            titleLarge = defaults.titleLarge.withLocalAmFont(context, weights.title),
-            titleMedium = defaults.titleMedium.withLocalAmFont(context, weights.title),
-            titleSmall = defaults.titleSmall.withLocalAmFont(context, weights.title),
-            bodyLarge = defaults.bodyLarge.withLocalAmFont(context, weights.body),
-            bodyMedium = defaults.bodyMedium.withLocalAmFont(context, weights.body),
-            bodySmall = defaults.bodySmall.withLocalAmFont(context, weights.body),
-            labelLarge = defaults.labelLarge.withLocalAmFont(context, weights.body),
-            labelMedium = defaults.labelMedium.withLocalAmFont(context, weights.body),
-            labelSmall = defaults.labelSmall.withLocalAmFont(context, weights.body),
+            displayLarge = defaults.displayLarge.withLocalAmFont(context, snapshot, weights.title),
+            displayMedium = defaults.displayMedium.withLocalAmFont(context, snapshot, weights.title),
+            displaySmall = defaults.displaySmall.withLocalAmFont(context, snapshot, weights.title),
+            headlineLarge = defaults.headlineLarge.withLocalAmFont(context, snapshot, weights.title),
+            headlineMedium = defaults.headlineMedium.withLocalAmFont(context, snapshot, weights.title),
+            headlineSmall = defaults.headlineSmall.withLocalAmFont(context, snapshot, weights.title),
+            titleLarge = defaults.titleLarge.withLocalAmFont(context, snapshot, weights.title),
+            titleMedium = defaults.titleMedium.withLocalAmFont(context, snapshot, weights.title),
+            titleSmall = defaults.titleSmall.withLocalAmFont(context, snapshot, weights.title),
+            bodyLarge = defaults.bodyLarge.withLocalAmFont(context, snapshot, weights.body),
+            bodyMedium = defaults.bodyMedium.withLocalAmFont(context, snapshot, weights.body),
+            bodySmall = defaults.bodySmall.withLocalAmFont(context, snapshot, weights.body),
+            labelLarge = defaults.labelLarge.withLocalAmFont(context, snapshot, weights.body),
+            labelMedium = defaults.labelMedium.withLocalAmFont(context, snapshot, weights.body),
+            labelSmall = defaults.labelSmall.withLocalAmFont(context, snapshot, weights.body),
         )
     }
-    CompositionLocalProvider(LocalFontWeights provides weights, LocalAccentColors provides accentColors) {
+    CompositionLocalProvider(LocalFontWeights provides weights, LocalFontSnapshot provides snapshot, LocalAccentColors provides accentColors) {
         MaterialTheme(colorScheme = colors, typography = typography, content = content)
     }
 }

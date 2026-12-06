@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -98,6 +99,7 @@ fun SettingsScreen(
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
     val appleOrigin by prefs.appleOriginState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
+    val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
@@ -131,9 +133,10 @@ fun SettingsScreen(
     var checkedAddress by remember { mutableStateOf<String?>(null) }
     var neteaseCapabilities by remember { mutableStateOf<NeteaseCapabilities?>(null) }
     var neteaseError by remember { mutableStateOf<String?>(null) }
-    var choicePanel by remember { mutableStateOf<SettingsChoicePanel?>(null) }
-    var settingsSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var choicePanel by rememberSaveable { mutableStateOf<SettingsChoicePanel?>(null) }
+    var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var phraseDictionaryOpen by remember { mutableStateOf(false) }
+    var fontManagement by rememberSaveable { mutableStateOf(false) }
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
@@ -214,7 +217,9 @@ fun SettingsScreen(
     }
 
     val panel = choicePanel
-    if (panel == null) {
+    if (fontManagement) {
+        FontManagementScreen(app, onBack = { fontManagement = false })
+    } else if (panel == null) {
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -336,6 +341,12 @@ fun SettingsScreen(
                         ProviderAccountsSection(app)
                     }
                     if (settingsSection == SettingsSection.Appearance) {
+                        Md3SectionHeader(AppText.get(R.string.fonts_section))
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.fonts_title),
+                            summary = fontSettingsSummary(fonts, context),
+                            onClick = { fontManagement = true },
+                        )
                         Md3SectionHeader(AppText.get(R.string.settings_font_weights))
                         FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
                             prefs.fontWeights = prefs.fontWeights.copy(body = it)
@@ -665,7 +676,7 @@ fun SettingsScreen(
             }
         }
     }
-    BackHandler(enabled = choicePanel != null || settingsSection != null) {
+    BackHandler(enabled = !fontManagement && (choicePanel != null || settingsSection != null)) {
         if (choicePanel != null) choicePanel = null else settingsSection = null
     }
 }

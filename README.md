@@ -1,8 +1,27 @@
-# Fantastic Android
+<p align="center">
+  <img src="img/logo.svg" width="120" height="120" alt="Fantastic-Android Logo" />
+</p>
 
-[Fantastic](https://github.com/kid141252010/Fantastic) 的 Android 客户端，在手机上搜歌、听歌、看歌词，支持 Android 8.0 及以上。
+<h1 align="center">Fantastic-Android</h1>
 
-这是一个无比简洁的播放器
+<p align="center">
+  <strong><a href="https://github.com/kid141252010/Fantastic">Fantastic</a> 的 Android 客户端</strong> — 在手机上搜歌、听歌、看歌词，一个无比简洁的播放器。
+</p>
+
+<p align="center">
+  <a href="https://github.com/kid141252010/Fantastic-Android/releases/latest"><img src="https://img.shields.io/github/v/release/kid141252010/Fantastic-Android?style=flat-square&color=B0C1D5&labelColor=1C1C1C" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-EFEBE0?style=flat-square&logo=android&logoColor=EFEBE0&labelColor=1C1C1C" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-B0C1D5?style=flat-square&logo=kotlin&logoColor=B0C1D5&labelColor=1C1C1C" alt="Kotlin & Jetpack Compose" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kid141252010/Fantastic-Android?style=flat-square&color=EFEBE0&labelColor=1C1C1C" alt="Apache-2.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="#安装">下载安装</a> ·
+  <a href="#亮点">功能亮点</a> ·
+  <a href="docs/usage.md">使用指南</a> ·
+  <a href="docs/fonts.md">字体说明</a> ·
+  <a href="CHANGELOG.md">更新日志</a>
+</p>
 
 <p align="center">
   <img src="img/player.jpg" width="45%" alt="播放器与歌词界面" />
@@ -12,17 +31,28 @@
 
 ## 亮点
 
-- **一个搜索，三个音源和本机资料库。** 在 QQ 音乐、Apple Music、网易云音乐中查找歌曲、专辑、艺人和歌单，也可搜索本机资料库中的歌曲、艺人和专辑。
-- **歌词跟着唱。** 支持逐词高亮、辉光，翻译、音译、对唱和背景人声。
-- **播放器随手展开。** 封面、歌词和待播清单集中在一处，收起后音乐继续；重开应用保留队列与进度，等待手动播放。
-- **资料库与离线听。** 收藏音乐、建立歌单和文件夹、导入导出资料库，也可下载歌曲离线播放。
-
-设置与日常操作见[使用指南](docs/usage.md)，可选字体与本地打包见[字体说明](docs/fonts.md)。
+- **一个搜索，三个音源和本机资料库** — 在 QQ 音乐、Apple Music、网易云音乐中查找歌曲、专辑、艺人和歌单，同时支持搜索本机资料库中的歌曲、艺人和专辑。
+- **歌词跟着唱** — 支持逐词高亮、辉光效果、翻译、音译、对唱以及背景人声。
+- **播放器随手展开** — 封面、歌词与待播清单集中在一处，收起后音乐继续后台播放；重开应用自动保留播放队列与进度，等待手动继续。
+- **资料库与离线听** — 收藏音乐、建立歌单与文件夹、导入导出资料库，也可将歌曲下载至本地离线播放。
 
 ## 安装
 
-- 从 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新版安装包，安装即可。
+- **系统要求**：Android 8.0（API 26）及以上。
+- **下载方式**：前往 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新安装包（APK）直接安装即可。
+
+## 文档与相关项目
+
+- [使用指南](docs/usage.md) — 设置说明与日常操作指南
+- [字体说明](docs/fonts.md) — 可选字体配置与本地打包说明
+- [更新日志](CHANGELOG.md) — 版本迭代记录
+- [Fantastic（Web / 桌面端）](https://github.com/kid141252010/Fantastic) · [在线版](https://music.1412520.xyz)
+
+## 技术栈
+
+- **界面与架构**：Kotlin、Jetpack Compose、Material 3、Haze 毛玻璃动效、Coil 3
+- **音频与歌词**：AndroidX Media3（ExoPlayer / MediaSession）、原生 JNI（ALAC 解码）、Canvas 逐词歌词渲染
 
 ## 许可证
 
-本项目代码以 [Apache-2.0](LICENSE) 授权
+本项目代码以 [Apache-2.0](LICENSE) 许可证授权。
