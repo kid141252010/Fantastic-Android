@@ -1,6 +1,8 @@
 # Fantastic Android
 
-[Fantastic](https://github.com/kid141252010/Fantastic) 的 Android 客户端，连接自己的服务器，在手机上搜歌、听歌、看歌词，支持 Android 8.0 及以上。
+[Fantastic](https://github.com/kid141252010/Fantastic) 的 Android 客户端，在手机上搜歌、听歌、看歌词，支持 Android 8.0 及以上。
+
+这是一个无比简洁的播放器
 
 ## 亮点
 
