@@ -4,30 +4,18 @@ import android.icu.text.BreakIterator
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.StaticLayout
-import android.text.TextPaint
 import android.text.TextDirectionHeuristics
+import android.text.TextPaint
 import android.util.LruCache
+import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.Boundaries
+import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.Column
+import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.RowRange
 import java.util.Locale
-import java.util.TreeSet
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Prefer source spaces and phrases within the greedy line budget, without balancing row lengths. */
 internal object LyricTextWrapEngine {
-    internal data class RowRange(val start: Int, val endExclusive: Int)
-
-    /** Source offsets are UTF-16 positions in the complete, unmodified voice text. */
-    internal data class Column(val width: Float, val gapAfter: Float, val endOffset: Int, val mainLines: Int)
-
-    private class Boundaries(
-        val lines: IntArray,
-        val characters: IntArray,
-        val words: BooleanArray,
-        val preferred: BooleanArray,
-        val spaces: BooleanArray?,
-    ) {
-        val cacheUnits: Int get() = 2 * (lines.size + characters.size) + words.size + preferred.size + (spaces?.size ?: 0)
-    }
 
     // UTF-16-sized units: bounded text/offset storage, independent of width, font and playback frames.
     private val boundaryCache = object : LruCache<String, Boundaries>(256 * 1024) {
@@ -73,6 +61,7 @@ internal object LyricTextWrapEngine {
         width: Int,
         minimumFill: Float,
         spacing: LyricTextAutospace.Result? = null,
+        phraseSpans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
     ): CharSequence {
         if (text.isEmpty() || width <= 0) return text
         val source = spacing?.source ?: text.toString()
@@ -87,80 +76,28 @@ internal object LyricTextWrapEngine {
         val output = SpannableStringBuilder()
         var insertedWrap = false
         paragraphs(source) { start, end, separatorEnd ->
-            insertedWrap = appendParagraph(output, text, slice(source, start, end), paint, available, minimumFill) {
+            insertedWrap = appendParagraph(output, text, slice(source, start, end), paint, available, minimumFill,
+                LyricPhraseWrapPlanner.sliceSpans(phraseSpans, start, end)) {
                 display(start + it)
             } || insertedWrap
             output.append(text, display(end), display(separatorEnd))
         }
         if (!insertedWrap) return text
-        // Shaping and spans can make Android wrap again after our inserted breaks. In that case,
-        // use the unchanged SIMPLE layout: preferences may never add actual visible lines.
-        return if (lineCount(output, paint, width) <= lineCount(text, paint, width)) output else text
+        // Explicit user phrases may require more rows than the unconstrained SIMPLE layout.
+        // Retain the old line-budget safeguard when no custom phrase applies.
+        return if (phraseSpans.isNotEmpty() || lineCount(output, paint, width) <= lineCount(text, paint, width)) output else text
     }
 
-    /** Atomic timed/ruby groups share the text planner; column-internal main lines also cost budget. */
-    fun planRows(columns: List<Column>, available: Float, source: String, minimumFill: Float): List<RowRange> {
-        if (columns.isEmpty()) return emptyList()
-        val offsets = IntArray(columns.size + 1)
-        val widthPrefix = FloatArray(columns.size + 1)
-        val gapPrefix = FloatArray(columns.size + 1)
-        for (index in columns.indices) {
-            offsets[index + 1] = columns[index].endOffset
-            widthPrefix[index + 1] = widthPrefix[index] + columns[index].width
-            gapPrefix[index + 1] = gapPrefix[index] + columns[index].gapAfter
-        }
-        fun measure(start: Int, end: Int): Float = widthPrefix[end] - widthPrefix[start] +
-            if (end - start > 1) gapPrefix[end - 1] - gapPrefix[start] else 0f
-
-        val analysis = boundaries(source)
-        val allowed = BooleanArray(offsets.size) { index ->
-            index == 0 || index == columns.size ||
-                (analysis.characters.binarySearch(offsets[index]) >= 0 &&
-                    (analysis.lines.binarySearch(offsets[index]) >= 0 || analysis.spaces?.get(offsets[index]) == true))
-        }
-        val forced = BooleanArray(offsets.size)
-        for (index in columns.indices) {
-            for (offset in offsets[index] until offsets[index + 1]) {
-                if (isHardBreak(source[offset])) {
-                    forced[index + 1] = true
-                    allowed[index + 1] = true
-                    break
-                }
-            }
-        }
-        // Only an over-wide unbreakable run admits extra grapheme-safe column boundaries.
-        var previous = 0
-        for (end in 1..columns.size) {
-            if (!allowed[end]) continue
-            if (measure(previous, end) > available) {
-                for (index in previous + 1 until end) {
-                    if (analysis.characters.binarySearch(offsets[index]) >= 0) allowed[index] = true
-                }
-            }
-            previous = end
-        }
-        val ends = chooseEnds(
-            offsets = offsets,
-            available = available,
-            minimumFill = minimumFill,
-            analysis = analysis,
-            allowed = allowed,
-            forced = forced,
-            rowLines = if (columns.any { it.mainLines > 1 }) { start, end ->
-                var count = 1
-                for (index in start until end) count = maxOf(count, columns[index].mainLines)
-                count
-            } else null,
-            measure = ::measure,
-        )
-        val rows = ArrayList<RowRange>(ends.size)
-        var start = 0
-        for (end in ends) {
-            rows += RowRange(start, end)
-            start = end
-        }
-        return rows
-    }
+    /** Timed/ruby columns use the same production planner exercised by JVM unit tests. */
+    fun planRows(
+        columns: List<Column>,
+        available: Float,
+        source: String,
+        minimumFill: Float,
+        phraseSpans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
+    ): List<RowRange> = LyricLineBreakPlanner.planRows(
+        columns, available, source, minimumFill, boundaries(source), phraseSpans,
+    )
 
     private fun appendParagraph(
         output: SpannableStringBuilder,
@@ -169,6 +106,7 @@ internal object LyricTextWrapEngine {
         paint: TextPaint,
         available: Float,
         minimumFill: Float,
+        phraseSpans: IntArray,
         display: (Int) -> Int,
     ): Boolean {
         if (source.isEmpty() || desiredWidth(text, paint, display(0), display(source.length)) <= available) {
@@ -176,22 +114,13 @@ internal object LyricTextWrapEngine {
             return false
         }
         val analysis = boundaries(source)
-        val candidates = TreeSet<Int>()
-        for (offset in analysis.lines) {
-            if (analysis.characters.binarySearch(offset) >= 0) candidates += offset
-        }
-        val legal = candidates.toIntArray()
-        for (index in 0 until legal.lastIndex) {
-            val start = legal[index]
-            val end = legal[index + 1]
-            if (desiredWidth(text, paint, display(start), display(end)) <= available) continue
-            var character = analysis.characters.binarySearch(start) + 1
-            while (character < analysis.characters.size && analysis.characters[character] < end) {
-                candidates += analysis.characters[character++]
-            }
-        }
-        val offsets = candidates.toIntArray()
-        val rowEnds = chooseEnds(
+        val offsets = LyricPhraseWrapPlanner.lineBreakOffsets(
+            source = source,
+            naturalBreaks = analysis.lines,
+            characterBreaks = analysis.characters,
+            spans = phraseSpans,
+        ) { start, end -> desiredWidth(text, paint, display(start), display(end)) <= available }
+        val rowEnds = LyricLineBreakPlanner.chooseEnds(
             offsets = offsets,
             available = available,
             minimumFill = minimumFill,
@@ -207,87 +136,6 @@ internal object LyricTextWrapEngine {
         return rowEnds.size > 1
     }
 
-    /** A preferred cut is usable only when the greedy suffix still fits the remaining line budget. */
-    private fun chooseEnds(
-        offsets: IntArray,
-        available: Float,
-        minimumFill: Float,
-        analysis: Boundaries,
-        allowed: BooleanArray? = null,
-        forced: BooleanArray? = null,
-        rowLines: ((Int, Int) -> Int)? = null,
-        measure: (Int, Int) -> Float,
-    ): IntArray {
-        if (offsets.lastIndex == 0) return IntArray(0)
-        val candidates = allowed?.let { flags ->
-            IntArray(flags.count { it }).also { indices ->
-                var size = 0
-                for (index in flags.indices) if (flags[index]) indices[size++] = index
-            }
-        }
-        fun item(index: Int): Int = candidates?.get(index) ?: index
-        fun lines(start: Int, end: Int): Int = rowLines?.invoke(item(start), item(end)) ?: 1
-        val last = candidates?.lastIndex ?: offsets.lastIndex
-        val minimumWidth = available * minimumFill
-        val farthest = IntArray(last + 1)
-        val suffixLines = IntArray(last + 1)
-        var hardEnd = last
-        // Each suffix's maximum-fill end and line count are computed once per layout. Column
-        // widths use their existing prefixes; no paragraph copies or per-candidate layouts.
-        for (start in last - 1 downTo 0) {
-            if (forced?.get(item(start + 1)) == true) hardEnd = start + 1
-            var low = start + 1
-            var high = hardEnd
-            var fit = low // An over-wide grapheme/atomic group must still advance.
-            while (low <= high) {
-                val end = (low + high) ushr 1
-                if (measure(item(start), item(end)) <= available) {
-                    fit = end
-                    low = end + 1
-                } else high = end - 1
-            }
-            farthest[start] = fit
-            suffixLines[start] = lines(start, fit) + suffixLines[fit]
-        }
-
-        val ends = ArrayList<Int>()
-        var remaining = suffixLines[0]
-        var start = 0
-        while (start < last) {
-            val fit = farthest[start]
-            var chosen = fit
-            // Keep hard breaks and an already-fitting complete suffix. Preferred soft cuts must
-            // also fill enough width; if none qualifies, retain the maximum-fill legal end.
-            if (fit != last && forced?.get(item(fit)) != true) {
-                var low = start + 1
-                var high = fit
-                while (low <= high) {
-                    val end = (low + high) ushr 1
-                    if (measure(item(start), item(end)) < minimumWidth) low = end + 1 else high = end - 1
-                }
-                var priority = 3
-                for (end in fit downTo low) {
-                    if (lines(start, end) + suffixLines[end] > remaining) continue
-                    val offset = offsets[item(end)]
-                    val candidatePriority = when {
-                        analysis.spaces?.get(offset) == true -> 0
-                        analysis.preferred[offset] -> 1
-                        analysis.words[offset] -> 2
-                        else -> 3
-                    }
-                    if (candidatePriority < priority) {
-                        chosen = end
-                        priority = candidatePriority
-                        if (priority == 0) break
-                    }
-                }
-            }
-            ends += item(chosen)
-            remaining -= lines(start, chosen)
-            start = chosen
-        }
-        return ends.toIntArray()
-    }
 
     private fun boundaries(source: String): Boundaries {
         boundaryCache.get(source)?.let { return it }
@@ -307,8 +155,11 @@ internal object LyricTextWrapEngine {
         for (index in phrases.indices step 2) {
             preferred.fill(false, phrases[index] + 1, phrases[index + 1])
         }
-        return Boundaries(lines, characters, wordBreaks, preferred, spaceBreaks(source, lines))
-            .also { boundaryCache.put(source, it) }
+        val result = Boundaries(
+            lines, characters, wordBreaks, preferred, spaceBreaks(source, lines),
+        )
+        boundaryCache.put(source, result)
+        return result
     }
 
     /** Both sides of one breakable source-space run map to the same logical break. This also

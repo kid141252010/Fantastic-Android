@@ -76,6 +76,18 @@ class Prefs(context: Context) {
             .coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT),
     ))
     internal val lyricLayoutState: StateFlow<LyricLayoutOptions> = _lyricLayoutState.asStateFlow()
+    internal var lyricPhraseDictionaryEnabled: Boolean
+        get() = sp.getBoolean("lyricPhraseDictionaryEnabled", false)
+        set(value) = sp.edit { putBoolean("lyricPhraseDictionaryEnabled", value) }
+
+    internal var lyricPhraseDictionaryVersion: Int
+        get() = sp.getInt("lyricPhraseDictionaryVersion", 0)
+        set(value) = sp.edit { putInt("lyricPhraseDictionaryVersion", value) }
+
+    internal var lyricPhraseDictionaryUpdatedAt: Long
+        get() = sp.getLong("lyricPhraseDictionaryUpdatedAt", 0L)
+        set(value) = sp.edit { putLong("lyricPhraseDictionaryUpdatedAt", value) }
+
 
     private fun savedFontWeight(key: String): Int =
         sp.getInt(key, 0).takeIf { it in FontWeights.MIN..FontWeights.MAX } ?: 0

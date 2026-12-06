@@ -16,6 +16,7 @@ import io.github.kid141252010.fantastic.data.NeteaseAccountClient
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqApi
+import io.github.kid141252010.fantastic.data.LyricPhraseDictionary
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.AudioFileTransfer
 import io.github.kid141252010.fantastic.playback.NativeAudioHttp
@@ -52,6 +53,7 @@ class FantasticApp : Application() {
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
     val library by lazy { MusicLibrary(this) }
+    internal val lyricPhraseDictionary by lazy { LyricPhraseDictionary(this, prefs) }
     private val lyricsDelegate = lazy { LyricsController(this, api, apple, netease, player, prefs) }
     val lyrics by lyricsDelegate
 

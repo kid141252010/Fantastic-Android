@@ -97,6 +97,7 @@ fun SettingsScreen(
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
+    val phraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
@@ -128,6 +129,7 @@ fun SettingsScreen(
     var neteaseError by remember { mutableStateOf<String?>(null) }
     var choicePanel by remember { mutableStateOf<SettingsChoicePanel?>(null) }
     var settingsSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var phraseDictionaryOpen by remember { mutableStateOf(false) }
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
@@ -200,6 +202,12 @@ fun SettingsScreen(
                 checking = false
             }
         }
+    }
+
+    BackHandler(enabled = phraseDictionaryOpen) { phraseDictionaryOpen = false }
+    if (phraseDictionaryOpen) {
+        LyricPhraseDictionaryScreen(app, onBack = { phraseDictionaryOpen = false })
+        return
     }
 
     val panel = choicePanel
@@ -382,6 +390,21 @@ fun SettingsScreen(
                         LyricLayoutPreference(lyricLayout.minimumFillPercent) {
                             prefs.lyricLayout = prefs.lyricLayout.copy(minimumFillPercent = it)
                         }
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_phrase_wrap),
+                            summary = AppText.get(R.string.settings_lyric_phrase_wrap_summary),
+                            trailing = {
+                                Switch(
+                                    checked = phraseDictionary.enabled,
+                                    onCheckedChange = app.lyricPhraseDictionary::setEnabled,
+                                )
+                            },
+                        )
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_phrase_dictionary),
+                            summary = AppText.get(R.string.phrase_count, phraseDictionary.phrases.size),
+                            onClick = { phraseDictionaryOpen = true },
+                        )
                         Md3PreferenceRow(
                             title = AppText.get(R.string.settings_lyric_blur),
                             summary = AppText.get(if (lyricBlurSupported) R.string.settings_lyric_blur_summary else R.string.settings_lyric_blur_android_requirement),
