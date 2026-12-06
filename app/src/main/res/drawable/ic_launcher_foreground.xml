@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1536"
+    android:viewportHeight="1536">
+    <!-- Preserve the supplied SVG's 1024-unit canvas within the 72dp launcher layer. -->
+    <group
+        android:translateX="256"
+        android:translateY="256">
+        <path
+            android:fillColor="#EFEBE0"
+            android:pathData="M269,359 A60,60 0,0 1 329,419 V605 A60,60 0,0 1 209,605 V419 A60,60 0,0 1 269,359 Z M431,209 A60,60 0,0 1 491,269 V755 A60,60 0,0 1 371,755 V269 A60,60 0,0 1 431,209 Z M593,209 H755 A60,60 0,0 1 755,329 H593 A60,60 0,0 1 593,209 Z M593,389 A60,60 0,0 1 653,449 V513 A60,60 0,0 1 533,513 V449 A60,60 0,0 1 593,389 Z" />
+        <path
+            android:fillColor="#B0C1D5"
+            android:pathData="M755,389 A60,60 0,0 1 815,449 V605 A60,60 0,0 1 695,605 V449 A60,60 0,0 1 755,389 Z" />
+    </group>
+</vector>
