@@ -1,35 +1,33 @@
-&lt;div align=&quot;center&quot;&gt;
-  &lt;img src=&quot;img/logo.svg&quot; width=&quot;120&quot; height=&quot;120&quot; alt=&quot;Fantastic Android Logo&quot; /&gt;
-  &lt;h1&gt;Fantastic Android&lt;/h1&gt;
-  &lt;p&gt;
-    &lt;strong&gt;&lt;a href=&quot;https://github.com/kid141252010/Fantastic&quot;&gt;Fantastic&lt;/a&gt; 的 Android 客户端&lt;/strong&gt; — 在手机上搜歌、听歌、看歌词，一个无比简洁的播放器。
-  &lt;/p&gt;
-  &lt;p&gt;
-    &lt;a href=&quot;https://github.com/kid141252010/Fantastic-Android/releases/latest&quot;&gt;
-      &lt;img src=&quot;https://img.shields.io/github/v/release/kid141252010/Fantastic-Android?style=flat-square&amp;color=B0C1D5&amp;labelColor=1C1C1C&quot; alt=&quot;Latest Release&quot; /&gt;
-    &lt;/a&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/Android-8.0%2B-EFEBE0?style=flat-square&amp;logo=android&amp;logoColor=EFEBE0&amp;labelColor=1C1C1C&quot; alt=&quot;Android 8.0+&quot; /&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/Kotlin-Jetpack%20Compose-B0C1D5?style=flat-square&amp;logo=kotlin&amp;logoColor=B0C1D5&amp;labelColor=1C1C1C&quot; alt=&quot;Kotlin &amp; Jetpack Compose&quot; /&gt;
-    &lt;a href=&quot;LICENSE&quot;&gt;
-      &lt;img src=&quot;https://img.shields.io/github/license/kid141252010/Fantastic-Android?style=flat-square&amp;color=EFEBE0&amp;labelColor=1C1C1C&quot; alt=&quot;Apache-2.0 License&quot; /&gt;
-    &lt;/a&gt;
-  &lt;/p&gt;
-  &lt;p&gt;
-    &lt;a href=&quot;#安装&quot;&gt;下载安装&lt;/a&gt; ·
-    &lt;a href=&quot;#亮点&quot;&gt;功能亮点&lt;/a&gt; ·
-    &lt;a href=&quot;docs/usage.md&quot;&gt;使用指南&lt;/a&gt; ·
-    &lt;a href=&quot;docs/fonts.md&quot;&gt;字体说明&lt;/a&gt; ·
-    &lt;a href=&quot;CHANGELOG.md&quot;&gt;更新日志&lt;/a&gt;
-  &lt;/p&gt;
-&lt;/div&gt;
+<p align="center">
+  <img src="img/logo.svg" width="120" height="120" alt="Fantastic-Android Logo" />
+</p>
 
-&lt;br /&gt;
+<h1 align="center">Fantastic-Android</h1>
 
-&lt;p align=&quot;center&quot;&gt;
-  &lt;img src=&quot;img/player.jpg&quot; width=&quot;45%&quot; alt=&quot;播放器与歌词界面&quot; /&gt;
-  &amp;nbsp;&amp;nbsp;
-  &lt;img src=&quot;img/library.jpg&quot; width=&quot;45%&quot; alt=&quot;资料库界面&quot; /&gt;
-&lt;/p&gt;
+<p align="center">
+  <strong><a href="https://github.com/kid141252010/Fantastic">Fantastic</a> 的 Android 客户端</strong> — 在手机上搜歌、听歌、看歌词，一个无比简洁的播放器。
+</p>
+
+<p align="center">
+  <a href="https://github.com/kid141252010/Fantastic-Android/releases/latest"><img src="https://img.shields.io/github/v/release/kid141252010/Fantastic-Android?style=flat-square&color=B0C1D5&labelColor=1C1C1C" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-EFEBE0?style=flat-square&logo=android&logoColor=EFEBE0&labelColor=1C1C1C" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-B0C1D5?style=flat-square&logo=kotlin&logoColor=B0C1D5&labelColor=1C1C1C" alt="Kotlin & Jetpack Compose" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kid141252010/Fantastic-Android?style=flat-square&color=EFEBE0&labelColor=1C1C1C" alt="Apache-2.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="#安装">下载安装</a> ·
+  <a href="#亮点">功能亮点</a> ·
+  <a href="docs/usage.md">使用指南</a> ·
+  <a href="docs/fonts.md">字体说明</a> ·
+  <a href="CHANGELOG.md">更新日志</a>
+</p>
+
+<p align="center">
+  <img src="img/player.jpg" width="45%" alt="播放器与歌词界面" />
+  &nbsp;
+  <img src="img/library.jpg" width="45%" alt="资料库界面" />
+</p>
 
 ## 亮点
 
@@ -41,14 +39,14 @@
 ## 安装
 
 - **系统要求**：Android 8.0（API 26）及以上。
-- **下载方式**：前往 [Releases](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fkid141252010%2FFantastic-Android%2Freleases%2Flatest) 下载最新安装包（APK）直接安装即可。
+- **下载方式**：前往 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新安装包（APK）直接安装即可。
 
 ## 文档与相关项目
 
-- [使用指南](https://www.google.com/search?q=docs%2Fusage.md) — 设置说明与日常操作指南
-- [字体说明](https://www.google.com/search?q=docs%2Ffonts.md) — 可选字体配置与本地打包说明
-- [更新日志](https://www.google.com/search?q=CHANGELOG.md) — 版本迭代记录
-- [Fantastic（Web / 桌面端）](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fkid141252010%2FFantastic) · [在线版](https://www.google.com/search?q=https%3A%2F%2Fmusic.1412520.xyz)
+- [使用指南](docs/usage.md) — 设置说明与日常操作指南
+- [字体说明](docs/fonts.md) — 可选字体配置与本地打包说明
+- [更新日志](CHANGELOG.md) — 版本迭代记录
+- [Fantastic（Web / 桌面端）](https://github.com/kid141252010/Fantastic) · [在线版](https://music.1412520.xyz)
 
 ## 技术栈
 
@@ -57,4 +55,4 @@
 
 ## 许可证
 
-本项目代码以 [Apache-2.0](https://www.google.com/search?q=LICENSE) 许可证授权。
+本项目代码以 [Apache-2.0](LICENSE) 许可证授权。
