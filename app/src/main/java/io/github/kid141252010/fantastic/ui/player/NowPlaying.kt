@@ -64,6 +64,7 @@ import io.github.kid141252010.fantastic.playback.toTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 
 /** Fade for cover, lyrics and queue pane switches. */
 private val PlayerFragmentMotion = tween<Float>(500, easing = CubicBezierEasing(.25f, .1f, .25f, 1f))
@@ -108,10 +109,12 @@ internal fun NowPlayingContent(
     val lyricLayout by app.prefs.lyricLayoutState.collectAsStateWithLifecycle()
     val lyricPhraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val server = app.prefs.baseUrl
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active = rawTrack?.source == Source.Apple)
+    val requestIdentity = if (rawTrack?.source == Source.Apple) appleSourceIdentity else server
     val requestCountry = if (rawTrack?.source == Source.Apple) rawTrack.country.normalizedAppleCountry()
         ?: storefront.normalizedAppleCountry() else null
     val occurrence = state.trackOccurrence
-    val identity = remember(rawTrack, occurrence, server, requestCountry, pane) { Any() }
+    val identity = remember(rawTrack, occurrence, requestIdentity, requestCountry, pane) { Any() }
     var panel by remember(identity) { mutableStateOf<PlayerPanel?>(null) }
     var panelEpoch by remember(identity) { mutableStateOf(0) }
     fun changePanel(next: PlayerPanel?) { panelEpoch++; panel = next }
@@ -119,7 +122,8 @@ internal fun NowPlayingContent(
     val latestPane by rememberUpdatedState(pane)
     val latestOpenCatalog by rememberUpdatedState(onOpenCatalog)
     fun identityCurrent(): Boolean = rawTrack != null && player.state.value.currentTrack == rawTrack &&
-        player.state.value.trackOccurrence == occurrence && app.prefs.baseUrl == server && latestPane == pane &&
+        player.state.value.trackOccurrence == occurrence &&
+        (if (rawTrack.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == server) && latestPane == pane &&
         (rawTrack.source != Source.Apple ||
             (rawTrack.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry()) == requestCountry) && commitAllowed()
     fun panelCurrent(epoch: Int): Boolean = panel == PlayerPanel.Entities && panelEpoch == epoch && identityCurrent()

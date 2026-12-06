@@ -37,6 +37,7 @@ internal data class FullAudioRequest(
     val requestedNeteaseQuality: String? = null,
     val resolvedApple: AppleResolvedSource? = null,
     val appleSegmentPriority: AppleSegmentPriority = AppleSegmentPriority.Background,
+    val appleKey: PlaybackCacheKey? = null,
 )
 
 internal data class AudioFileInfo(
@@ -63,6 +64,10 @@ internal class AudioFileTransfer(
         progress: (Int?) -> Unit,
     ): AudioFileInfo {
         require(request.maxBytes > 0) { BackendText.cacheLimitInvalid }
+        if (request.appleKey?.appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device ||
+            request.resolvedApple?.key?.appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device) {
+            throw IOException(BackendText.appleDeviceStreamingOnly)
+        }
         withContext(Dispatchers.IO) { target.parentFile?.mkdirs() }
         val duration = maxOf(request.track.durationMs, request.expectedDurationMs)
         if (request.track.source == Source.Apple) {

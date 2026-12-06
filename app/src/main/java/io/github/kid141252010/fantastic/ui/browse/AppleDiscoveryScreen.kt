@@ -103,13 +103,15 @@ import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 /** Native Apple editorial catalogue, using only the configured Fantastic server. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier) {
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleSourceIdentity = rememberAppleSourceIdentity(app)
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
-    val downloads by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val player by app.player.state.collectAsStateWithLifecycle()
     val favoriteSongIds = remember(librarySnapshot) {
         librarySnapshot.items.asSequence()
@@ -176,20 +178,25 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     val requestCountry = target?.country ?: chartCountry ?: storefront
-    LaunchedEffect(radio, requestCountry, area, target, chartKind, genreId, retry) {
+    LaunchedEffect(radio, requestCountry, area, target, chartKind, genreId, retry, appleSourceIdentity) {
+        val requestIdentity = appleSourceIdentity
         moreJob?.cancel()
         loading = true
         loadingMore = false
         error = null
         model = null
         try {
-            model = loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            val loaded = loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            currentCoroutineContext().ensureActive()
+            if (app.apple.originCacheKey() == requestIdentity) model = loaded
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
+            if (app.apple.originCacheKey() == requestIdentity) {
+                error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
+            }
         } finally {
-            loading = false
+            if (app.apple.originCacheKey() == requestIdentity) loading = false
         }
     }
 
@@ -230,16 +237,17 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     fun playSong(entry: DiscoveryEntry) {
-        appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
+        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
     }
 
     fun queueSong(entry: DiscoveryEntry, insertion: QueueInsertion) {
-        appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
+        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
     }
 
     fun showSongOptions(entry: DiscoveryEntry) {
-        if (appleSongHitForCurrentCountry(entry, storefront)?.track != null) songOptionsEntry = entry
+        if (app.apple.originCacheKey() == appleSourceIdentity && appleSongHitForCurrentCountry(entry, storefront)?.track != null) songOptionsEntry = entry
     }
+
 
     val title = when {
         target != null -> target.title
@@ -400,6 +408,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         try {
                                             val response = app.apple.page(cursor, params = TRACK_PAGE_PARAMS)
                                             currentCoroutineContext().ensureActive()
+                                            if (app.apple.originCacheKey() != appleSourceIdentity) return@launch
                                             val chart = pageModel.nextChartKind
                                             val page = if (chart != null) response.charts(chart).firstOrNull() else null
                                             val more = page?.data ?: response.data
@@ -421,9 +430,11 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
-                                            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
+                                            if (app.apple.originCacheKey() == appleSourceIdentity) {
+                                                error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
+                                            }
                                         } finally {
-                                            loadingMore = false
+                                            if (app.apple.originCacheKey() == appleSourceIdentity) loadingMore = false
                                         }
                                     }
                                 }
@@ -438,7 +449,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     val menuEntry = songOptionsEntry
     val menuHit = menuEntry?.let { appleSongHitForCurrentCountry(it, storefront) }
     val menuTrack = menuHit?.track
-    LaunchedEffect(menuEntry, storefront) {
+    LaunchedEffect(menuEntry, storefront, appleSourceIdentity) {
         if (menuEntry != null && menuHit == null) songOptionsEntry = null
     }
     BackHandler(enabled = menuEntry != null) { songOptionsEntry = null }

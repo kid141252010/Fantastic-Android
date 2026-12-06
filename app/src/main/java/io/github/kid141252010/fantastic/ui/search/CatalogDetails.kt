@@ -138,6 +138,7 @@ import io.github.kid141252010.fantastic.ui.Md3EmptyState
 import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.formatTime
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
@@ -194,9 +195,11 @@ internal fun CatalogDetails(
     interactive: Boolean = true,
     onClose: () -> Unit,
 ) {
-    val root = remember(source, kind, id, country) {
+    val appleSourceIdentity = rememberAppleSourceIdentity(app)
+    val root = remember(source, kind, id, country, appleSourceIdentity.takeIf { source == Source.Apple }) {
         DetailTarget(source, normalizedKind(kind), id,
-            if (source == Source.Apple) country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null)
+            if (source == Source.Apple) country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null,
+            appleSourceIdentity.takeIf { source == Source.Apple })
     }
     var history by remember { mutableStateOf(listOf(DetailDestination(root))) }
     var handledOpenRequest by remember { mutableStateOf(openRequest) }
@@ -204,8 +207,14 @@ internal fun CatalogDetails(
         handledOpenRequest = openRequest
         if (root != history.last().target) history = history + DetailDestination(root)
     }
+    LaunchedEffect(appleSourceIdentity) {
+        if (history.any { it.target.source == Source.Apple && it.target.sourceIdentity != appleSourceIdentity }) {
+            history = listOf(DetailDestination(root))
+        }
+    }
     val destination = history.last()
     val current = destination.target
+    val currentAppleSourceStale = current.source == Source.Apple && current.sourceIdentity != appleSourceIdentity
     val player by app.player.state.collectAsStateWithLifecycle()
     val detailStates = rememberSaveableStateHolder()
     val changeSection: (String?) -> Unit = { section ->
@@ -257,8 +266,8 @@ internal fun CatalogDetails(
                     },
                     navigationIcon = { Md3BackButton(back) },
                     actions = {
-                        IconButton(enabled = interactive && moreActionState.value != null,
-                            onClick = { if (interactive) moreActionState.value?.invoke() }) {
+                        IconButton(enabled = interactive && !currentAppleSourceStale && moreActionState.value != null,
+                            onClick = { if (interactive && !currentAppleSourceStale) moreActionState.value?.invoke() }) {
                             Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.catalog_action_more, kindLabel(current.kind)))
                         }
                     },
@@ -269,16 +278,23 @@ internal fun CatalogDetails(
                     scrollBehavior = scrollBehavior,
                 )
                 detailStates.SaveableStateProvider("${history.size}:$current") {
-                    key(current, history.size) {
+                    if (currentAppleSourceStale) {
+                        Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                    } else key(current, history.size) {
                         DetailBody(app, current, destination.state, play, playOrdered, playbackError, registerMore, player, interactive,
                             sectionKey = destination.sectionKey,
                             onSectionChange = changeSection,
                             onQualityOpen = { track -> qualityTrack = track; qualityExpanded = true },
-                            navigate = { target -> if (target != current) history = history + DetailDestination(target) })
+                            navigate = { target ->
+                                val scopedTarget = target.copy(sourceIdentity = appleSourceIdentity.takeIf { target.source == Source.Apple })
+                                if (app.apple.originCacheKey() == appleSourceIdentity && scopedTarget != current) {
+                                    history = history + DetailDestination(scopedTarget)
+                                }
+                            })
                     }
                 }
             }
-            qualityTrack?.let { track ->
+            if (!currentAppleSourceStale) qualityTrack?.let { track ->
                 NeteaseSongControls(app, track, player.mediaId, play,
                     expanded = qualityExpanded, onDismiss = { qualityExpanded = false }, playbackError = playbackError)
             }
@@ -287,7 +303,7 @@ internal fun CatalogDetails(
     }
 }
 
-private data class DetailTarget(val source: Source, val kind: String, val id: String, val country: String? = null)
+private data class DetailTarget(val source: Source, val kind: String, val id: String, val country: String? = null, val sourceIdentity: String? = null)
 private data class DetailDestination(val target: DetailTarget, val sectionKey: String? = null, val state: DetailState = DetailState())
 private class DetailState {
     val page = mutableStateOf<DetailPage?>(null)
@@ -349,6 +365,7 @@ private fun DetailBody(
     val repository = remember(app, target, detailState) {
         detailState.repository ?: DetailRepository(app, target).also { detailState.repository = it }
     }
+    fun sourceIdentityCurrent(): Boolean = target.source != Source.Apple || app.apple.originCacheKey() == target.sourceIdentity
     var frameActive by remember { mutableStateOf(true) }
     DisposableEffect(Unit) { onDispose { frameActive = false } }
     var page by detailState.page
@@ -365,17 +382,20 @@ private fun DetailBody(
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
     val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val attemptedArtists = remember(repository) { mutableSetOf<DetailTarget>() }
     LaunchedEffect(repository, retry) {
         if (page != null) return@LaunchedEffect
         error = null
         attemptedArtists.clear()
         try {
-            page = repository.load()
+            val loadedPage = repository.load()
+            ensureActive()
+            if (sourceIdentityCurrent()) page = loadedPage
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = detailError(e)
+            if (sourceIdentityCurrent()) error = detailError(e)
         }
     }
     val loaded = page
@@ -432,7 +452,7 @@ private fun DetailBody(
         val tracks = if (ownCollection) resolvedCollectionTracks ?: terminalCollectionTracks ?: repository.completeTracks(section)
             else repository.completeTracks(section)
         currentCoroutineContext().ensureActive()
-        if (!frameActive || page?.sections?.none { it.key == section.key } != false) {
+        if (!sourceIdentityCurrent() || !frameActive || page?.sections?.none { it.key == section.key } != false) {
             throw CancellationException(AppText.get(R.string.catalog_page_left))
         }
         if (tracks.isEmpty()) throw DetailUnavailable(AppText.get(R.string.catalog_no_songs_from_server))
@@ -450,19 +470,19 @@ private fun DetailBody(
         try {
             val tracks = resolveCollectionTracks(section)
             currentCoroutineContext().ensureActive()
-            if (!frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
+            if (!sourceIdentityCurrent() || !frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
             action(tracks)
             return tracks
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            if (!frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
+            if (!sourceIdentityCurrent() || !frameActive || request != collectionPlayRequest) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
             val message = AppText.get(R.string.catalog_collection_load_error, detailError(e))
             collectionPlayError = message
             throw DetailUnavailable(message)
         } finally {
-            if (frameActive && request == collectionPlayRequest) collectionPlayBusy = null
+            if (sourceIdentityCurrent() && frameActive && request == collectionPlayRequest) collectionPlayBusy = null
         }
     }
     fun loadCollection(section: DetailSection, action: (List<Track>) -> Unit) {
@@ -497,6 +517,7 @@ private fun DetailBody(
                 val artwork = repository.artistArtwork(entry.target.id, entry.target.country)
                     ?.takeIf { it.isNotBlank() } ?: continue
                 ensureActive()
+                if (!sourceIdentityCurrent()) return@LaunchedEffect
                 page = page?.let { latest -> latest.copy(sections = latest.sections.map { section ->
                     section.copy(entries = section.entries.map { current ->
                         if (current.target == entry.target) current.copy(artwork = artwork) else current
@@ -534,6 +555,7 @@ private fun DetailBody(
         try {
             val addition = repository.more(cursor)
             currentCoroutineContext().ensureActive()
+            if (!sourceIdentityCurrent()) return
             page = page?.let { current -> current.copy(sections = current.sections.map { latest ->
                 if (latest.key != section.key || latest.next != cursor) latest else {
                     val entries = if (latest.key == entityTracksKey) latest.entries + addition.entries else {
@@ -548,9 +570,9 @@ private fun DetailBody(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            sectionErrors = sectionErrors + (section.key to detailError(e))
+            if (sourceIdentityCurrent()) sectionErrors = sectionErrors + (section.key to detailError(e))
         } finally {
-            busySections = busySections - section.key
+            if (sourceIdentityCurrent()) busySections = busySections - section.key
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -603,13 +625,13 @@ private fun DetailBody(
                     { playCollection(section, firstPlayable, true) }
                 }
                 val onDownload: (() -> Unit)? = when {
-                    interactive && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
-                        entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
-                    })
-                    interactive && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
-                        if (playableSection != null && loaded.song == null) loadCollection(playableSection) { app.downloads.enqueue(it) }
-                        else app.downloads.enqueue(playable)
-                    })
+                    interactive && (target.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
+                         entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
+                     })
+                    interactive && (target.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
+                         if (playableSection != null && loaded.song == null) loadCollection(playableSection) { app.downloads.enqueue(it) }
+                         else app.downloads.enqueue(playable)
+                     })
                     else -> null
                 }
                 if (collectionHeader) {

@@ -54,6 +54,8 @@ class AppleCatalogApi(
     private val prefs: Prefs,
     motionArtworkIndex: File,
 ) {
+    internal var deviceAccountKey: () -> String? = { null }
+    internal var deviceHttp: AppleDeviceHttp? = null
     private val json = Json { ignoreUnknownKeys = true }
     private val motionArtworkFile = AtomicFile(motionArtworkIndex)
     private val motionArtworkMutex = Mutex()
@@ -63,6 +65,46 @@ class AppleCatalogApi(
         .readTimeout(api.client.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
         .build()
     @Volatile private var communityEndpoint: Pair<String, CommunityLyricsEndpoint>? = null
+    internal val isDeviceOrigin: Boolean get() = prefs.appleOrigin == AppleOrigin.Device
+
+
+    internal fun originCacheKey(): String? = when (prefs.appleOrigin) {
+        AppleOrigin.Server -> prefs.baseUrl
+        AppleOrigin.Device -> deviceAccountKey()?.takeIf(String::isNotBlank)?.let { "device:$it" }
+    }
+
+    private data class RequestSource(val origin: AppleOrigin, val identity: String, val serverBaseUrl: String?)
+
+    private fun captureSource(serverBaseUrl: String? = null, expectedIdentity: String? = null): RequestSource {
+        if (serverBaseUrl != null && prefs.appleOrigin != AppleOrigin.Server) {
+            throw IOException(BackendText.appleCacheSourceMismatch)
+        }
+        val source = when (prefs.appleOrigin) {
+            AppleOrigin.Server -> {
+                val base = serverBaseUrl ?: prefs.baseUrl
+                val normalized = SourceStatus.normalizeBaseUrl(base) ?: throw IOException(BackendText.serverInvalid)
+                RequestSource(AppleOrigin.Server, normalized, normalized)
+            }
+            AppleOrigin.Device -> {
+                val account = deviceAccountKey()?.takeIf(String::isNotBlank)
+                    ?: throw IOException(BackendText.appleDeviceRuntimeUnavailable)
+                RequestSource(AppleOrigin.Device, "device:$account", null)
+            }
+        }
+        if (expectedIdentity != null && source.identity != expectedIdentity) throw IOException(BackendText.appleCacheSourceMismatch)
+        ensureSource(source)
+        return source
+    }
+
+    private fun ensureSource(source: RequestSource) {
+        val current = when (source.origin) {
+            AppleOrigin.Server -> prefs.appleOrigin == AppleOrigin.Server &&
+                SourceStatus.normalizeBaseUrl(prefs.baseUrl) == source.serverBaseUrl
+            AppleOrigin.Device -> prefs.appleOrigin == AppleOrigin.Device &&
+                deviceAccountKey()?.let { "device:$it" } == source.identity
+        }
+        if (!current) throw IOException(BackendText.appleCacheSourceMismatch)
+    }
 
     enum class Entity(val route: String) {
         Song("songs"), Album("albums"), Artist("artists"), Playlist("playlists"),
@@ -73,20 +115,53 @@ class AppleCatalogApi(
         Grouping("groupings"), Room("rooms"), MultiRoom("multirooms"),
     }
 
-    /** The full proxy response remains available for charts, metadata and unrecognized API fields. */
+    /** The full Apple response remains available for charts, metadata and unfamiliar resource types. */
     suspend fun request(
         path: String,
         params: Map<String, String> = emptyMap(),
         language: String? = null,
-    ): AppleCatalogResponse = request(proxyUrl(path, params, language))
+    ): AppleCatalogResponse {
+        val source = captureSource()
+        return request(requestUrl(path, params, language, source), source)
+    }
 
-    private suspend fun request(url: HttpUrl): AppleCatalogResponse {
-        val body = requestJson(url)
+    private suspend fun request(path: String, params: Map<String, String>, language: String?, source: RequestSource): AppleCatalogResponse =
+        request(requestUrl(path, params, language, source), source)
+
+    private suspend fun request(url: HttpUrl, source: RequestSource): AppleCatalogResponse {
+        val body = requestJson(url, source)
+        ensureSource(source)
         return json.decodeFromJsonElement<AppleCatalogResponse>(body).copy(
             raw = body,
             requestStorefront = REQUEST_COUNTRY.find(url.encodedPath)?.groupValues?.get(1).normalizedAppleCountry(),
         )
     }
+
+    private fun requestUrl(path: String, params: Map<String, String>, language: String?, source: RequestSource): HttpUrl {
+        val relative = if (path.startsWith("/amp/v1/")) path.removePrefix("/amp") else path
+        val parsed = APPLE_CATALOG_BASE.resolve(relative) ?: throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
+        require(parsed.scheme == "https" && parsed.host == "api.music.apple.com" &&
+            parsed.username.isEmpty() && parsed.password.isEmpty() && parsed.port == 443) {
+            BackendText.appleCatalogPathInvalid
+        }
+        val route = parsed.encodedPath
+        require(!relative.contains('#') && !route.contains("..") && ROUTE.matches(route)) {
+            BackendText.appleCatalogPathInvalid
+        }
+        val builder = when (source.origin) {
+            AppleOrigin.Server -> "${source.serverBaseUrl}/amp$route".toHttpUrl().newBuilder()
+            AppleOrigin.Device -> APPLE_CATALOG_BASE.newBuilder().encodedPath(route)
+        }
+        parsed.queryParameterNames.forEach { key ->
+            if (builder.build().queryParameter(key) == null) parsed.queryParameterValues(key).forEach { builder.addQueryParameter(key, it) }
+        }
+        params.forEach { (key, value) -> if (value.isNotEmpty()) builder.setQueryParameter(key, value) }
+        language?.takeIf { it.isNotBlank() }?.let { builder.setQueryParameter("l", it) }
+        return builder.build()
+    }
+
+
+
 
     suspend fun search(
         term: String,
@@ -145,31 +220,32 @@ class AppleCatalogApi(
         storefront: String = prefs.storefront,
         language: String? = null,
         params: Map<String, String> = emptyMap(),
-    ): AppleCatalogResource = entity(type, id, storefront, prefs.baseUrl, language, params)
+    ): AppleCatalogResource = entity(type, id, storefront, captureSource(), language, params)
 
     private suspend fun entity(
         type: Entity,
         id: String,
         storefront: String,
-        baseUrl: String,
+        source: RequestSource,
         language: String? = null,
         params: Map<String, String> = emptyMap(),
     ): AppleCatalogResource {
         val path = "${catalog(storefront)}/${type.route}/${segment(id)}"
         val defaults = entityParams(type)
         val query = if (params.isEmpty()) defaults else defaults + params
-        val response = request(proxyUrl(path, query, language, baseUrl))
+        val response = request(path, query, language, source)
         return response.data.firstOrNull { it.id == id }
             ?: throw IOException(BackendText.appleCatalogResourceNotFound)
     }
 
     internal suspend fun songCredits(id: String, storefront: String): List<SongCreditSection> {
+        val source = captureSource()
         val path = "${catalog(storefront)}/${Entity.Song.route}/${segment(id)}"
         val response = try {
-            request(path, mapOf("include" to "credits", "extend[role-categories]" to "titleInTitleCase,title"))
+            request(path, mapOf("include" to "credits", "extend[role-categories]" to "titleInTitleCase,title"), null, source)
         } catch (error: AppleCatalogHttpException) {
             if (error.statusCode != 400) throw error
-            request(path)
+            request(path, emptyMap(), null, source)
         }
         val song = response.data.firstOrNull { it.id == id && it.type == Entity.Song.route }
             ?: throw IOException(BackendText.appleCatalogResourceNotFound)
@@ -274,15 +350,16 @@ class AppleCatalogApi(
             "types" to "activities,apple-curators,editorial-items",
         ), language)
 
-    /** All storefront pages, following Apple's next URLs as in upstream i18n.js. */
-    suspend fun storefronts(baseUrl: String = prefs.baseUrl): List<AppleStorefront> {
+    /** All storefront pages, following Apple's next URLs within the selected origin. */
+    suspend fun storefronts(baseUrl: String? = null): List<AppleStorefront> {
+        val source = captureSource(serverBaseUrl = baseUrl)
         val result = linkedMapOf<String, AppleStorefront>()
         val seen = hashSetOf<String>()
         var next: String? = "/v1/storefronts"
         while (next != null) {
             val path = next
             if (!seen.add(path)) throw IOException(BackendText.appleStorefrontPageRepeated)
-            val response = request(proxyUrl(path, emptyMap(), null, baseUrl = baseUrl))
+            val response = request(path, emptyMap(), null, source)
             for (resource in response.data) {
                 val tags = resource.attributes.strings("supportedLanguageTags")
                 if (tags.isEmpty()) continue
@@ -292,6 +369,7 @@ class AppleCatalogApi(
             }
             next = response.next?.takeIf { it.isNotBlank() }
         }
+        ensureSource(source)
         if (result.isEmpty()) throw IOException(BackendText.appleStorefrontsEmpty)
         return result.values.toList()
     }
@@ -303,27 +381,67 @@ class AppleCatalogApi(
         return preferred?.takeIf { it in info.supportedLanguageTags } ?: info.defaultLanguageTag
     }
 
-    /** Raw TTML, null only for the upstream's documented no-lyrics (404) response. */
-    suspend fun songTtml(id: String, options: AppleLyricsOptions): String? {
+    /** Raw TTML; null only when the selected provider reports no lyrics. */
+    suspend fun songTtml(
+        id: String,
+        options: AppleLyricsOptions,
+        storefront: String = prefs.storefront,
+        expectedIdentity: String? = null,
+    ): String? {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
         require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
             BackendText.appleLyricsTagsInvalid
         }
-        val url = api.url("/lyrics/$id").toHttpUrl().newBuilder()
-            .addQueryParameter("language", options.language)
-            .addQueryParameter("script", options.script)
-            .build()
-        val response = fetch(url, lyricsClient)
+        val source = captureSource(expectedIdentity = expectedIdentity)
+        val response = when (source.origin) {
+            AppleOrigin.Server -> {
+                val url = api.url("/lyrics/$id").toHttpUrl().newBuilder()
+                    .addQueryParameter("language", options.language)
+                    .addQueryParameter("script", options.script)
+                    .build()
+                fetch(url, lyricsClient)
+            }
+            AppleOrigin.Device -> {
+                val url = APPLE_CATALOG_BASE.newBuilder()
+                    .addPathSegments("v1/catalog/${country(storefront)}/songs/${segment(id)}/syllable-lyrics")
+                    .addQueryParameter("l", options.language)
+                    .build()
+                fetchApple(url, source)
+            }
+        }
+        ensureSource(source)
         if (response.code == 404) return null
         if (response.code !in 200..299) throw httpFailure(response)
         if (response.body.isBlank()) throw IOException(BackendText.responseEmpty)
-        return response.body
+        return if (source.origin == AppleOrigin.Server) response.body else parseAppleSyllableTtml(response.body)
+    }
+
+    private suspend fun fetchApple(url: HttpUrl, source: RequestSource): HttpBody {
+        ensureSource(source)
+        val expectedAccount = source.identity.removePrefix("device:")
+        val reply = (deviceHttp ?: throw IOException(BackendText.appleDeviceRuntimeUnavailable))
+            .request(url, expectedAccount = expectedAccount)
+        ensureSource(source)
+        return HttpBody(reply.code, reply.body, reply.retryAfter)
+    }
+
+    private fun parseAppleSyllableTtml(body: String): String? {
+        val root = try {
+            json.parseToJsonElement(body) as? JsonObject
+        } catch (error: SerializationException) {
+            throw IOException(BackendText.catalogJsonInvalid, error)
+        } ?: throw IOException(BackendText.catalogNotObject)
+        val data = root["data"] as? JsonArray ?: return null
+        for (item in data) {
+            val attributes = (item as? JsonObject)?.get("attributes") as? JsonObject ?: continue
+            attributes.nonBlankString("ttml")?.let { return it }
+        }
+        return null
     }
 
     suspend fun playerMotionArtwork(track: Track): AppleMotionArtwork? {
         if (track.source != Source.Apple) return null
-
-        val baseUrl = prefs.baseUrl
+        val source = captureSource()
         val storefront = track.country.normalizedAppleCountry() ?: prefs.storefront
         val knownAlbumId = track.albumId.takeIf(String::isMotionCatalogId)
         motionDiagnostics.record("lookup start album_known=${knownAlbumId != null}")
@@ -332,29 +450,33 @@ class AppleCatalogApi(
                 motionDiagnostics.record("lookup unavailable reason=invalid_song_id")
                 return null
             }
-            val key = motionArtworkKey(baseUrl, storefront, "song", track.id)
+            val key = motionArtworkKey(source.identity, storefront, "song", track.id)
             readMotionArtwork(key)?.let { cached ->
+                ensureSource(source)
                 motionDiagnostics.record("lookup result=cache scope=song tall=${cached.tall != null} square=${cached.square != null}")
                 return cached
             }
             key
         } else null
         val albumId = knownAlbumId ?: run {
-            val song = entity(Entity.Song, track.id, storefront, baseUrl = baseUrl)
+            val song = entity(Entity.Song, track.id, storefront, source)
+            ensureSource(source)
             song.relationships["albums"]?.data?.firstOrNull { it.id.isMotionCatalogId() }?.id
         } ?: run {
             motionDiagnostics.record("lookup unavailable reason=album_id_missing")
             return null
         }
-        val albumKey = motionArtworkKey(baseUrl, storefront, "album", albumId)
+        val albumKey = motionArtworkKey(source.identity, storefront, "album", albumId)
         val cachedAlbum = readMotionArtwork(albumKey)
+        ensureSource(source)
         if (cachedAlbum != null && songKey == null) {
             motionDiagnostics.record("lookup result=cache scope=album tall=${cachedAlbum.tall != null} square=${cachedAlbum.square != null}")
             return cachedAlbum
         }
 
         val artwork = cachedAlbum ?: run {
-            val album = entity(Entity.Album, albumId, storefront, baseUrl = baseUrl)
+            val album = entity(Entity.Album, albumId, storefront, source)
+            ensureSource(source)
             val editorial = album.attributes["editorialVideo"] as? JsonObject ?: run {
                 motionDiagnostics.record("lookup empty reason=editorial_video_missing")
                 return null
@@ -368,7 +490,8 @@ class AppleCatalogApi(
             AppleMotionArtwork(tall, square)
         }
         motionDiagnostics.record("lookup result=available source=${if (cachedAlbum == null) "api" else "cache"} tall=${artwork.tall != null} square=${artwork.square != null}")
-        saveMotionArtwork(baseUrl, albumKey, songKey, artwork)
+        saveMotionArtwork(source, albumKey, songKey, artwork)
+        ensureSource(source)
         return artwork
     }
 
@@ -377,14 +500,14 @@ class AppleCatalogApi(
     }
 
     private suspend fun saveMotionArtwork(
-        baseUrl: String,
+        source: RequestSource,
         albumKey: String,
         songKey: String?,
         artwork: AppleMotionArtwork,
     ) = withContext(Dispatchers.IO) {
         motionArtworkMutex.withLock {
             ensureActive()
-            if (prefs.baseUrl != baseUrl) return@withLock
+            ensureSource(source)
             val entries = motionArtworkEntries()
             entries.putRecentMotionArtwork(albumKey, artwork)
             if (songKey != null) entries.putRecentMotionArtwork(songKey, artwork)
@@ -428,11 +551,18 @@ class AppleCatalogApi(
         return entries
     }
 
-    /** Community TTML; a configured private endpoint is distinct from the public AMLL service. */
-    internal suspend fun communitySongTtml(id: String, endpoint: CommunityLyricsEndpoint): String? {
+    /** Community TTML uses the configured Fantastic endpoint on Server and public AMLL on Device. */
+    internal suspend fun communitySongTtml(
+        id: String,
+        endpoint: CommunityLyricsEndpoint,
+        expectedIdentity: String? = endpoint.identity,
+    ): String? {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
+        val source = captureSource(expectedIdentity = expectedIdentity)
+        if (source.identity != endpoint.identity) throw IOException(BackendText.appleCacheSourceMismatch)
         val url = endpoint.url.newBuilder().addQueryParameter("appleMusicId", id).build()
         val response = fetch(url, lyricsClient)
+        ensureSource(source)
         if (response.code == 404 || response.code == 204) return null
         if (response.code !in 200..299) throw IOException(BackendText.communityHttpFailed(endpoint.source, response.code))
         val body = try {
@@ -440,13 +570,19 @@ class AppleCatalogApi(
         } catch (error: SerializationException) {
             throw IOException(BackendText.communityLyricsJsonInvalid(endpoint.source), error)
         } ?: throw IOException(BackendText.communityLyricsNotObject(endpoint.source))
+        ensureSource(source)
         return (body["data"] as? JsonObject)?.text("lyrics")?.takeIf { it.isNotBlank() }
     }
 
-    internal suspend fun communityLyricsEndpoint(): CommunityLyricsEndpoint {
+    internal suspend fun communityLyricsEndpoint(expectedIdentity: String? = null): CommunityLyricsEndpoint {
+        val source = captureSource(expectedIdentity = expectedIdentity)
+        if (source.origin == AppleOrigin.Device) {
+            return CommunityLyricsEndpoint("AMLL", AMLL_LYRICS_ENDPOINT, source.identity)
+        }
         val hostUrl = api.url("/assets/host.js")
-        communityEndpoint?.let { (server, endpoint) -> if (server == hostUrl) return endpoint }
+        communityEndpoint?.let { (identity, endpoint) -> if (identity == source.identity) return endpoint }
         val response = fetch(hostUrl.toHttpUrl(), lyricsClient)
+        ensureSource(source)
         if (response.code !in 200..299) throw httpFailure(response)
         val config = HOST_CONFIG.find(response.body)?.groupValues?.get(1)
             ?: throw IOException(BackendText.lyricsHostInvalid)
@@ -459,8 +595,10 @@ class AppleCatalogApi(
         val endpoint = CommunityLyricsEndpoint(
             source = if (base.host == "api.amll.dev") "AMLL" else "1412",
             url = base.newBuilder().addPathSegments("v1/lyrics/get").build(),
+            identity = source.identity,
         )
-        communityEndpoint = hostUrl to endpoint
+        ensureSource(source)
+        communityEndpoint = source.identity to endpoint
         return endpoint
     }
 
@@ -476,37 +614,31 @@ class AppleCatalogApi(
         return AppleSearchResult(groups, response)
     }
 
-    /** Reject external or traversing next links; all requests use FantasticApi's configured base URL. */
-    private fun proxyUrl(
-        path: String,
-        params: Map<String, String>,
-        language: String?,
-        baseUrl: String = prefs.baseUrl,
-    ): HttpUrl {
-        val relative = if (path.startsWith("/amp/v1/")) path.removePrefix("/amp") else path
-        val route = relative.substringBefore('?')
-        require(!relative.contains('#') && !route.contains("..") && ROUTE.matches(route)) {
-            BackendText.appleCatalogPathInvalid
-        }
-        val builder = "$baseUrl/amp$relative".toHttpUrl().newBuilder()
-        params.forEach { (key, value) -> if (value.isNotEmpty()) builder.setQueryParameter(key, value) }
-        language?.takeIf { it.isNotBlank() }?.let { builder.setQueryParameter("l", it) }
-        return builder.build()
-    }
-
-    private suspend fun requestJson(initialUrl: HttpUrl): JsonObject {
+    private suspend fun requestJson(initialUrl: HttpUrl, source: RequestSource): JsonObject {
         var url = initialUrl
         var attempt = 0
         var languageFallback = false
-        var serverFallback = false
+        var extraServerAttempt = false
         while (true) {
+            ensureSource(source)
             val response = try {
-                fetch(url)
+                when (source.origin) {
+                    AppleOrigin.Server -> fetch(url)
+                    AppleOrigin.Device -> {
+                        val expectedAccount = source.identity.removePrefix("device:")
+                        val reply = (deviceHttp ?: throw IOException(BackendText.appleDeviceRuntimeUnavailable))
+                            .request(url, expectedAccount = expectedAccount)
+                        HttpBody(reply.code, reply.body, reply.retryAfter)
+                    }
+                }
             } catch (error: IOException) {
+                ensureSource(source)
                 if (attempt >= 3) throw error
                 delay(500L shl attempt++)
+                ensureSource(source)
                 continue
             }
+            ensureSource(source)
             if (response.code == 400 && !languageFallback && url.queryParameter("l") != null) {
                 languageFallback = true
                 url = url.newBuilder().removeAllQueryParameters("l").build()
@@ -515,12 +647,13 @@ class AppleCatalogApi(
             if (response.code in RETRY_STATUS && attempt < 3) {
                 val retryAfter = response.retryAfter?.toLongOrNull()?.coerceIn(0, 32)?.times(1000L) ?: 0L
                 delay(maxOf(500L shl attempt++, retryAfter))
+                ensureSource(source)
                 continue
             }
-            // amp.mjs gives remaining 5xx one last delayed request after ampFetch's retries.
-            if (response.code >= 500 && !serverFallback) {
-                serverFallback = true
+            if (response.code >= 500 && source.origin == AppleOrigin.Server && !extraServerAttempt) {
+                extraServerAttempt = true
                 delay(600)
+                ensureSource(source)
                 continue
             }
             if (response.code !in 200..299) throw httpFailure(response)
@@ -533,6 +666,7 @@ class AppleCatalogApi(
                 if (attempt >= 3) throw error
             }
             delay(500L shl attempt++)
+            ensureSource(source)
         }
     }
 
@@ -596,9 +730,11 @@ class AppleCatalogApi(
         private val MOTION_SQUARE_KEYS = listOf(
             "motionDetailSquare", "motionSquareVideo1x1", "motionArtistSquare1x1",
         )
+        private val APPLE_CATALOG_BASE = "https://api.music.apple.com".toHttpUrl()
+        private val AMLL_LYRICS_ENDPOINT = "https://api.amll.dev/v1/lyrics/get".toHttpUrl()
         private val HOST_CONFIG = Regex("""(?m)^\s*window\.FANTASTIC_HOST\s*=\s*(\{.*\});?\s*$""")
         private val ROUTE = Regex("/v1/(?:catalog/[a-z]{2}(?:/[A-Za-z0-9_.,:/-]+)?|editorial/[a-z]{2}/[A-Za-z0-9_.,:/-]+|recommendations/[a-z]{2}|storefronts)")
-        private val REQUEST_COUNTRY = Regex("/amp/v1/(?:catalog|editorial|recommendations)/([a-z]{2})(?:/|$)")
+        private val REQUEST_COUNTRY = Regex("/(?:amp/)?v1/(?:catalog|editorial|recommendations)/([a-z]{2})(?:/|$)")
         private val RETRY_STATUS = setOf(429, 502, 503, 504)
         private val SEARCH_TYPES = listOf(Entity.Song, Entity.Album, Entity.MusicVideo, Entity.Playlist, Entity.Artist)
         private val SEARCH_PAGE_PARAMS = mapOf(
@@ -880,7 +1016,7 @@ data class AppleStorefront(
     val defaultLanguageTag: String,
 )
 
-internal data class CommunityLyricsEndpoint(val source: String, val url: HttpUrl)
+internal data class CommunityLyricsEndpoint(val source: String, val url: HttpUrl, val identity: String)
 
 data class AppleLyricsOptions(val language: String = "zh-Hans-CN", val script: String = "zh-Latn") {
     companion object {

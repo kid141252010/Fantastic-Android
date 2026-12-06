@@ -31,6 +31,10 @@
         </activity>
 
         <service
+            android:name=".apple.runtime.AppleRuntimeService"
+            android:exported="false"
+            android:process=":apple_runtime" />
+        <service
             android:name=".playback.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">

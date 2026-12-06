@@ -62,10 +62,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -75,17 +77,23 @@ import kotlinx.serialization.json.contentOrNull
 @Composable
 fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val route = remember(hit, app.prefs.storefront) { appleMediaRoute(hit, app.prefs.storefront) }
-    val server = remember(app.prefs.baseUrl) { configuredServer(app.prefs.baseUrl) }
+    val appleSourceIdentity = rememberAppleSourceIdentity(app)
+    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
+    val route = remember(hit, app.prefs.storefront, appleSourceIdentity) { appleMediaRoute(hit, app.prefs.storefront) }
+    val server = remember(app.prefs.baseUrl, appleOrigin, appleSourceIdentity) {
+        if (appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device) null else configuredServer(app.prefs.baseUrl)
+    }
     val initialError = when {
         hit.source != Source.Apple -> stringResource(R.string.player_media_requires_apple)
         route == null -> stringResource(R.string.player_media_invalid_link)
+        appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device -> stringResource(R.string.catalog_non_audio_unsupported)
         server == null -> stringResource(R.string.player_media_invalid_server)
         else -> null
     }
-    val ui = remember(route, server, initialError) { AppleMediaUi(initialError) }
-    val host = remember(context, route, server, ui) {
-        if (route != null && server != null) createAppleMediaHost(context, route, server, ui) else null
+    val ui = remember(route, server, initialError, appleSourceIdentity) { AppleMediaUi(initialError) }
+    val host = remember(context, route, server, ui, appleSourceIdentity) {
+        if (route != null && server != null && appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device)
+            createAppleMediaHost(context, route, server, ui) else null
     }
     val webView = host?.webView
     val lifecycleOwner = LocalLifecycleOwner.current

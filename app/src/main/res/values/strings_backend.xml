@@ -126,6 +126,8 @@
     <string name="backend_cache_index_commit_failed">播放缓存索引提交失败</string>
     <string name="backend_player_connection_failed">播放器连接失败</string>
     <string name="backend_apple_playback_failed">Apple 播放失败</string>
+    <string name="backend_apple_device_runtime_unavailable">本机 Apple 运行时不可用，未连接服务器音源</string>
+    <string name="backend_apple_device_streaming_only">本机 Apple 模式仅支持在线播放，不下载或导出音频</string>
     <string name="backend_audio_focus_unavailable">音频焦点不可用</string>
     <string name="backend_offline_audio_format_invalid">离线音频格式无效</string>
     <string name="backend_alac_decoder_init_failed">ALAC 解码器初始化失败</string>

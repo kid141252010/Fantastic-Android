@@ -115,6 +115,8 @@
     <string name="backend_cache_index_commit_failed">Could not commit playback cache index</string>
     <string name="backend_player_connection_failed">Player connection failed</string>
     <string name="backend_apple_playback_failed">Apple playback failed</string>
+    <string name="backend_apple_device_runtime_unavailable">The on-device Apple runtime is unavailable. The app did not use the server audio source.</string>
+    <string name="backend_apple_device_streaming_only">On-device Apple mode supports streaming playback only, not audio downloads or exports.</string>
     <string name="backend_audio_focus_unavailable">Audio focus is unavailable</string>
     <string name="backend_offline_audio_format_invalid">Offline audio format is invalid</string>
     <string name="backend_alac_decoder_init_failed">Could not initialize the ALAC decoder</string>

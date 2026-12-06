@@ -9,9 +9,14 @@ import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.FantasticApp
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -55,8 +60,11 @@ internal data class OfflineDownload(
     val status: DownloadStatus = DownloadStatus.Queued,
     val percent: Int? = null,
     val error: String? = null,
+    val appleOrigin: AppleOrigin = AppleOrigin.Server,
+    val appleAccountKey: String? = null,
 ) {
-    val key: String get() = track.mediaId
+    val key: String get() = if (track.source == Source.Apple && appleOrigin == AppleOrigin.Device)
+        "device:${appleAccountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 }
 
 internal data class OfflineAudio(val file: File, val quality: String, val fileId: String, val storefront: String)
@@ -83,6 +91,14 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val lifetimes = mutableMapOf<String, FileLifetime>()
     private val active = mutableMapOf<String, Job>()
     private var workerRunning = false
+    private val runtime get() = (context.applicationContext as FantasticApp).appleRuntime
+    val currentEntries = combine(state, prefs.appleOriginState, runtime.state) { entries, origin, snapshot ->
+        entries.filter { job -> job.track.source != Source.Apple || job.appleOrigin == origin &&
+            (origin == AppleOrigin.Server || job.appleAccountKey == snapshot.accountKey) }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    private fun keyFor(track: Track): String = if (track.source == Source.Apple && prefs.appleOrigin == AppleOrigin.Device)
+        "device:${runtime.state.value.accountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 
     private class FileLifetime(val audio: OfflineAudio) {
         var pins = 0
@@ -108,10 +124,17 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 }
             }
         }
+        scope.launch {
+            combine(prefs.appleOriginState, runtime.state) { origin, snapshot -> origin to snapshot.accountKey }.collect { (origin, account) ->
+                state.value.filter { it.track.source == Source.Apple && it.status in setOf(DownloadStatus.Downloading, DownloadStatus.Queued) &&
+                    (it.appleOrigin != origin || origin == AppleOrigin.Device && it.appleAccountKey != account) }
+                    .forEach { cancel(it.key) }
+            }
+        }
     }
 
     fun audio(track: Track, requestedQuality: String?): OfflineAudio? = synchronized(lifetimeLock) {
-        val job = state.value.firstOrNull { it.key == track.mediaId && it.status == DownloadStatus.Ready } ?: return@synchronized null
+        val job = state.value.firstOrNull { it.key == keyFor(track) && it.status == DownloadStatus.Ready } ?: return@synchronized null
         val country = if (track.source == Source.Apple) track.country.normalizedAppleCountry() else null
         if (country != null && job.storefront != country) return@synchronized null
         if (requestedQuality != null && requestedQuality != job.quality &&
@@ -164,12 +187,13 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     fun enqueue(tracks: List<Track>, quality: String? = null) {
+        val requested = tracks
         val existing = state.value.associateBy { it.key }
         fun country(track: Track): String? = if (track.source == Source.Apple)
             track.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else prefs.storefront
-        val new = tracks.distinctBy { it.mediaId }.filter { track ->
+        val new = requested.distinctBy { it.mediaId }.filter { track ->
             val region = country(track) ?: return@filter false
-            val previous = existing[track.mediaId]
+            val previous = existing[keyFor(track)]
             val changedAppleRegion = track.source == Source.Apple && previous != null && previous.storefront != region
             track.source.validSongId(track.id) && (changedAppleRegion || previous?.status !in
                 setOf(DownloadStatus.Queued, DownloadStatus.Downloading, DownloadStatus.Ready))
@@ -177,21 +201,31 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             val selected = quality?.takeIf { q -> track.source.qualities.any { it.id == q } }
                 ?: prefs.preferredQuality(track.source)
             val region = country(track) ?: return@mapNotNull null
-            OfflineDownload(track, UUID.randomUUID().toString(), prefs.baseUrl, region, selected)
+            val origin = if (track.source == Source.Apple) prefs.appleOrigin else AppleOrigin.Server
+            val streamingOnly = origin == AppleOrigin.Device
+            OfflineDownload(track, UUID.randomUUID().toString(), if (streamingOnly) "" else prefs.baseUrl, region, selected,
+                status = if (streamingOnly) DownloadStatus.Failed else DownloadStatus.Queued,
+                error = if (streamingOnly) BackendText.appleDeviceStreamingOnly else null,
+                appleOrigin = origin, appleAccountKey = runtime.state.value.accountKey.takeIf { streamingOnly })
         }
         if (new.isEmpty()) return
         val replacing = new.mapTo(hashSetOf()) { it.key }
         publish(state.value.filter { it.key !in replacing } + new)
-        launchService()
+        if (new.any { it.status == DownloadStatus.Queued }) launchService()
     }
 
     fun retry(key: String) {
         val job = find(key) ?: return
+        if (job.key != keyFor(job.track)) return
         if (job.status !in setOf(DownloadStatus.Failed, DownloadStatus.Cancelled)) return
+        if (job.appleOrigin == AppleOrigin.Device) {
+            update(job.copy(status = DownloadStatus.Failed, error = BackendText.appleDeviceStreamingOnly))
+            return
+        }
         val quality = job.quality.takeIf { q -> job.track.source.qualities.any { it.id == q } }
             ?: prefs.preferredQuality(job.track.source)
         val queued = job.copy(fileId = UUID.randomUUID().toString(), status = DownloadStatus.Queued,
-            error = null, percent = null, server = prefs.baseUrl, quality = quality)
+            error = null, percent = null, server = if (job.appleOrigin == AppleOrigin.Device) "" else prefs.baseUrl, quality = quality)
         publish(state.value.map { if (it.key == key) queued else it })
         launchService()
     }
@@ -265,6 +299,9 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val partial = File(directory, job.fileId + ".part")
         update(job.copy(status = DownloadStatus.Downloading), durable = false)
         try {
+            if (job.appleOrigin == AppleOrigin.Device) throw IOException(BackendText.appleDeviceStreamingOnly)
+            val appleKey = if (job.track.source == Source.Apple)
+                PlaybackCacheKey.from(job.server, job.storefront, Source.Apple, job.track.id) else null
             withContext(Dispatchers.IO) { directory.mkdirs(); partial.delete() }
             val report: (Int?) -> Unit = { percent ->
                 scope.launch {
@@ -276,7 +313,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             }
             val info = transfer.transfer(
                 FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES,
-                    appleSegmentPriority = AppleSegmentPriority.Download),
+                    appleSegmentPriority = AppleSegmentPriority.Download, appleKey = appleKey),
                 partial,
                 reserve = {},
                 progress = report,

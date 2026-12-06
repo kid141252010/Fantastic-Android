@@ -77,6 +77,7 @@ import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 
 /** Media action ordering, with local-library actions explicitly distinguished from cloud sync. */
 @Composable
@@ -101,27 +102,37 @@ internal fun MediaActionContent(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as FantasticApp
-    val downloads by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val playerState by app.player.state.collectAsStateWithLifecycle()
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
+    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
+    val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
+    fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
+        app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
     val scope = rememberCoroutineScope()
-    var resolving by remember { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
+    var resolving by remember(requestIdentity) { mutableStateOf(false) }
+    var actionError by remember(requestIdentity) { mutableStateOf<String?>(null) }
     val playable = tracks.isNotEmpty() || resolveTracks != null
     fun runAction(dismiss: Boolean = true, action: suspend () -> Unit) {
-        if (resolving) return
+        if (resolving || !requestIdentityCurrent()) return
         resolving = true
         actionError = null
         scope.launch {
             try {
+                if (!requestIdentityCurrent()) return@launch
                 action()
-                if (dismiss) onDismiss()
+                if (requestIdentityCurrent() && dismiss) onDismiss()
             } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { actionError = error.message ?: AppText.get(R.string.library_action_load_song_error) }
-            finally { resolving = false }
+            catch (error: Exception) {
+                if (requestIdentityCurrent()) actionError = error.message ?: AppText.get(R.string.library_action_load_song_error)
+            } finally {
+                if (requestIdentityCurrent()) resolving = false
+            }
         }
     }
     fun withSongs(action: (List<Track>) -> Unit) = runAction {
         val songs = resolveTracks?.invoke() ?: tracks
+        if (!requestIdentityCurrent()) return@runAction
         if (songs.isEmpty()) error(AppText.get(R.string.library_no_available_songs))
         action(songs)
     }
@@ -133,6 +144,7 @@ internal fun MediaActionContent(
         runAction {
             require(capturedAlbum.source != Source.Apple || capturedAlbum.country != null) { AppText.get(R.string.library_missing_apple_country) }
             val songs = resolver?.invoke() ?: app.libraryAlbumForSave(capturedAlbum).tracks
+            if (!requestIdentityCurrent()) return@runAction
             library.addAlbum(capturedAlbum, songs, toggleFavorite)
         }
     }
@@ -142,9 +154,9 @@ internal fun MediaActionContent(
     var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
-    var playlists by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
-    var playlistSongs by remember(hit.source, hit.kind, hit.id) { mutableStateOf<List<Track>>(emptyList()) }
-    var showCredits by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
+    var playlists by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf(false) }
+    var playlistSongs by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf<List<Track>>(emptyList()) }
+    var showCredits by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf(false) }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val collectionDownloads = if (hit.kind == "album" || hit.kind == "playlist")
         rememberCollectionDownloads(app, tracks, storefront) else null
@@ -156,9 +168,10 @@ internal fun MediaActionContent(
             }
     }
     val relationServer = app.prefs.baseUrl
+    val relationSourceIdentity = if (relationSeed?.source == Source.Apple) appleSourceIdentity else relationServer
     val relationCountry = if (relationSeed?.source == Source.Apple)
         relationSeed.country.normalizedAppleCountry() ?: storefront.normalizedAppleCountry() else null
-    val relationIdentity = remember(relationSeed, relationServer, relationCountry) { Any() }
+    val relationIdentity = remember(relationSeed, relationSourceIdentity, relationCountry) { Any() }
     var relationActive by remember(relationIdentity) { mutableStateOf(true) }
     var relationResult by remember(relationIdentity) { mutableStateOf<SongRelations?>(null) }
     var relationIntent by remember(relationIdentity) { mutableStateOf<String?>(null) }
@@ -171,7 +184,8 @@ internal fun MediaActionContent(
     val relations = relationResult ?: seedRelations
     val canQueryRelations = relationSeed?.let { it.id.isNotBlank() && it.id != "0" && validCatalogId(it.source, "song", it.id) } == true
     fun relationContextCurrent(): Boolean = relationActive && !playlists && !showCredits && latestSeed == relationSeed &&
-        latestRelated != null && app.prefs.baseUrl == relationServer &&
+        latestRelated != null &&
+        (if (relationSeed?.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == relationServer) &&
         (relationSeed?.source != Source.Apple ||
             (relationSeed.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry()) == relationCountry)
     fun targetFor(result: SongRelations, intent: String): CatalogHit? = if (intent == "artist") result.artist else result.album
@@ -284,6 +298,7 @@ internal fun MediaActionContent(
                 if (hit.kind == "song" || hit.kind == "music-video") playlists = true
                 else runAction(dismiss = false) {
                     val songs = resolveTracks?.invoke() ?: tracks
+                    if (!requestIdentityCurrent()) return@runAction
                     if (songs.isEmpty()) error(AppText.get(R.string.library_no_available_songs))
                     playlistSongs = songs
                     playlists = true
@@ -293,7 +308,7 @@ internal fun MediaActionContent(
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null
         val download = single?.let { track -> downloads.firstOrNull {
-            it.key == track.mediaId && (track.source != Source.Apple || track.country.normalizedAppleCountry() == null ||
+            it.track.mediaId == track.mediaId && (track.source != Source.Apple || track.country.normalizedAppleCountry() == null ||
                 it.storefront == track.country.normalizedAppleCountry())
         } }
         when (download?.status) {
@@ -303,12 +318,14 @@ internal fun MediaActionContent(
             DownloadStatus.Downloading, DownloadStatus.Queued -> SheetAction(stringResource(R.string.library_action_cancel_download), Icons.Outlined.Download, onClick = {
                 app.downloads.cancel(download.key); onDismiss()
             })
-            DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
+            DownloadStatus.Failed, DownloadStatus.Cancelled -> if (hit.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
                 app.downloads.retry(download.key); onDismiss()
             })
-            null -> if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
-                SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
-                    onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
+            null -> if (hit.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) {
+                if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
+                    SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
+                        onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
+            }
         }
         if (!nowPlaying && playerState.canEditQueue) {
             SheetDivider()

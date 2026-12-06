@@ -28,6 +28,7 @@ import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.localizedRoles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 
 private sealed interface SongCreditsState {
     data object Loading : SongCreditsState
@@ -37,10 +38,12 @@ private sealed interface SongCreditsState {
 
 @Composable
 internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: () -> Unit) {
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
+    val requestIdentity = appleSourceIdentity.takeIf { hit.source == Source.Apple }
     val country = remember(hit.source, hit.id, hit.country, hit.track?.country) {
         hit.country.normalizedAppleCountry() ?: hit.track?.country.normalizedAppleCountry() ?: app.prefs.storefront
     }
-    val credits by produceState<SongCreditsState>(SongCreditsState.Loading, hit.source, hit.id, country) {
+    val credits by produceState<SongCreditsState>(SongCreditsState.Loading, hit.source, hit.id, country, requestIdentity) {
         try {
             val sections = when (hit.source) {
                 Source.Apple -> app.apple.songCredits(hit.id, country)
@@ -48,11 +51,13 @@ internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: ()
                 Source.Netease -> app.netease.songCredits(hit.id)
             }
             ensureActive()
+            if (hit.source == Source.Apple && app.apple.originCacheKey() != appleSourceIdentity) return@produceState
             value = SongCreditsState.Loaded(sections)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             ensureActive()
+            if (hit.source == Source.Apple && app.apple.originCacheKey() != appleSourceIdentity) return@produceState
             Log.w("FantasticCatalog", "Song credits failed for ${hit.source}/${hit.id}: ${error.javaClass.simpleName}")
             value = SongCreditsState.Failed
         }

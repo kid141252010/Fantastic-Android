@@ -92,6 +92,7 @@ import io.github.kid141252010.fantastic.ui.Md3MediaArtwork
 import io.github.kid141252010.fantastic.ui.Md3MediaRow
 import io.github.kid141252010.fantastic.ui.Md3MediaSectionHeader
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
@@ -146,9 +147,11 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active = source == Source.Apple && !librarySelected)
     val requestStorefront = if (source == Source.Apple) storefront else ""
     val server = SourceStatus.normalizeBaseUrl(app.prefs.baseUrl)
-    val regionEntry = regions.entries[server]
+    val regionKey = app.appleRegions.entryKey(app.prefs.baseUrl)
+    val regionEntry = regions.entries[regionKey]
     val storefronts = regionEntry?.storefronts
     val wrapperRegions = regionEntry?.wrapperRegions
     val sortedStorefronts = remember(storefronts, wrapperRegions) {
@@ -156,18 +159,19 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     }
     var regionsOpen by remember { mutableStateOf(false) }
     val search = remember(app) { SearchCatalog(app.apple, app.netease, app.qq) }
-    val overview = remember(term, source, librarySelected, app.prefs.baseUrl, requestStorefront) { SearchResults() }
-    val category = remember(term, source, librarySelected, selectedKind, app.prefs.baseUrl, requestStorefront) {
+    val requestIdentity = if (source == Source.Apple) appleSourceIdentity else server
+    val overview = remember(term, source, librarySelected, requestIdentity, requestStorefront) { SearchResults() }
+    val category = remember(term, source, librarySelected, selectedKind, requestIdentity, requestStorefront) {
         val seed = selectedKind?.let { selected -> overview.groups.firstOrNull { it.kind == selected } }
         SearchResults(seed?.items.orEmpty(), seed?.next, seed != null)
     }
     val result = if (selectedKind == null) overview else category
     val player by app.player.state.collectAsStateWithLifecycle()
-    val downloadRecords by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloadRecords by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val favoriteKeys = remember(librarySnapshot.items) {
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
-    val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy(OfflineDownload::key) }
+    val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy { it.track.mediaId } }
     val focus = LocalFocusManager.current
     val searchQueryDescription = stringResource(R.string.catalog_search_query_description)
     val regionDescription = stringResource(R.string.catalog_search_region, storefront.uppercase())
@@ -298,7 +302,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 DropdownMenu(expanded = regionsOpen, onDismissRequest = { regionsOpen = false }) {
                                     if (sortedStorefronts.isEmpty()) {
                                         DropdownMenuItem(
-                                            text = { Text(if (regions.loading || regions.refreshingServer == server) stringResource(R.string.catalog_region_loading) else stringResource(R.string.catalog_region_unavailable)) },
+                                            text = { Text(if (regions.loading || regions.refreshingServer == regionKey)
+                                                stringResource(R.string.catalog_region_loading) else stringResource(R.string.catalog_region_unavailable)) },
                                             onClick = {}, enabled = false,
                                         )
                                     } else {

@@ -1,10 +1,14 @@
 package io.github.kid141252010.fantastic
 
+import android.os.Build
+import android.os.Process
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import android.app.Application
 import android.content.res.Configuration
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
+import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import io.github.kid141252010.fantastic.data.AppleRegions
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
@@ -34,6 +38,7 @@ class FantasticApp : Application() {
     lateinit var api: FantasticApi
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
+    internal val appleRuntime by lazy { AppleRuntimeClient(this, prefs.appleOriginState) }
     internal val appleMediaClient by lazy {
         api.client.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
@@ -44,7 +49,12 @@ class FantasticApp : Application() {
     private val audioTransfer by lazy { AudioFileTransfer(this, api, appleMediaClient, audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
-    val apple by lazy { AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json")) }
+    val apple by lazy {
+        AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json")).apply {
+            deviceAccountKey = { appleRuntime.state.value.accountKey }
+            deviceHttp = AppleDeviceHttp(appleRuntime)
+        }
+    }
     internal val appleRegions by lazy { AppleRegions(this, apple, api.client) }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
     val netease by lazy { NeteaseApi(api, prefs) }
@@ -68,6 +78,7 @@ class FantasticApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isAppleRuntimeProcess()) return
         AppLanguages.initialize(this)
         AppText.refresh(this)
         prefs = Prefs(this)
@@ -75,8 +86,14 @@ class FantasticApp : Application() {
         appleRegions.start(prefs.baseUrl)
     }
 
+    private fun isAppleRuntimeProcess(): Boolean {
+        val processName = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else runCatching { File("/proc/${Process.myPid()}/cmdline").readText().trim('\u0000') }.getOrNull()
+        return processName == "$packageName:apple_runtime"
+    }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isAppleRuntimeProcess()) return
         AppText.refresh(this)
         onAppLanguageChanged()
     }

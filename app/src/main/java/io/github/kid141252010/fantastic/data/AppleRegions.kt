@@ -4,15 +4,6 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +15,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal data class AppleRegionsState(
     val entries: Map<String, AppleRegionEntry> = emptyMap(),
@@ -44,31 +43,43 @@ internal data class AppleRegionRefresh(
     val wrapper: Result<SourceStatus.Wrapper>,
 )
 
-/** Successful regions have no expiry. Only startup misses and explicit refreshes use the network. */
+/** Successful region sets are persistent per origin; only misses and explicit refreshes use network. */
 internal class AppleRegions(context: Context, private val apple: AppleCatalogApi, private val client: OkHttpClient) {
     private val file = File(context.applicationContext.filesDir, "apple-regions.json")
     private val atomicFile = AtomicFile(file)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
-    private val started = AtomicBoolean(false)
+    private val startedIdentities = mutableSetOf<String>()
     private var loaded = false
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutableState = MutableStateFlow(AppleRegionsState())
     val state: StateFlow<AppleRegionsState> = mutableState.asStateFlow()
 
+    fun entryKey(baseUrl: String): String? = if (apple.isDeviceOrigin) {
+        apple.originCacheKey()?.takeIf { it.startsWith("device:") }
+    } else SourceStatus.normalizeBaseUrl(baseUrl)
+
+    private fun currentIdentity(serverBaseUrl: String? = null): String? = if (apple.isDeviceOrigin) {
+        apple.originCacheKey()?.takeIf { it.startsWith("device:") }
+    } else SourceStatus.normalizeBaseUrl(serverBaseUrl ?: apple.originCacheKey().orEmpty())
+
     fun start(baseUrl: String) {
-        if (!started.compareAndSet(false, true)) return
+        val identity = currentIdentity(baseUrl) ?: return
+        synchronized(startedIdentities) { if (!startedIdentities.add(identity)) return }
         scope.launch {
             mutex.withLock {
                 load()
-                val server = SourceStatus.normalizeBaseUrl(baseUrl) ?: return@withLock
-                val entry = mutableState.value.entries[server]
-                if (entry?.storefronts == null || entry.wrapperRegions == null) {
-                    fetch(server, entry?.storefronts == null, entry?.wrapperRegions == null)
+                if (currentIdentity(baseUrl) != identity) return@withLock
+                val previous = mutableState.value.entries[identity]
+                if (apple.isDeviceOrigin) {
+                    if (previous?.storefronts == null) fetchDevice(identity)
+                } else if (previous?.storefronts == null || previous.wrapperRegions == null) {
+                    fetch(identity, previous?.storefronts == null, previous?.wrapperRegions == null)
                 }
             }
         }
     }
+
 
     // Refresh and follow-up requests survive the settings screen's coroutine scope.
     fun refreshAfterStatusInBackground(
@@ -92,9 +103,11 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         baseUrl: String,
         checkedWrapper: SourceStatus.Wrapper? = null,
     ): AppleRegionRefresh = withContext(Dispatchers.IO) {
+        if (apple.isDeviceOrigin) throw IOException(BackendText.appleDeviceRuntimeUnavailable)
         val server = SourceStatus.normalizeBaseUrl(baseUrl) ?: throw IOException(BackendText.serverInvalid)
         mutex.withLock {
             load()
+            if (currentIdentity(server) != server) throw IOException(BackendText.appleCacheSourceMismatch)
             val knownWrapper = checkedWrapper?.let { Result.success(it) }
             val (storefronts, wrapper) = fetch(
                 server,
@@ -105,7 +118,6 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
             AppleRegionRefresh(checkNotNull(storefronts), checkNotNull(wrapper))
         }
     }
-
     // The mutex covers disk loading, requests, merging, and persistence, including draft servers.
     private suspend fun fetch(
         server: String,
@@ -113,6 +125,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         fetchWrapper: Boolean,
         knownWrapper: Result<SourceStatus.Wrapper>? = null,
     ): Pair<Result<List<AppleStorefront>>?, Result<SourceStatus.Wrapper>?> {
+        if (apple.isDeviceOrigin || currentIdentity(server) != server) throw IOException(BackendText.appleCacheSourceMismatch)
         mutableState.value = mutableState.value.copy(refreshingServer = server)
         try {
             val results = coroutineScope {
@@ -126,6 +139,7 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
                 storefronts?.await() to (knownWrapper ?: wrapper?.await())
             }
             currentCoroutineContext().ensureActive()
+            if (apple.isDeviceOrigin || currentIdentity(server) != server) throw IOException(BackendText.appleCacheSourceMismatch)
             val (storefronts, wrapper) = results
             val current = mutableState.value
             val previous = current.entries[server] ?: AppleRegionEntry()
@@ -145,7 +159,29 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
             persist()
             return results
         } finally {
-            mutableState.value = mutableState.value.copy(refreshingServer = null)
+            if (mutableState.value.refreshingServer == server) mutableState.value = mutableState.value.copy(refreshingServer = null)
+        }
+    }
+
+    private suspend fun fetchDevice(identity: String) {
+        if (!apple.isDeviceOrigin || currentIdentity() != identity) return
+        mutableState.value = mutableState.value.copy(refreshingServer = identity)
+        try {
+            val result = attempt {
+                cleanStorefronts(apple.storefronts()) ?: throw IOException(BackendText.appleRegionsEmpty)
+            }
+            currentCoroutineContext().ensureActive()
+            if (!apple.isDeviceOrigin || currentIdentity() != identity) return
+            val current = mutableState.value
+            val previous = current.entries[identity] ?: AppleRegionEntry()
+            val entry = previous.copy(
+                storefronts = result.getOrNull() ?: previous.storefronts,
+                storefrontError = result.exceptionOrNull()?.message,
+            )
+            mutableState.value = current.copy(entries = current.entries + (identity to entry))
+            persist()
+        } finally {
+            if (mutableState.value.refreshingServer == identity) mutableState.value = mutableState.value.copy(refreshingServer = null)
         }
     }
 
@@ -153,17 +189,22 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
         if (loaded) return
         loaded = true
         mutableState.value = try {
-            val entries = if (!file.exists() && !File(file.path + ".bak").exists()) emptyMap() else {
-                val stored = atomicFile.openRead().use { input ->
+            val stored = if (!file.exists() && !File(file.path + ".bak").exists()) null else {
+                atomicFile.openRead().use { input ->
                     json.decodeFromString<StoredRegions>(input.bufferedReader(Charsets.UTF_8).readText())
                 }
-                if (stored.version != 1) throw IOException(BackendText.regionCacheVersionUnsupported)
-                stored.servers.mapNotNull { (key, value) ->
-                    val server = SourceStatus.normalizeBaseUrl(key) ?: return@mapNotNull null
-                    server to AppleRegionEntry(cleanStorefronts(value.storefronts), value.wrapperRegions?.let(::cleanCodes))
-                }.toMap()
             }
-            AppleRegionsState(entries = entries, loading = false)
+            if (stored != null && stored.version != 1) throw IOException(BackendText.regionCacheVersionUnsupported)
+            val servers = stored?.servers.orEmpty().mapNotNull { (key, value) ->
+                val server = SourceStatus.normalizeBaseUrl(key) ?: return@mapNotNull null
+                server to AppleRegionEntry(cleanStorefronts(value.storefronts), value.wrapperRegions?.let(::cleanCodes))
+            }
+            val devices = stored?.devices.orEmpty().mapNotNull { (key, value) ->
+                val identity = key.takeIf { it.startsWith("device:") && it.removePrefix("device:").isNotBlank() }
+                    ?: return@mapNotNull null
+                identity to AppleRegionEntry(cleanStorefronts(value.storefronts), null)
+            }
+            AppleRegionsState(entries = servers.toMap() + devices.toMap(), loading = false)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -173,9 +214,16 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
 
     private fun persist() {
         try {
-            val stored = StoredRegions(1, mutableState.value.entries.mapValues { (_, entry) ->
-                StoredEntry(entry.storefronts, entry.wrapperRegions)
-            })
+            val entries = mutableState.value.entries
+            val stored = StoredRegions(
+                version = 1,
+                servers = entries.filterKeys { !it.startsWith("device:") }.mapValues { (_, entry) ->
+                    StoredEntry(entry.storefronts, entry.wrapperRegions)
+                },
+                devices = entries.filterKeys { it.startsWith("device:") }.mapValues { (_, entry) ->
+                    StoredEntry(entry.storefronts)
+                },
+            )
             val stream = atomicFile.startWrite()
             try {
                 stream.write(json.encodeToString(stored).toByteArray(Charsets.UTF_8))
@@ -208,7 +256,11 @@ internal class AppleRegions(context: Context, private val apple: AppleCatalogApi
     private fun validCode(value: String): Boolean = value.length == 2 && value.all { it in 'a'..'z' }
 
     @Serializable
-    private data class StoredRegions(val version: Int, val servers: Map<String, StoredEntry>)
+    private data class StoredRegions(
+        val version: Int,
+        val servers: Map<String, StoredEntry> = emptyMap(),
+        val devices: Map<String, StoredEntry> = emptyMap(),
+    )
 
     @Serializable
     private data class StoredEntry(val storefronts: List<AppleStorefront>? = null, val wrapperRegions: List<String>? = null)

@@ -36,6 +36,12 @@ import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.reportedAudioDetails
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.data.AppleOrigin
+import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.data.AppleDeviceHttp
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +72,7 @@ internal data class ApplePlaybackProfile(val network: String, val quality: Strin
 
 internal sealed interface ApplePlaybackInput {
     data class Online(val server: String, val storefront: String) : ApplePlaybackInput
+    data class Device(val storefront: String, val accountKey: String) : ApplePlaybackInput
     data class CachedAlac(val entry: PlaybackCacheEntry, val fallback: AppleResolvedSource? = null) : ApplePlaybackInput
     data class Downloaded(val audio: OfflineAudio) : ApplePlaybackInput
 }
@@ -98,6 +105,7 @@ internal data class AppleCacheSource(
     val durationMs: Long,
     val server: String,
     val storefront: String,
+    val key: PlaybackCacheKey,
     val resolvedAlac: AppleResolvedSource? = null,
 )
 
@@ -138,6 +146,7 @@ internal class ApplePlaybackEngine(
     private var alacJob: Job? = null
     private val alacRunMutex = Mutex()
     private var serverMonitorJob: Job? = null
+    private var deviceLease: String? = null
     private sealed interface AlacSource {
         data class Online(val source: AppleResolvedSource) : AlacSource
         data class Cached(val entry: PlaybackCacheEntry, val fallback: AppleResolvedSource? = null) : AlacSource
@@ -245,11 +254,13 @@ internal class ApplePlaybackEngine(
             is ApplePlaybackInput.Downloaded -> input.audio.storefront
             is ApplePlaybackInput.CachedAlac -> input.entry.key.storefront
             is ApplePlaybackInput.Online -> selected.track.country.normalizedAppleCountry() ?: input.storefront.normalizedAppleCountry().orEmpty()
+            is ApplePlaybackInput.Device -> input.storefront.normalizedAppleCountry().orEmpty()
         }
         activeServer = when (input) {
             is ApplePlaybackInput.Downloaded -> ""
             is ApplePlaybackInput.CachedAlac -> input.entry.key.server
             is ApplePlaybackInput.Online -> input.server
+            is ApplePlaybackInput.Device -> ""
         }
         configuredServer = if (input is ApplePlaybackInput.Downloaded) "" else prefs.baseUrl
         activeDownloadedAudio = null
@@ -299,33 +310,46 @@ internal class ApplePlaybackEngine(
                 startServerMonitor(serial)
                 startAlac(source, serial)
             }
-            is ApplePlaybackInput.Online -> {
+            is ApplePlaybackInput.Online, is ApplePlaybackInput.Device -> {
                 if (activeStorefront.isEmpty()) {
                     publishError(BackendText.appleCountryInvalid)
                     return@onMain
                 }
-                val normalized = SourceStatus.normalizeBaseUrl(input.server) ?: run {
-                    publishError(BackendText.serverInvalid)
-                    return@onMain
-                }
+                val normalized = if (input is ApplePlaybackInput.Online) {
+                    SourceStatus.normalizeBaseUrl(input.server) ?: run {
+                        publishError(BackendText.serverInvalid)
+                        return@onMain
+                    }
+                } else ""
                 activeServer = normalized
-                val key = PlaybackCacheKey.from(normalized, activeStorefront, Source.Apple, selected.track.id)
-                if (key == null) {
-                    publishError(BackendText.applePlaybackSourceInvalid)
-                    return@onMain
-                }
-                val profile = applePlaybackProfile(appContext, prefs, cache.appleNetwork(key))
-                activeProfile = profile
-                val choice = requestedQuality ?: profile.quality
-                activeInput = ApplePlaybackInput.Online(normalized, activeStorefront)
                 if (!playWhenReady) return@onMain
                 requestJob = scope.launch {
                     try {
-                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, normalized)
+                        val accountKey = if (input is ApplePlaybackInput.Device) {
+                            val runtime = (appContext as FantasticApp).appleRuntime
+                            val lease = "playback:${java.util.UUID.randomUUID()}"
+                            deviceLease = lease
+                            runtime.retainLease(lease)
+                            val actual = (appContext as FantasticApp).appleRuntime.playbackAccountKey()
+                            if (input.accountKey.isNotEmpty() && input.accountKey != actual) {
+                                throw IOException(BackendText.appleCacheSourceMismatch)
+                            }
+                            actual
+                        } else null
+                        if (closed || serial != requestSerial) return@launch
+                        val key = if (accountKey != null) PlaybackCacheKey.device(accountKey, activeStorefront, selected.track.id)
+                            else PlaybackCacheKey.from(normalized, activeStorefront, Source.Apple, selected.track.id)
+                        if (key == null) throw IOException(BackendText.applePlaybackSourceInvalid)
+                        val profile = applePlaybackProfile(appContext, prefs, if (accountKey == null) cache.appleNetwork(key) else null)
+                        activeProfile = profile
+                        val choice = requestedQuality ?: profile.quality
+                        activeInput = if (accountKey != null) ApplePlaybackInput.Device(activeStorefront, accountKey)
+                            else ApplePlaybackInput.Online(normalized, activeStorefront)
+                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, normalized, accountKey)
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
                         val source = AppleResolvedSource(resolved, decrypt, key)
-                        decrypt.bindSegmentCache(cache.openAppleSegments(source.key, source.track))
+                        if (accountKey == null) decrypt.bindSegmentCache(cache.openAppleSegments(source.key, source.track))
                         activeResolvedSource = source
                         activeTrack = resolved
                         activeSerial = serial
@@ -499,10 +523,14 @@ internal class ApplePlaybackEngine(
             .setMediaId("apple:${songs.getOrNull(occurrence)?.track?.id.orEmpty()}")
             .setUri(Uri.parse("apple-native://$serial/playlist.m3u8"))
             .setTag(serial)
-        val drmManager = if (track.variant.widevine) appleWidevineSessionManager(api, server, track) else null
+        val accountKey = (activeInput as? ApplePlaybackInput.Device)?.accountKey
+        val deviceHttp = accountKey?.let { AppleDeviceHttp((appContext as FantasticApp).appleRuntime, it) }
+        val drmManager = if (track.variant.widevine) appleWidevineSessionManager(api, server, track, deviceHttp) else null
         if (drmManager != null) {
             mediaItemBuilder.setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
-                .setLicenseUri("$server/mv/license").setMultiSession(false).build())
+                .setLicenseUri(if (deviceHttp == null) "$server/mv/license"
+                    else "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
+                .setMultiSession(false).build())
         }
         val sourceFactory = HlsMediaSource.Factory(DataSource.Factory {
             AppleNativeDataSource(appContext, decrypt, track, serial)
@@ -737,7 +765,9 @@ internal class ApplePlaybackEngine(
                                     val targetMs = pendingPositionMs
                                     val playing = _state.value.playWhenReady
                                     playQueue(songs, occurrence, targetMs, playing, requestedQuality,
-                                        ApplePlaybackInput.Online(source.entry.key.server, source.entry.key.storefront))
+                                        if (source.entry.key.appleOrigin == AppleOrigin.Device)
+                                            ApplePlaybackInput.Device(source.entry.key.storefront, checkNotNull(source.entry.key.appleAccountKey))
+                                        else ApplePlaybackInput.Online(source.entry.key.server, source.entry.key.storefront))
                                 }
                             } else {
                                 val message = if (source is AlacSource.Downloaded)
@@ -1185,10 +1215,10 @@ internal class ApplePlaybackEngine(
             qualityLabel = qualityLabel(group, rate),
             audioDetails = details,
         )
-        activeCacheSource = if (cached == null && duration > 0L && quality != null && quality in CACHE_QUALITIES &&
+        activeCacheSource = if (activeInput !is ApplePlaybackInput.Device && cached == null && duration > 0L && quality != null && quality in CACHE_QUALITIES &&
             CACHE_GROUP.matches(group) && codecs.isNotBlank()) {
             AppleCacheSource(currentUid, serial, activeProfile, group, codecs, quality, mode, duration, activeServer, activeStorefront,
-                (activeAlacSource as? AlacSource.Online)?.source)
+                checkNotNull(activeResolvedSource).key, (activeAlacSource as? AlacSource.Online)?.source)
         } else null
         logSeekOutput(serial, mode)
         if (loggedOutputSerial != serial) {
@@ -1254,6 +1284,26 @@ internal class ApplePlaybackEngine(
 
     private fun startServerMonitor(serial: Long) {
         serverMonitorJob?.cancel()
+        val input = activeInput
+        if (input is ApplePlaybackInput.Device) {
+            val runtime = (appContext as FantasticApp).appleRuntime
+            val expected = runtime.state.value
+            serverMonitorJob = scope.launch {
+                runtime.state.collect { next ->
+                    if (isCurrent(serial) && (prefs.appleOrigin != AppleOrigin.Device ||
+                        next.availability != AppleRuntimeAvailability.Ready || next.login != AppleLoginState.SignedIn ||
+                        next.accountKey != expected.accountKey || next.runtimeEpoch != expected.runtimeEpoch ||
+                        next.loginGeneration != expected.loginGeneration)) {
+                        ++requestSerial
+                        cancelActive(releasePlayer = true)
+                        _state.value = _state.value.copy(connected = false, isPlaying = false, playWhenReady = false,
+                            buffering = false, error = BackendText.appleDeviceRuntimeUnavailable)
+                    }
+                }
+            }
+            return
+        }
+        if (input is ApplePlaybackInput.CachedAlac && input.entry.key.appleOrigin == AppleOrigin.Device) return
         val initial = SourceStatus.normalizeBaseUrl(configuredServer)
         serverMonitorJob = scope.launch {
             while (isCurrent(serial)) {
@@ -1307,6 +1357,8 @@ internal class ApplePlaybackEngine(
         cancelAlacRun()
         releaseDownloadedPin(activeDownloadSerial)
         abandonAlacAudioFocus()
+        deviceLease?.let { (appContext as FantasticApp).appleRuntime.releaseLease(it) }
+        deviceLease = null
     }
 
     private fun releaseMediaPlayer() {

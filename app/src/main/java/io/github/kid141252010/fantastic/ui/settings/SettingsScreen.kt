@@ -5,6 +5,7 @@ import android.app.Activity
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.QualityOption
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguage
@@ -70,6 +71,8 @@ import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3PreferenceRow
 import io.github.kid141252010.fantastic.ui.Md3SectionHeader
 import io.github.kid141252010.fantastic.ui.ProviderAccountsSection
+import io.github.kid141252010.fantastic.ui.AppleRuntimeSection
+import io.github.kid141252010.fantastic.ui.AppleSourcePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -93,6 +96,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleOrigin by prefs.appleOriginState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
@@ -103,8 +107,8 @@ fun SettingsScreen(
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
     var storefrontEdited by remember { mutableStateOf(false) }
     val storefront = if (storefrontEdited) storefrontDraft else savedStorefront
-    val savedServer = SourceStatus.normalizeBaseUrl(prefs.baseUrl)
-    val regionEntry = regions.entries[savedServer]
+    val regionKey = app.appleRegions.entryKey(prefs.baseUrl)
+    val regionEntry = regions.entries[regionKey]
     val cachedWrapper = regionEntry?.wrapperRegions
     val selectedStorefront = storefront.trim().lowercase()
     val storefrontValidationError = storefrontErrorFor(selectedStorefront, cachedWrapper)
@@ -179,8 +183,7 @@ fun SettingsScreen(
                             }
                         }
                         if (storefrontEdited) {
-                            val supported = app.appleRegions.state.value.entries[normalized]?.wrapperRegions
-                            saveStorefrontIfValid(storefrontDraft, supported)
+                            val supported = app.appleRegions.state.value.entries[app.appleRegions.entryKey(prefs.baseUrl)]?.wrapperRegions
                         }
                     }
                     val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
@@ -252,6 +255,13 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Server) {
                         Md3SectionHeader(AppText.get(R.string.settings_server))
+                        AppleSourcePreference(appleOrigin) {
+                            if (prefs.appleOrigin != it) {
+                                app.appleRuntime.invalidate()
+                                prefs.appleOrigin = it
+                            }
+                        }
+                        if (appleOrigin == AppleOrigin.Device) AppleRuntimeSection(app)
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = {

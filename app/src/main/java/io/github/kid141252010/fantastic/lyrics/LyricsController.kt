@@ -16,6 +16,7 @@ import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqLyricsDocument
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.playback.PlaybackCacheKey
+import io.github.kid141252010.fantastic.playback.validSongId
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.isValidAppleLyricsTag
@@ -93,6 +94,7 @@ class LyricsController(
     private var loadedMediaId: String? = null
     private var loadedCountry: String? = null
     private var pendingAppleRefreshId: String? = null
+    private var loadedOriginIdentity: String? = null
     private var syncJob: Job? = null
     private var lastSeekGeneration = -1
     private var currentSong: LyricSong? = null
@@ -160,6 +162,13 @@ class LyricsController(
                 }
             }
         }
+        scope.launch {
+            while (isActive) {
+                val state = player.state.value
+                reconcileLoad(state)
+                delay(if (state.mediaId?.startsWith("apple:") == true) 100L else 500L)
+            }
+        }
     }
 
     internal fun onAppleLyricsScriptChanged() {
@@ -199,16 +208,19 @@ class LyricsController(
         val refresh = pendingAppleRefreshId != null
         val country = if (mediaId?.startsWith("apple:") == true)
             state.currentTrack?.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else null
+        val originIdentity = if (mediaId?.startsWith("apple:") == true) apple.originCacheKey() else null
         if (loadedMediaId == mediaId && loadedOccurrence == state.trackOccurrence && loadedCountry == country &&
-            loadedRepeatGeneration == state.repeatGeneration && !(refresh && state.isPlaying)) return
+            loadedOriginIdentity == originIdentity && loadedRepeatGeneration == state.repeatGeneration &&
+            !(refresh && state.isPlaying)) return
         loadedMediaId = mediaId
         loadedOccurrence = state.trackOccurrence
         loadedCountry = country
+        loadedOriginIdentity = originIdentity
         loadedRepeatGeneration = state.repeatGeneration
         val officialOnly = refresh && pendingAppleOfficialOnly
         pendingAppleRefreshId = null
         pendingAppleOfficialOnly = false
-        load(mediaId, officialOnly = officialOnly, country = country)
+        load(mediaId, officialOnly = officialOnly, country = country, originIdentity = originIdentity)
     }
 
     private class LyricRequest(
@@ -218,18 +230,23 @@ class LyricsController(
         val qq: QqLyricsDocument? = null,
         val source: String,
     )
-    private suspend fun requestLyrics(source: String, id: String, options: AppleLyricsOptions): LyricRequest {
+    private suspend fun requestLyrics(
+        source: String,
+        id: String,
+        options: AppleLyricsOptions,
+        originIdentity: String?,
+    ): LyricRequest {
         val startedAt = SystemClock.elapsedRealtime()
         var qq: QqLyricsDocument? = null
         var resolvedSource = source
         val result: Result<String?> = try {
             Result.success(when (source) {
                 "community" -> {
-                    val endpoint = apple.communityLyricsEndpoint()
+                    val endpoint = apple.communityLyricsEndpoint(originIdentity)
                     resolvedSource = endpoint.source
-                    apple.communitySongTtml(id, endpoint)
+                    apple.communitySongTtml(id, endpoint, originIdentity)
                 }
-                "apple" -> apple.songTtml(id, options)
+                "apple" -> apple.songTtml(id, options, expectedIdentity = originIdentity)
                 "ncm" -> Json.encodeToString(NeteaseLyrics.serializer(), netease.lyrics(id))
                 else -> api.qqLyrics(id).also { qq = it }.payload
             })
@@ -242,7 +259,7 @@ class LyricsController(
     }
 
 
-    private fun load(mediaId: String?, officialOnly: Boolean, country: String?) {
+    private fun load(mediaId: String?, officialOnly: Boolean, country: String?, originIdentity: String?) {
         val occurrence = loadedOccurrence
         val generation = ++loadGeneration
         loadJob?.cancel()
@@ -261,8 +278,8 @@ class LyricsController(
         }
         val options = if (kind == "apple") appleOptions else AppleLyricsOptions.DEFAULT
         val preferCommunity = kind == "apple" && !officialOnly && options.script == AppleLyricsOptions.DEFAULT.script
-        val cacheKey = lyricCacheKey(kind!!, id, options, preferCommunity, country)
-        fun isCurrentLoad() = generation == loadGeneration && isCurrent(mediaId, occurrence, country) &&
+        val cacheKey = lyricCacheKey(kind!!, id, options, preferCommunity, country, originIdentity)
+        fun isCurrentLoad() = generation == loadGeneration && isCurrent(mediaId, occurrence, country, originIdentity) &&
             (kind != "apple" || options == appleOptions)
         _status.value = Status.Loading
         loadJob = scope.launch {
@@ -270,7 +287,7 @@ class LyricsController(
             var cachePublished = false
             val cached = cacheKey?.let { cache.find(it) }
             if (!isActive || !isCurrentLoad()) return@launch
-            if (cached != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country)) {
+            if (cached != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country, originIdentity)) {
                 publishSong(cached.song)
                 cachePublished = true
                 note(mediaId, BackendText.lyricCacheHit(cached.source, cached.song.lines.size) +
@@ -285,8 +302,8 @@ class LyricsController(
             var fallback = ""
             val optionsNote = if (kind == "apple") " language=${options.language} script=${options.script}" else ""
             if (preferCommunity && isCurrentLoad()) note(mediaId, BackendText.lyricParallelRequest(optionsNote))
-            val communityRequest = if (preferCommunity) async { requestLyrics("community", id, options) } else null
-            val officialRequest = if (preferCommunity) async { requestLyrics("apple", id, options) } else null
+            val communityRequest = if (preferCommunity) async { requestLyrics("community", id, options, originIdentity) } else null
+            val officialRequest = if (preferCommunity) async { requestLyrics("apple", id, options, originIdentity) } else null
             try {
                 var payload: String?
                 var song: LyricSong?
@@ -301,8 +318,8 @@ class LyricsController(
                     try {
                         val response = when {
                             community -> communityRequest!!.await()
-                            source == "apple" -> officialRequest?.await() ?: requestLyrics(source, id, options)
-                            else -> requestLyrics(source, id, options)
+                            source == "apple" -> officialRequest?.await() ?: requestLyrics(source, id, options, originIdentity)
+                            else -> requestLyrics(source, id, options, originIdentity)
                         }
                         requestStartedAt = response.startedAt
                         requestFinishedAt = response.finishedAt
@@ -350,7 +367,7 @@ class LyricsController(
                         requestFinishedAt - requestStartedAt, parseElapsedMs, SystemClock.elapsedRealtime() - loadStartedAt,
                         song.lines.size, payload?.length ?: 0, fallback) +
                         if (kind == "apple") lyricLanguageNote(source, song, options) else "")
-                    if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country) &&
+                    if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country, originIdentity) &&
                         isCurrentLoad()) {
                         val complete = CachedLyrics(source, song)
                         cache.store(cacheKey, complete)
@@ -389,10 +406,23 @@ class LyricsController(
         }
     }
 
-    private fun lyricCacheKey(kind: String, id: String, options: AppleLyricsOptions, preferCommunity: Boolean, country: String?): String? {
+    private fun lyricCacheKey(
+        kind: String,
+        id: String,
+        options: AppleLyricsOptions,
+        preferCommunity: Boolean,
+        country: String?,
+        originIdentity: String?,
+    ): String? {
         val source = Source.entries.firstOrNull { it.mediaPrefix == kind } ?: return null
-        val key = PlaybackCacheKey.from(prefs.baseUrl, country.orEmpty(), source, id) ?: return null
+        val region = country.orEmpty()
         val policy = if (kind == "apple") "app-language-v1\u0000" else ""
+        if (kind == "apple" && originIdentity?.startsWith("device:") == true) {
+            val normalizedRegion = region.lowercase().takeIf { it.length == 2 && it.all { c -> c in 'a'..'z' } } ?: return null
+            if (!source.validSongId(id)) return null
+            return "$policy$originIdentity\u0000$normalizedRegion\u0000$kind\u0000$id\u0000${options.language}\u0000${options.script}\u0000$preferCommunity"
+        }
+        val key = PlaybackCacheKey.from(prefs.baseUrl, region, source, id) ?: return null
         return "$policy${key.server}\u0000${key.storefront}\u0000$kind\u0000$id\u0000${options.language}\u0000${options.script}\u0000$preferCommunity"
     }
 
@@ -410,11 +440,13 @@ class LyricsController(
         )
     }
 
-    private fun isCurrent(mediaId: String?, occurrence: Int, country: String?): Boolean {
+    private fun isCurrent(mediaId: String?, occurrence: Int, country: String?, originIdentity: String?): Boolean {
         val state = player.state.value
         val currentCountry = if (mediaId?.startsWith("apple:") == true)
             state.currentTrack?.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else null
+        val currentOriginIdentity = if (mediaId?.startsWith("apple:") == true) apple.originCacheKey() else null
         return loadedMediaId == mediaId && loadedOccurrence == occurrence && loadedCountry == country &&
+            loadedOriginIdentity == originIdentity && currentOriginIdentity == originIdentity &&
             state.mediaId == mediaId && state.trackOccurrence == occurrence &&
             state.repeatGeneration == loadedRepeatGeneration && currentCountry == country
     }

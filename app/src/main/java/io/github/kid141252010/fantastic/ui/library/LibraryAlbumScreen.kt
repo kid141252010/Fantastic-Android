@@ -82,6 +82,7 @@ import io.github.kid141252010.fantastic.ui.CollectionDownloads
 import io.github.kid141252010.fantastic.ui.CollectionDownloadRemoval
 import io.github.kid141252010.fantastic.ui.CollectionDownloadRemovalDialog
 import io.github.kid141252010.fantastic.ui.amPageBackground
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
@@ -99,25 +100,31 @@ internal fun LibraryAlbumScreen(
 ) {
     val album = albumEntry.hit
     val server = app.prefs.baseUrl
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active = album.source == Source.Apple)
+    val requestIdentity = if (album.source == Source.Apple) appleSourceIdentity else server
+    fun requestIdentityCurrent(): Boolean = if (album.source == Source.Apple)
+        app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == server
     val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val storefront = if (album.source == Source.Apple) album.country.normalizedAppleCountry() ?: selectedStorefront.normalizedAppleCountry() else null
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val revision = snapshot.albumMetadataRevision(album.source, album.id)
     val cachedMetadata = snapshot.albumMetadata.firstOrNull { it.matchesAlbum(album.source, album.id, storefront) }
-    var retry by rememberSaveable(album.source, album.id, server, storefront, revision) { mutableStateOf(0) }
-    var metadata by remember(album.source, album.id, server, storefront, revision) { mutableStateOf(cachedMetadata) }
-    var loadingMetadata by remember(album.source, album.id, server, storefront, revision) { mutableStateOf(cachedMetadata == null) }
-    var metadataError by remember(album.source, album.id, server, storefront, revision) { mutableStateOf<Exception?>(null) }
-    var artistOpenCommit by remember(album.source, album.id, server, storefront, revision) { mutableStateOf<((CatalogHit) -> Unit)?>(null) }
-    var artistOpenError by remember(album.source, album.id, server, storefront, revision) { mutableStateOf<String?>(null) }
-    var resolvedArtists by remember(album.source, album.id, server, storefront, revision) { mutableStateOf<List<CatalogHit>?>(null) }
+    var retry by rememberSaveable(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf(0) }
+    var metadata by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf(cachedMetadata) }
+    var loadingMetadata by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf(cachedMetadata == null) }
+    var metadataError by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf<Exception?>(null) }
+    var artistOpenCommit by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf<((CatalogHit) -> Unit)?>(null) }
+    var artistOpenError by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf<String?>(null) }
+    var resolvedArtists by remember(album.source, album.id, requestIdentity, storefront, revision) { mutableStateOf<List<CatalogHit>?>(null) }
     val artistOpening = artistOpenCommit != null
-    LaunchedEffect(album.source, album.id, server, storefront, revision, retry) {
+    LaunchedEffect(album.source, album.id, requestIdentity, storefront, revision, retry) {
         metadataError = null
         app.library.updateSongMetadata(albumEntry.albumTracks.map(SearchCatalog::trackHit))
         loadingMetadata = true
         try {
             val loaded = app.libraryAlbumMetadata(album.source, album.id, storefront)
+            if (!requestIdentityCurrent()) return@LaunchedEffect
             metadata = loaded
             if (album.source == Source.Apple) {
                 loaded.country?.let { app.library.updateAppleCountry("album", album.id, it) }
@@ -131,13 +138,13 @@ internal fun LibraryAlbumScreen(
                 .mapNotNull { it.hit.track }
                 .filter { it.albumId == album.id && (it.trackNumber <= 0 || (it.source != Source.Netease && it.discNumber <= 0)) }
                 .toList().map { app.librarySongHit(SearchCatalog.trackHit(it), loaded) }
-            app.library.updateSongMetadata(patches)
+            if (requestIdentityCurrent()) app.library.updateSongMetadata(patches)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            metadataError = error
+            if (requestIdentityCurrent()) metadataError = error
         } finally {
-            loadingMetadata = false
+            if (requestIdentityCurrent()) loadingMetadata = false
         }
     }
     val displayTracks = remember(savedTracks, metadata?.tracks, albumEntry.albumTracks) {
@@ -160,7 +167,7 @@ internal fun LibraryAlbumScreen(
     val latestMenuTrack by rememberUpdatedState(menuTrack)
     val latestAlbumKey by rememberUpdatedState(albumEntry.stableKey)
     val latestOnOpenCatalog by rememberUpdatedState(onOpenCatalog)
-    LaunchedEffect(album.source, album.id, server, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId, collectionMenuOpen) {
+    LaunchedEffect(album.source, album.id, requestIdentity, storefront, revision, artistOpenCommit, loadingMetadata, backEnabled, menuTrackId, collectionMenuOpen) {
         if (artistOpenCommit == null) return@LaunchedEffect
         if (!backEnabled || menuTrackId != null || collectionMenuOpen) {
             artistOpenCommit = null
@@ -174,7 +181,7 @@ internal fun LibraryAlbumScreen(
             val currentCountry = if (currentAlbum.source == Source.Apple)
                 currentAlbum.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null
             if (!latestBackEnabled || latestMenuTrackId != null || latestCollectionMenuOpen || currentAlbum.source != album.source || currentAlbum.id != album.id ||
-                app.prefs.baseUrl != server || currentCountry != storefront ||
+                !requestIdentityCurrent() || currentCountry != storefront ||
                 app.library.snapshot.value.albumMetadataRevision(album.source, album.id) != revision) {
                 artistOpenCommit = null
                 return@LaunchedEffect
@@ -187,8 +194,10 @@ internal fun LibraryAlbumScreen(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            artistOpenCommit = null
-            artistOpenError = AppText.get(R.string.library_album_artist_error, error.message.orEmpty())
+            if (requestIdentityCurrent()) {
+                artistOpenCommit = null
+                artistOpenError = AppText.get(R.string.library_album_artist_error, error.message.orEmpty())
+            }
         }
     }
     BackHandler(enabled = backEnabled && menuTrack == null && !collectionMenuOpen && collectionRemoval == null, onBack = onBack)
@@ -225,7 +234,7 @@ internal fun LibraryAlbumScreen(
                     }) else null,
                     onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
                     onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
-                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    onAction = if (downloads.tracks.isNotEmpty() && !allReady && !(album.source == Source.Apple && appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device)) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
                     onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(album.title) }) else null,

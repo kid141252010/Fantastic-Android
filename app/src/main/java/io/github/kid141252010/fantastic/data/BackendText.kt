@@ -119,6 +119,8 @@ internal object BackendText {
     val cacheIndexCommitFailed get() = AppText.get(R.string.backend_cache_index_commit_failed)
     val playerConnectionFailed get() = AppText.get(R.string.backend_player_connection_failed)
     val applePlaybackFailed get() = AppText.get(R.string.backend_apple_playback_failed)
+    val appleDeviceRuntimeUnavailable get() = AppText.get(R.string.backend_apple_device_runtime_unavailable)
+    val appleDeviceStreamingOnly get() = AppText.get(R.string.backend_apple_device_streaming_only)
     val audioFocusUnavailable get() = AppText.get(R.string.backend_audio_focus_unavailable)
     val offlineAudioFormatInvalid get() = AppText.get(R.string.backend_offline_audio_format_invalid)
     val alacDecoderInitFailed get() = AppText.get(R.string.backend_alac_decoder_init_failed)

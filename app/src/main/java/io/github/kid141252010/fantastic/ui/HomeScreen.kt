@@ -248,7 +248,7 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
                     busy = loading,
                     onPlay = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0) } },
                     onShuffle = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0, shuffle = true) } },
-                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    onAction = if (downloads.downloadAllowed && downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.catalog_download),
                     actionReady = allReady,
                     onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(playlist.title) }) else null,

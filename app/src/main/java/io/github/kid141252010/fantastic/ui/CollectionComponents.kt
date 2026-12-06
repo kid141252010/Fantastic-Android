@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.playback.DownloadStatus
@@ -60,6 +61,7 @@ internal data class CollectionDownloads(
     val activeCount: Int,
     val pendingCount: Int,
     val unavailableCount: Int,
+    val downloadAllowed: Boolean,
 ) {
     fun status(track: Track): DownloadStatus? = matchingStatus(track, records, selectedStorefront)
     fun removalRequest(title: String): CollectionDownloadRemoval =
@@ -83,16 +85,17 @@ internal fun rememberCollectionDownloads(
     tracks: List<Track>,
     storefront: String = app.prefs.storefrontState.collectAsStateWithLifecycle().value,
 ): CollectionDownloads {
-    val entries by app.downloads.entries.collectAsStateWithLifecycle()
+    val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val selectedStorefront = storefront.normalizedAppleCountry()
-    val records = remember(entries) { entries.associateBy(OfflineDownload::key) }
+    val records = remember(entries) { entries.associateBy { it.track.mediaId } }
     val unique = remember(tracks) { tracks.distinctBy { it.mediaId } }
     val eligible = remember(unique, selectedStorefront) {
         unique.filter { track -> track.source.validSongId(track.id) &&
             (track.source != Source.Apple || track.country.normalizedAppleCountry() != null || selectedStorefront != null) }
     }
     val unavailable = unique.size - eligible.size
-    return remember(eligible, records, selectedStorefront, unavailable) {
+    return remember(eligible, records, selectedStorefront, unavailable, appleOrigin) {
         var ready = 0
         var active = 0
         var pending = 0
@@ -103,7 +106,8 @@ internal fun rememberCollectionDownloads(
                 else -> pending++
             }
         }
-        CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable)
+        CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable,
+            appleOrigin != AppleOrigin.Device || eligible.none { it.source == Source.Apple })
     }
 }
 
