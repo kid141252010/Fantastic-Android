@@ -1,0 +1,2 @@
+# Font catalog signatures cover exact bytes; keep checkout line endings stable.
+/app/src/main/assets/fonts/catalog.* text eol=lf
