@@ -96,6 +96,7 @@ class LyricsController(
     private var syncJob: Job? = null
     private var lastSeekGeneration = -1
     private var currentSong: LyricSong? = null
+    private var displayedSong: LyricSong? = null
     private var surface: NativeLyricsView? = null
     internal val attachedView get() = surface
     private var translation = true
@@ -103,11 +104,11 @@ class LyricsController(
 
     internal fun createView(context: Context): NativeLyricsView = NativeLyricsView(context).apply {
         onSeek = player::seekLyric
-        setSong(currentSong)
+        setSong(visibleSong(currentSong))
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 surface = this@apply
-                setSong(currentSong)
+                setSong(visibleSong(currentSong))
                 showAnnotations(translation = this@LyricsController.translation, pronunciation = this@LyricsController.pronunciation)
                 lastSeekGeneration = -1
                 syncJob?.cancel()
@@ -136,6 +137,12 @@ class LyricsController(
         this.translation = translation
         this.pronunciation = pronunciation
         surface?.showAnnotations(translation, pronunciation)
+    }
+
+    internal fun onPinyinFilterChanged() {
+        val song = currentSong ?: return
+        if (visibleSong(song) == displayedSong) return
+        publishSong(song)
     }
 
     init {
@@ -241,6 +248,7 @@ class LyricsController(
         loadJob?.cancel()
         _currentLyricMediaId.value = mediaId
         currentSong = null
+        displayedSong = null
         _annotations.value = Annotations()
         surface?.setSong(null)
         _error.value = null
@@ -413,10 +421,12 @@ class LyricsController(
 
     private fun publishSong(song: LyricSong?) {
         currentSong = song
-        if (song != null) {
+        val visible = visibleSong(song)
+        displayedSong = visible
+        if (visible != null) {
             var translated = false
             var pronounced = false
-            for (line in song.lines) {
+            for (line in visible.lines) {
                 val main = line.main
                 val backing = line.background
                 translated = translated || main.hasTranslation() || backing.hasTranslation()
@@ -425,11 +435,14 @@ class LyricsController(
             }
             _annotations.value = Annotations(translated, pronounced)
         }
-        surface?.setSong(song)
+        surface?.setSong(visible)
         lastSeekGeneration = -1
         sync()
-        _status.value = if (song == null) Status.Missing else Status.Ready
+        _status.value = if (visible == null) Status.Missing else Status.Ready
     }
+
+    private fun visibleSong(song: LyricSong?): LyricSong? =
+        song?.let { if (prefs.lyricRejectPinyin) it.withoutPinyinTransliteration() else it }
 
     private suspend fun parseQqLyrics(document: QqLyricsDocument): LyricSong? {
         val root = try {

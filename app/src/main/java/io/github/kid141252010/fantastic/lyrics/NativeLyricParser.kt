@@ -27,6 +27,7 @@ internal class ParsedVoice(
     var tokens: List<ParsedToken> = emptyList(),
     var translation: String = "",
     var pronunciation: String = "",
+    var pronunciationLanguage: String = "",
     var pronunciationTokens: List<ParsedToken> = emptyList(),
     var qrcBegin: Long? = null,
     var qrcEnd: Long? = null,
@@ -294,6 +295,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
         translation = translation,
         pronunciation = pronunciation.takeUnless { it.isNotEmpty() && it.collapseLyricSpace() ==
             text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() } }.orEmpty(),
+        pronunciationLanguage = pronunciationLanguage,
         agentName = agentName,
     )
     val original = text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() }
@@ -309,6 +311,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
         tokens = (paired ?: normalized).toLyricTokens(),
         translation = translation,
         pronunciation = if (paired == null) plainReading.ifEmpty { timedReading } else "",
+        pronunciationLanguage = pronunciationLanguage,
         agentName = agentName,
     )
 }

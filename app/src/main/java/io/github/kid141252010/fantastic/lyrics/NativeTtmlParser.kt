@@ -352,6 +352,7 @@ private fun voice(
     preferred: List<String>,
     lineBegin: Long,
     lineEnd: Long,
+    pronunciationLanguage: String = "",
 ): ParsedVoice {
     val translation = translationNode ?: node.inlineRole("x-translation", preferred)
     val romanization = romanizationNode ?: node.inlineRole("x-roman", preferred)
@@ -361,6 +362,7 @@ private fun voice(
         tokens = node.wordSpans(lineBegin, lineEnd),
         translation = translation?.textContent()?.trimLyricSpace().orEmpty(),
         pronunciation = if (readings.isEmpty()) romanization.textWithoutRoles() else "",
+        pronunciationLanguage = romanization?.attr("lang", XML_NS)?.takeIf { it.isNotEmpty() } ?: pronunciationLanguage,
         pronunciationTokens = readings,
     )
 }
@@ -451,8 +453,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 preferred,
                 begin,
                 end,
+                pronunciation.metadata.language,
             )
-            val main = voice(paragraph, translationNode, pronunciationNode, preferred, begin, end)
+            val main = voice(paragraph, translationNode, pronunciationNode, preferred, begin, end, pronunciation.metadata.language)
             main.agentName = agents[paragraph.attr("agent", META_NS)]?.name.orEmpty()
             background.agentName = backgroundNode?.attr("agent", META_NS)
                 ?.let { agents[it]?.name }.orEmpty()
