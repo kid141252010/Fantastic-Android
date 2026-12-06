@@ -9,7 +9,6 @@ import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
 import android.os.Build
 import android.util.Log
-import android.util.LongSparseArray
 import android.util.TypedValue
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -20,11 +19,14 @@ import kotlin.math.roundToInt
 /** Optional assets supplied only by the developer's ignored local font directory. */
 internal object LocalAmFonts {
     private const val directory = "am-fonts"
+    private const val typefaceCacheSize = 128
+    private const val cjkFamilyCacheSize = 32
     private val cjkCollections = arrayOf("pingfang_ui_vf.ttc", "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc")
     private var availableFonts: Set<String>? = null
-    private val typefaces = LongSparseArray<Typeface?>()
+    private val typefaces = FontCache<Typeface?>(typefaceCacheSize)
+    private val fontSources = HashMap<String, Font>()
     private val cjkData = arrayOfNulls<ByteBuffer>(cjkCollections.size)
-    private val cjkFamilies = LongSparseArray<FontFamily>()
+    private val cjkFamilies = FontCache<FontFamily>(cjkFamilyCacheSize)
     // PingFang UI variable faces, followed by the unchanged static Japanese and Korean families.
     private val cjkFaceIndices = arrayOf(
         intArrayOf(0), // PingFang UI SC
@@ -38,6 +40,10 @@ internal object LocalAmFonts {
         "sf_devanagari.ttf", "sf_gujarati.ttf", "sf_gurmukhi.ttf", "sf_kannada.ttf",
         "sf_malayalam.ttf", "sf_odia.ttf", "sf_tamil.ttf", "sf_telugu.ttf", "sf_arabic.ttf",
     )
+
+    private class FontCache<T>(private val limit: Int) : LinkedHashMap<Long, T>(limit, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, T>?): Boolean = size > limit
+    }
 
     fun resolvedWeight(weight: Int): Int = when (weight) {
         500 -> 510
@@ -69,8 +75,9 @@ internal object LocalAmFonts {
         val cjkIndex = if (Build.VERSION.SDK_INT >= 29) cjkFamilyIndex(locale) else -1
         val key = (opticalSize.toLong() shl 15) or (resolvedWeight.toLong() shl 5) or
             ((cjkIndex + 1L) shl 2) or (if (rounded) 1L else 0L) or (if (nastaliq) 2L else 0L)
-        val cached = typefaces.indexOfKey(key)
-        if (cached >= 0) return typefaces.valueAt(cached)
+        val cached = typefaces[key]
+        // Cache failed loads too; otherwise every recomposition would retry the same invalid font.
+        if (cached != null || typefaces.containsKey(key)) return cached
 
         val variations = "'wght' $resolvedWeight, 'opsz' $opticalSize"
         val typeface = try {
@@ -148,14 +155,20 @@ internal object LocalAmFonts {
     }
 
     @TargetApi(29)
+    private fun fontSource(assets: AssetManager, file: String): Font =
+        fontSources[file] ?: Font.Builder(assets, "$directory/$file").build().also { fontSources[file] = it }
+
+    @TargetApi(29)
     private fun buildFallbackChain(
         assets: AssetManager, files: Set<String>, primary: String, variations: String,
         weight: Int, rounded: Boolean, nastaliq: Boolean, cjkIndex: Int,
     ): Typeface {
         fun family(file: String, variable: Boolean = true): FontFamily {
-            val builder = Font.Builder(assets, "$directory/$file")
-            if (variable) builder.setWeight(weight).setFontVariationSettings(variations)
-            return FontFamily.Builder(builder.build()).build()
+            val source = fontSource(assets, file)
+            val font = if (variable) {
+                Font.Builder(source).setWeight(weight).setFontVariationSettings(variations).build()
+            } else source
+            return FontFamily.Builder(font).build()
         }
 
         val builder = Typeface.CustomFallbackBuilder(family(primary))

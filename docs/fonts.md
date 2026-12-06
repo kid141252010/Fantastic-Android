@@ -10,11 +10,11 @@
 
 本地苹方来自 [ACT-02/PingFangUI-VF 的 21.4d1e1 版本](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`。输入 SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`；使用 fontTools 4.68.0 的 `TTCollection`，以 `lazy=True, recalcBBoxes=False, recalcTimestamp=False` 载入，保存前仅保留 face `[0,1,2,4]`，并以 `shareTables=True` 保存为 `pingfang_ui_vf.ttc`。输出为 69,647,704 bytes，SHA-256 为 `e8d6762532ee1aeb9239e67d0a8f487d61b000ebddfe63f0293552658b3b5197`，顺序为 SC/TC/HK/JA，物理移除 MO；JA 保留但不加入实际回退链。来源说明使用[固定上游 commit 的 README 原文](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)，按其学习研究、非商业及附带来源条件使用；项目的 Apache-2.0 不替代字体使用条件。新库的轮廓、字宽和字符覆盖与旧静态苹方不同，部分字符可能依赖系统回退，不承诺像素相同或全字符无差异。
 
-本机构建显式传 `-PincludeLocalAmFonts=true`，缺少任一必需字体或来源说明时停止构建；资产目录残留旧 `pingfang.ttc` 或 `pingfang_ui.ttc` 也会停止，需自行移至 assets 外，不同时打包。用 `-PincludeLocalAmFonts=false` 可构建纯系统字体包。TTC 在 APK 内不压缩，按集合共享只读映射；苹方家族按地区与请求字重缓存并跨字号共享，日文/韩文各自缓存完整静态家族。
+本机构建显式传 `-PincludeLocalAmFonts=true`，缺少任一必需字体或来源说明时停止构建；资产目录残留旧 `pingfang.ttc` 或 `pingfang_ui.ttc` 也会停止，需自行移至 assets 外，不同时打包。用 `-PincludeLocalAmFonts=false` 可构建纯系统字体包。TTF 与 TTC 在 APK 内均不压缩，以便直接只读映射；这会增加本地包体大小，但避免每个变体重复解压字体。Android 10 及以上的 SF 和其他语种字体按文件保留源 `Font`，不同字号和字重从源字体创建变体、共享底层数据；CJK 集合继续共享只读映射。Typeface 与 CJK 家族分别使用最多 128 项、32 项的 LRU 缓存，淘汰只移除缓存引用，不强制释放仍在界面中使用的字体。苹方家族按地区与请求字重缓存并跨字号共享，日文/韩文各自缓存完整静态家族。
 
 ## 字重映射与布局
 
-正文、标题和歌词的自定义字重范围为 100–900，按整数保存；未设置或恢复默认时沿用各处既有样式，不改变字号、行高或字宽轴。操作入口见[使用指南](usage.md#字体字重)。
+正文、标题和歌词的自定义字重范围为 100–900，按整数保存；拖动时只更新设置页数值，松手后才保存并应用字体，避免沿途每个字重都重建字体与布局。未设置或恢复默认时沿用各处既有样式，不改变字号、行高或字宽轴。操作入口见[使用指南](usage.md#字体字重)。
 
 - 正文：正文/标签、列表文字、说明和播放器艺人等；标题：页面/分区/卡片标题及播放器曲名。显式加粗或中黑的标题也服从标题设置，不被固定的 `FontWeight` 覆盖。
 - 歌词：主词、伴唱、译文和音译共用该值；修改时重建文本布局，但不重新加载歌词、不重置播放时钟。创作者署名与来源说明保留原有常规/粗体区分。

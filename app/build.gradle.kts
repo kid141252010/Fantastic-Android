@@ -32,8 +32,8 @@ android {
             "Legacy PingFang assets must be moved outside assets before using PingFangUI-VF."
         }
         sourceSets.getByName("main").assets.srcDir(localAmFontAssets)
-        // Map the CJK collections directly from the APK; share their buffers across text sizes.
-        androidResources.noCompress += "ttc"
+        // Map font files directly from the APK; share their backing data across size/weight variants.
+        androidResources.noCompress += listOf("ttc", "ttf")
     }
 
     defaultConfig {
