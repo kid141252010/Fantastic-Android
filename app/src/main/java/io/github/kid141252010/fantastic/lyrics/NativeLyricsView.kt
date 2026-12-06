@@ -25,6 +25,12 @@ import android.view.VelocityTracker
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -110,6 +116,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var showAgentNames = false
     private var lyricFontWeight = 0
     private var layoutOptions = LyricLayoutOptions.DEFAULT
+    private var phraseMatcher: LyricPhraseMatcher? = null
+    private var phraseMatches: LyricPhraseMatcher.Matches? = null
+    private val phraseScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var phraseJob: Job? = null
     private var playing = false
     private var followOutput = false
     private val playbackClock = LyricPlaybackClock()
@@ -251,6 +261,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         lyricEndMs = value?.lines?.maxOfOrNull { it.end } ?: 0L
         showAgentNames = hasMultipleAgentNames(value)
         song = value
+        phraseMatches = null
         updateViewport()
         rows = makeRows(value)
         displayed = rows.filterNot { it.dots }
@@ -277,6 +288,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updatePosition(force = true)
         updateScrollBarVisibility()
         scheduleBlurRestore()
+        preparePhraseMatches()
     }
 
     fun setFontWeight(value: Int) {
@@ -289,6 +301,34 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun setLayoutOptions(value: LyricLayoutOptions) {
         if (layoutOptions == value) return
         layoutOptions = value
+        prepareResize()
+        ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
+
+    }
+
+    internal fun setPhraseMatcher(value: LyricPhraseMatcher?) {
+        if (phraseMatcher === value) return
+        phraseMatcher = value
+        preparePhraseMatches()
+    }
+
+    private fun preparePhraseMatches() {
+        phraseJob?.cancel()
+        val matcher = phraseMatcher
+        val currentSong = song
+        if (matcher == null || matcher === LyricPhraseMatcher.EMPTY || currentSong == null) {
+            applyPhraseMatches(null)
+        } else if (isAttachedToWindow) {
+            phraseJob = phraseScope.launch {
+                val matches = withContext(Dispatchers.Default) { matcher.prepare(currentSong) }
+                if (song === currentSong && phraseMatcher === matcher) applyPhraseMatches(matches)
+            }
+        }
+    }
+
+    private fun applyPhraseMatches(value: LyricPhraseMatcher.Matches?) {
+        if (phraseMatches === value) return
+        phraseMatches = value
         prepareResize()
         ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
     }
@@ -383,6 +423,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updatePosition(force = true)
         blurTargetsDirty = true
         scheduleBlurRestore()
+        preparePhraseMatches()
     }
 
     private fun refreshAnimationScale() {
@@ -403,6 +444,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     override fun onDetachedFromWindow() {
+        phraseJob?.cancel()
         cancelBlurRestore()
         blurBrowsing = blurBrowsing || touch || scrollState != SCROLL_STATE_IDLE
         touch = false
@@ -1031,7 +1073,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
                 view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
-                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
+                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
                 return
             }
@@ -1057,7 +1099,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)
             }
             view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
-                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
+                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches)
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {

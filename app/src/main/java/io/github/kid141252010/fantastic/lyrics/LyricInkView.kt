@@ -170,6 +170,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var showPronunciation = false
     private var lyricFontWeight = 0
     private var minimumFill = LyricLayoutOptions.DEFAULT.minimumFillFraction
+    private var phraseMatches: LyricPhraseMatcher.Matches? = null
     private var scaleInitialized = false
     private var scaleFrom = LyricMotion.normalScale
     private var scaleTarget = LyricMotion.normalScale
@@ -227,13 +228,15 @@ internal class LyricInkView(context: Context) : View(context) {
         pronunciation: Boolean,
         fontWeight: Int,
         minimumFill: Float,
+        phraseMatches: LyricPhraseMatcher.Matches?,
     ) {
         val sameLine = this.line === line && this.credits == credits &&
             this.creditsAttribution == attribution && this.interlude == interlude
         val wordModeChanged = isWord != (timing == "Word")
         val layoutChanged = !sameLine || wordModeChanged || isStatic != (timing == "None") ||
             showTranslation != translation || showAgentNames != agentNamesVisible ||
-            showPronunciation != pronunciation || lyricFontWeight != fontWeight || this.minimumFill != minimumFill
+            showPronunciation != pronunciation || lyricFontWeight != fontWeight || this.minimumFill != minimumFill ||
+            this.phraseMatches !== phraseMatches
         if (!sameLine || wordModeChanged) {
             clearBlur()
             resetWordLift()
@@ -249,6 +252,7 @@ internal class LyricInkView(context: Context) : View(context) {
         showAgentNames = agentNamesVisible
         showPronunciation = pronunciation
         lyricFontWeight = fontWeight
+        this.phraseMatches = phraseMatches
         this.minimumFill = minimumFill
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
@@ -795,8 +799,9 @@ internal class LyricInkView(context: Context) : View(context) {
             // Keep ruby word bodies together while allowing other columns to wrap within the row.
             val wrapMain = !hasRuby && containsCjk(token.text) && naturalMainWidth > available
             val mainLayout = textLayout(
-                if (wrapMain) LyricTextWrapEngine.wrap(mainLayoutText, mainPaint, available, minimumFill, mainSpaced) else mainLayoutText,
-                mainPaint, if (wrapMain) available else naturalMainWidth, staticLineHeight = isStatic,
+                if (wrapMain) LyricTextWrapEngine.wrap(mainLayoutText, mainPaint, available, minimumFill, mainSpaced,
+                    phraseMatches?.spans(rawSource, mainStart, gapEnd) ?: LyricPhraseMatcher.EMPTY_SPANS) else mainLayoutText,
+                mainPaint, if (wrapMain) available else naturalMainWidth,
             )
             val readingLeading = token.pronunciation.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
             val readingStart = when {
@@ -811,7 +816,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
             val wrapReading = !hasRuby && containsCjk(readingText) && naturalReadingWidth > available
             val readingLayout = if (readingText.isBlank()) null else textLayout(
-                if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, minimumFill, readingSpaced) else readingLayoutText,
+                if (wrapReading) LyricTextWrapEngine.wrap(readingLayoutText, readingPaint, available, minimumFill, readingSpaced,
+                    phraseMatches?.spans(rawReading, readingStart, readingGapEnd) ?: LyricPhraseMatcher.EMPTY_SPANS) else readingLayoutText,
                 readingPaint, if (wrapReading) available else naturalReadingWidth,
             )
             // Reserve annotation-only padding inside its column, not a new gap between main-text spans.
@@ -854,7 +860,7 @@ internal class LyricInkView(context: Context) : View(context) {
         if (columns.isEmpty()) return top
         val bidi = Bidi(source, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT)
         val groupEnds = ArrayList<Int>(columns.size)
-        val wrapColumns = ArrayList<LyricTextWrapEngine.Column>(columns.size)
+        val wrapColumns = ArrayList<LyricLineBreakPlanner.Column>(columns.size)
         var groupStart = 0
         while (groupStart < columns.size) {
             var groupEnd = groupStart + 1
@@ -881,7 +887,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 columns[index].wrapped = groupEnd - groupStart > 1
             }
             groupEnds += groupEnd
-            wrapColumns += LyricTextWrapEngine.Column(
+            wrapColumns += LyricLineBreakPlanner.Column(
                 width = groupWidth,
                 gapAfter = columns[groupEnd - 1].gap,
                 endOffset = columns[groupEnd - 1].sourceEnd,
@@ -889,7 +895,10 @@ internal class LyricInkView(context: Context) : View(context) {
             )
             groupStart = groupEnd
         }
-        val rowPlan = LyricTextWrapEngine.planRows(wrapColumns, available.toFloat(), rawSource, minimumFill)
+        val rowPlan = LyricTextWrapEngine.planRows(
+            wrapColumns, available.toFloat(), rawSource, minimumFill,
+            phraseMatches?.spans(rawSource) ?: LyricPhraseMatcher.EMPTY_SPANS,
+        )
         val rowEnds = IntArray(rowPlan.size) { row -> groupEnds[rowPlan[row].endExclusive - 1] }
         var y = top
         var start = 0
@@ -1089,7 +1098,8 @@ internal class LyricInkView(context: Context) : View(context) {
             val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing && !agentName
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
             val layoutWidth = (available - badgeWidth).coerceAtLeast(1)
-            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth, minimumFill, spaced)
+            val wrappedText = LyricTextWrapEngine.wrap(spaced.layoutText(), paint, layoutWidth, minimumFill, spaced,
+                phraseMatches?.spans(text) ?: LyricPhraseMatcher.EMPTY_SPANS)
             val layout = textLayout(wrappedText, paint, layoutWidth,
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
