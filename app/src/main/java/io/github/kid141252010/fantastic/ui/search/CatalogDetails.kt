@@ -146,6 +146,7 @@ import io.github.kid141252010.fantastic.ui.library.librarySubtitle
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
+import io.github.kid141252010.fantastic.ui.amListDivider
 import io.github.kid141252010.fantastic.ui.amLabelColor
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
@@ -783,6 +784,8 @@ private fun DetailBody(
                     "${section.key}:$index:${entry.target.kind}:${entry.target.id}"
                 }) { index, entry ->
                     val track = entry.track
+                    val rowStyle = if (numberedAlbumSection) AmSongRowStyle.AlbumNumbered else AmSongRowStyle.Collection
+                    val rowModifier = Modifier.amListDivider(rowStyle)
                     if (track != null) {
                         val number = track.trackNumber.takeIf { numberedAlbumSection && it > 0 }?.let {
                             if (multipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
@@ -790,11 +793,13 @@ private fun DetailBody(
                         AmSongRow(
                             title = track.title,
                             subtitle = if (numberedAlbumSection) "" else track.source.librarySubtitle(track.artist, showSource = true),
-                            style = if (numberedAlbumSection) AmSongRowStyle.AlbumNumbered else AmSongRowStyle.Collection,
+                            style = rowStyle,
                             artworkUrl = entry.artwork ?: track.artwork(120),
                             trackNumber = number,
                             favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
                             playing = player.mediaId == track.mediaId,
+                            modifier = rowModifier,
+                            showDivider = false,
                             onClick = { if (interactive) playCollection(section, index, false) },
                             queueSwipeActions = if (interactive) queueSwipeActions(player.canEditQueue, player.canAddToQueueSection) else emptyList(),
                             onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
@@ -812,7 +817,7 @@ private fun DetailBody(
                             },
                         )
                     } else {
-                        DetailRelationRow(entry) { if (interactive) navigate(entry.target) }
+                        DetailRelationRow(entry, rowModifier) { if (interactive) navigate(entry.target) }
                     }
                 }
             }
@@ -1180,11 +1185,12 @@ private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Mod
 }
 
 @Composable
-private fun DetailRelationRow(entry: DetailEntry, onClick: () -> Unit) {
+private fun DetailRelationRow(entry: DetailEntry, modifier: Modifier, onClick: () -> Unit) {
     Md3MediaRow(
         title = entry.title,
         subtitle = entry.target.source.librarySubtitle(
             listOf(kindLabel(entry.target.kind), entry.subtitle).filter { it.isNotBlank() }.distinct().joinToString(" · "), showSource = true),
+        modifier = modifier,
         onClick = onClick,
         leading = {
             val artist = entry.target.kind == "artist"

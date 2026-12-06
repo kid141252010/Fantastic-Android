@@ -82,6 +82,7 @@ import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
 import io.github.kid141252010.fantastic.ui.AmSongRowStyle
+import io.github.kid141252010.fantastic.ui.amListDivider
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.ui.Dimens
 import io.github.kid141252010.fantastic.ui.GlassSheet
@@ -413,6 +414,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 subtitle = hit?.let {
                                     listOf(stringResource(searchKindLabelRes(it.kind)), it.subtitle).filter(String::isNotBlank).distinct().joinToString(" · ")
                                 }.orEmpty(),
+                                modifier = Modifier.amListDivider(AmSongRowStyle.Search),
                                 leading = {
                                     if (hit == null) Icon(Icons.Rounded.Search, contentDescription = null)
                                     else Md3MediaArtwork(hit.artwork, Modifier.size(48.dp),
@@ -498,6 +500,7 @@ private fun SearchHitRow(
     onOpenLibraryAlbum: (CatalogHit) -> Unit = onOpen,
     showLibrarySources: Boolean = false,
 ) {
+    val rowModifier = Modifier.amListDivider(AmSongRowStyle.Search)
     val track = hit.track
     var actionsOpen by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
     val latestHit by rememberUpdatedState(hit)
@@ -528,6 +531,8 @@ private fun SearchHitRow(
             artworkUrl = hit.artwork ?: track.artwork(120),
             favorite = libraryKey in favoriteKeys,
             playing = player.mediaId == track.mediaId,
+            modifier = rowModifier,
+            showDivider = false,
             onClick = {
                 if (!librarySelected && hit.source == Source.Apple && storefront != app.prefs.storefront) return@AmSongRow
                 focus.clearFocus()
@@ -555,6 +560,7 @@ private fun SearchHitRow(
         Md3MediaRow(
             title = hit.title,
             subtitle = subtitle,
+            modifier = rowModifier,
             onClick = {
                 if (!librarySelected && hit.source == Source.Apple && storefront != app.prefs.storefront) return@Md3MediaRow
                 focus.clearFocus()
