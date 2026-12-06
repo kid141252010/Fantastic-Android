@@ -106,6 +106,7 @@ internal fun NowPlayingContent(
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val lyricBlur by app.prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by app.prefs.lyricLayoutState.collectAsStateWithLifecycle()
+    val lyricPhraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val server = app.prefs.baseUrl
     val requestCountry = if (rawTrack?.source == Source.Apple) rawTrack.country.normalizedAppleCountry()
         ?: storefront.normalizedAppleCountry() else null
@@ -287,6 +288,7 @@ internal fun NowPlayingContent(
                                 annotations.translation, annotations.pronunciation, onTranslationChange, onPronunciationChange,
                                 blur = lyricBlur,
                                 layoutOptions = lyricLayout,
+                                phraseDictionary = lyricPhraseDictionary,
                                 onSheetDragBy = onLyricsDragBy,
                                 onSheetScrollEnd = onLyricsScrollEnd,
                                 header = header, controls = controls,
