@@ -30,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import io.github.kid141252010.fantastic.ui.theme.LocalAmFonts
+import io.github.kid141252010.fantastic.fonts.FontSnapshot
 import io.github.kid141252010.fantastic.R
 import java.text.Bidi
 import kotlin.math.abs
@@ -169,6 +170,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var showAgentNames = false
     private var showPronunciation = false
     private var lyricFontWeight = 0
+    private var fontSnapshot = FontSnapshot.System
     private var minimumFill = LyricLayoutOptions.DEFAULT.minimumFillFraction
     private var phraseMatches: LyricPhraseMatcher.Matches? = null
     private var scaleInitialized = false
@@ -229,6 +231,7 @@ internal class LyricInkView(context: Context) : View(context) {
         fontWeight: Int,
         minimumFill: Float,
         phraseMatches: LyricPhraseMatcher.Matches?,
+        fontSnapshot: FontSnapshot,
     ) {
         val sameLine = this.line === line && this.credits == credits &&
             this.creditsAttribution == attribution && this.interlude == interlude
@@ -236,7 +239,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val layoutChanged = !sameLine || wordModeChanged || isStatic != (timing == "None") ||
             showTranslation != translation || showAgentNames != agentNamesVisible ||
             showPronunciation != pronunciation || lyricFontWeight != fontWeight || this.minimumFill != minimumFill ||
-            this.phraseMatches !== phraseMatches
+            this.phraseMatches !== phraseMatches || this.fontSnapshot.generation != fontSnapshot.generation
         if (!sameLine || wordModeChanged) {
             clearBlur()
             resetWordLift()
@@ -254,6 +257,7 @@ internal class LyricInkView(context: Context) : View(context) {
         lyricFontWeight = fontWeight
         this.phraseMatches = phraseMatches
         this.minimumFill = minimumFill
+        this.fontSnapshot = fontSnapshot
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
             lineMoveNotBefore = 0L
@@ -634,7 +638,7 @@ internal class LyricInkView(context: Context) : View(context) {
         return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.WHITE
             textSize = sp(size)
-            typeface = LocalAmFonts.typeface(context, size, actualWeight, exactWeight = custom != 0)
+            typeface = LocalAmFonts.typeface(context, size, actualWeight, fontSnapshot, exactWeight = custom != 0)
                 ?: if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, actualWeight, false)
             else Typeface.create(if (actualWeight in 500..699) "sans-serif-medium" else "sans-serif",
                 if (actualWeight >= 700) Typeface.BOLD else Typeface.NORMAL)

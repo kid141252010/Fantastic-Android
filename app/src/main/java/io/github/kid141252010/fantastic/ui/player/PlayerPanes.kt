@@ -59,6 +59,7 @@ import io.github.kid141252010.fantastic.data.LyricPhraseDictionarySnapshot
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.ui.theme.LocalFontWeights
+import io.github.kid141252010.fantastic.ui.theme.LocalFontSnapshot
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import kotlinx.coroutines.delay
@@ -206,6 +207,7 @@ internal fun LyricsPlayerPane(
     contentFade: Modifier,
 ) {
     val lyricFontWeight = LocalFontWeights.current.lyrics
+    val fontSnapshot = LocalFontSnapshot.current
     var controlsMode by remember(mediaId) { mutableStateOf(LyricsControlsMode.Shown) }
     var popupExpanded by remember(mediaId) { mutableStateOf(false) }
     var pointerDown by remember { mutableStateOf(false) }
@@ -247,6 +249,7 @@ internal fun LyricsPlayerPane(
                         factory = lyrics::createView,
                         modifier = Modifier.fillMaxSize(),
                         update = { view ->
+                            view.setFontSnapshot(fontSnapshot)
                             view.setFontWeight(lyricFontWeight)
                             view.setLayoutOptions(layoutOptions)
                             view.setPhraseMatcher(phraseDictionary.matcher.takeIf { phraseDictionary.enabled })

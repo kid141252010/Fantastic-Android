@@ -10,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.ui.AppShell
 import io.github.kid141252010.fantastic.ui.theme.FantasticTheme
 import io.github.kid141252010.fantastic.localization.AppLanguages
@@ -34,7 +36,8 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
-            FantasticTheme(app.prefs) {
+            val fontSnapshot by app.fonts.snapshot.collectAsStateWithLifecycle()
+            FantasticTheme(app.prefs, fontSnapshot) {
                 // Surface 提供跟随深浅色的文字颜色，否则没指定颜色的 Text 在深色模式下是黑字
                 Surface(color = MaterialTheme.colorScheme.background) {
                     AppShell(app)
