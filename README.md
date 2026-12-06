@@ -15,7 +15,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新版安装包，安装即可。
+- 从 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新版安装包，安装即可。
 
 ## 许可证
 
