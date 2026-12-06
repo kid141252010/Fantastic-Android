@@ -222,8 +222,21 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     check(revision.get() == r && isCurrent(link.owner)) { "runtime_session_changed" }
                     accept(link.owner, publicRuntimeSnapshot(result))
                     if (continuation.isActive) continuation.resume(Unit)
-                } catch (_: Exception) {
-                    if (continuation.isActive) continuation.resumeWithException(IllegalStateException("native_login_failed"))
+                } catch (error: Exception) {
+                    var cause: Throwable? = error
+                    var diagnostic: String? = null
+                    repeat(6) {
+                        val message = cause?.message.orEmpty().substringAfterLast(": ")
+                        if (message.matches(Regex("apple_auth_rejected_(?:\\d+|response_\\d+)|[a-z][a-z0-9_]{0,95}"))) {
+                            diagnostic = message
+                            return@repeat
+                        }
+                        cause = cause?.cause
+                    }
+                    val safeDiagnostic = diagnostic ?: state.value.diagnostic?.takeIf {
+                        it.matches(Regex("[a-z][a-z0-9_]{0,95}"))
+                    } ?: "apple_login_failed"
+                    if (continuation.isActive) continuation.resumeWithException(IllegalStateException(safeDiagnostic))
                 } finally { releaseLease(consumer) }
             }
             continuation.invokeOnCancellation {

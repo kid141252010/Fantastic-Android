@@ -271,4 +271,20 @@
     <string name="settings_apple_runtime_invalidating">正在结束当前操作</string>
     <string name="settings_apple_runtime_account_key">账号命名空间：%1$s</string>
     <string name="settings_apple_runtime_action_failed">操作未完成。请查看诊断码后重试；不会自动同意任何原生对话框。</string>
+    <string name="settings_apple_runtime_login_progress">正在通过 Apple 验证登录；此过程可能需要一些时间。</string>
+    <string name="settings_apple_runtime_action_progress">正在等待本机运行时响应…</string>
+    <string name="settings_apple_runtime_challenge_origin">Apple 返回的确认请求</string>
+    <string name="settings_apple_runtime_dialog_notice">这是 Apple 登录流程中的确认选项，不是应用内账号选择器。请先阅读上方 Apple 提供的说明，再选择是否继续。</string>
+    <string name="settings_apple_runtime_password_prompt">请输入 Apple 要求的密码。输入内容仅用于本次验证，不会保存。</string>
+    <string name="settings_apple_runtime_verification_prompt">请输入 Apple 要求的验证码。输入内容仅用于本次验证，不会保存。</string>
+    <string name="settings_apple_runtime_text_prompt">请输入 Apple 要求的回复。输入内容仅用于本次验证，不会保存。</string>
+    <string name="settings_apple_runtime_verification">验证码</string>
+    <string name="settings_apple_runtime_dialog_choice">选项 %1$d：%2$s</string>
+    <string name="settings_apple_runtime_error_rejected">Apple 未接受这次登录。请确认账号信息并按提示完成账号验证。</string>
+    <string name="settings_apple_runtime_error_unavailable">无法启动 Apple 登录流程。请重试或检查本机运行时状态。</string>
+    <string name="settings_apple_runtime_error_cancelled">登录已取消。</string>
+    <string name="settings_apple_runtime_error_verification">验证码格式不符合要求，请重新输入 Apple 提供的验证码。</string>
+    <string name="settings_apple_runtime_error_account">Apple 登录未返回有效账号。</string>
+    <string name="settings_apple_runtime_error_generic">Apple 登录未完成。错误详情仅显示脱敏诊断码。</string>
+    <string name="settings_apple_runtime_error_native_code">Apple 登录被拒绝；具体原因仅以 Apple 返回的数值错误码显示，未保留原始响应。</string>
 </resources>

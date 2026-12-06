@@ -113,7 +113,7 @@ class AppleRuntimeService : Service() {
             synchronized(lock) { leases.clear(); challenge = null }
             publish(current().copy(login = AppleLoginState.Authenticating, accountKey = null,
                 displayName = null, storefront = null, mediaCapabilityMask = 0,
-                entitlement = AppleEntitlementState.Unknown, loginGeneration = g))
+                entitlement = AppleEntitlementState.Unknown, loginGeneration = g, diagnostic = null))
             return try {
                 blocking {
                     initialize()
@@ -123,8 +123,9 @@ class AppleRuntimeService : Service() {
                     current().publicJson()
                 }
             } catch (failure: Exception) {
-                if (generation.get() == g) fail("native_login_failed", AppleLoginState.Failed)
-                throw failure
+                val diagnostic = loginFailureDiagnostic(failure)
+                if (generation.get() == g) fail(diagnostic, AppleLoginState.Failed)
+                throw IllegalStateException(diagnostic)
             } finally {
                 authenticating.compareAndSet(g, 0)
                 synchronized(lock) {
@@ -418,7 +419,7 @@ class AppleRuntimeService : Service() {
             while (true) {
                 try { return task.get() }
                 catch (_: InterruptedException) { interrupted = true }
-                catch (_: ExecutionException) { throw IllegalStateException("native_operation_failed") }
+                catch (error: ExecutionException) { throw error.cause ?: error }
             }
         } finally {
             // The Binder-owned FD must outlive even an interrupted RPC until native work drains.
@@ -428,6 +429,24 @@ class AppleRuntimeService : Service() {
 
     private fun current(): AppleRuntimeSnapshot = synchronized(lock) { state }
 
+
+    /** Map only known local native errors to stable, non-sensitive diagnostics. */
+    private fun loginFailureDiagnostic(failure: Throwable): String {
+        var cause: Throwable? = failure
+        repeat(8) {
+            val message = cause?.message
+            when (message) {
+                "Native Apple authentication did not succeed" -> return "apple_auth_rejected"
+                "Native authentication flow allocation failed" -> return "apple_auth_flow_unavailable"
+                "Native Apple login cancelled", "Native Apple authentication challenge was cancelled" -> return "apple_login_cancelled"
+                "Invalid native verification code" -> return "apple_verification_invalid"
+                "Native Apple authentication returned no active account", "Native authentication returned no active account" -> return "apple_auth_account_missing"
+            }
+            if (message?.matches(Regex("apple_auth_rejected_(?:\\d+|response_\\d+)")) == true) return message
+            cause = cause?.cause
+        }
+        return "apple_login_failed"
+    }
     private fun fail(code: String, login: AppleLoginState = AppleLoginState.Failed) {
         publish(AppleRuntimeSnapshot.starting.copy(
             availability = if (initialized) AppleRuntimeAvailability.Ready else AppleRuntimeAvailability.Failed,

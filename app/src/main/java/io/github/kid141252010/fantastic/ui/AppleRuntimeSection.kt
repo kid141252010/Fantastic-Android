@@ -1,10 +1,9 @@
 package io.github.kid141252010.fantastic.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -96,6 +95,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val authenticating = state.login == AppleLoginState.Authenticating || state.login == AppleLoginState.Challenge
+    val loginInProgress = authenticating || (busy && state.login != AppleLoginState.SignedIn)
     DisposableEffect(runtime) {
         runtime.retainLease("settings")
         onDispose { runtime.cancelInteractive(); runtime.releaseLease("settings") }
@@ -120,10 +120,24 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 Text(AppText.get(R.string.settings_apple_runtime_account_key, it), style = MaterialTheme.typography.bodySmall)
             }
             state.diagnostic?.let {
-                Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                val loginError = when {
+                    it == "apple_auth_rejected" || it.startsWith("apple_auth_rejected_") -> R.string.settings_apple_runtime_error_rejected
+                    it == "apple_auth_flow_unavailable" -> R.string.settings_apple_runtime_error_unavailable
+                    it == "apple_login_cancelled" -> R.string.settings_apple_runtime_error_cancelled
+                    it == "apple_verification_invalid" -> R.string.settings_apple_runtime_error_verification
+                    it == "apple_auth_account_missing" -> R.string.settings_apple_runtime_error_account
+                    it == "apple_login_failed" -> R.string.settings_apple_runtime_error_generic
+                    else -> null
+                }
+                if (loginError != null) Text(AppText.get(loginError), color = MaterialTheme.colorScheme.error)
+                if (it.startsWith("apple_auth_rejected_")) {
+                    Text(AppText.get(R.string.settings_apple_runtime_error_native_code),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!it.startsWith("apple_auth_rejected_"))
+                    Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
-            if (failed) Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
                 OutlinedTextField(value = username, onValueChange = { username = it },
                     modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
@@ -151,7 +165,10 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 }) { Text(AppText.get(R.string.settings_apple_runtime_login)) }
             }
             if (authenticating || busy) {
-                TextButton(onClick = { scope.launch {
+                Text(AppText.get(if (loginInProgress) R.string.settings_apple_runtime_login_progress else R.string.settings_apple_runtime_action_progress),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loginInProgress) TextButton(onClick = { scope.launch {
                     try { runtime.cancelLogin() }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { failed = true }
@@ -177,6 +194,10 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     challenge?.let { pending ->
         var response by remember(pending.id) { mutableStateOf("") }
         var answering by remember(pending.id) { mutableStateOf(false) }
+        val kind = pending.kind.lowercase().substringAfterLast('.')
+        val isPassword = kind == "password"
+        val isVerification = kind == "verification"
+        val isDialog = kind == "dialog" || pending.choices.isNotEmpty()
         fun answer(value: String) {
             answering = true
             response = ""
@@ -196,25 +217,60 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             }
         }
         AlertDialog(onDismissRequest = { cancel() },
-            title = { Text(pending.title.ifBlank { AppText.get(R.string.settings_apple_runtime_challenge) }) },
+            title = { Column {
+                Text(pending.title.ifBlank { AppText.get(R.string.settings_apple_runtime_challenge) })
+                Text(AppText.get(R.string.settings_apple_runtime_challenge_origin),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            } },
             text = { Column {
-                Text(pending.message)
-                if (pending.choices.isEmpty()) OutlinedTextField(value = response, onValueChange = { response = it },
-                    singleLine = true, enabled = !answering,
-                    label = { Text(AppText.get(R.string.settings_apple_runtime_response)) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                if (pending.message.isNotBlank()) Text(pending.message)
+                if (isDialog) {
+                    Text(AppText.get(R.string.settings_apple_runtime_dialog_notice),
+                        modifier = Modifier.padding(top = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(AppText.get(when {
+                        isPassword -> R.string.settings_apple_runtime_password_prompt
+                        isVerification -> R.string.settings_apple_runtime_verification_prompt
+                        else -> R.string.settings_apple_runtime_text_prompt
+                    }), modifier = Modifier.padding(top = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = response, onValueChange = { response = it },
+                        singleLine = true, enabled = !answering,
+                        label = { Text(AppText.get(when {
+                            isPassword -> R.string.settings_apple_runtime_password
+                            isVerification -> R.string.settings_apple_runtime_verification
+                            else -> R.string.settings_apple_runtime_response
+                        })) },
+                        visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(keyboardType = when {
+                            isVerification -> KeyboardType.Number
+                            else -> KeyboardType.Text
+                        }))
+                }
+                if (answering) {
+                    Text(AppText.get(R.string.settings_apple_runtime_action_progress),
+                        modifier = Modifier.padding(top = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
             } },
             confirmButton = { Column {
-                if (pending.choices.isEmpty()) {
+                if (isDialog) {
+                    pending.choices.forEachIndexed { index, choice ->
+                        TextButton(enabled = !answering, onClick = { answer(index.toString()) }) {
+                            Text(AppText.get(R.string.settings_apple_runtime_dialog_choice, index + 1, choice))
+                        }
+                    }
+                } else {
                     TextButton(enabled = !answering && response.isNotBlank(), onClick = { answer(response) }) {
                         Text(AppText.get(R.string.settings_apple_runtime_submit))
                     }
-                } else pending.choices.forEachIndexed { index, choice ->
-                    TextButton(enabled = !answering, onClick = { answer(index.toString()) }) { Text(choice) }
                 }
             } },
-            dismissButton = { TextButton(onClick = { cancel() }) { Text(AppText.get(R.string.settings_apple_runtime_cancel)) } })
+            dismissButton = { TextButton(enabled = !answering, onClick = { cancel() }) {
+                Text(AppText.get(R.string.settings_apple_runtime_cancel))
+            } })
     }
 }
 
