@@ -115,6 +115,7 @@
     <string name="backend_cache_index_commit_failed">播放快取索引提交失敗</string>
     <string name="backend_player_connection_failed">播放器連線失敗</string>
     <string name="backend_apple_playback_failed">Apple 播放失敗</string>
+    <string name="backend_apple_device_runtime_unavailable">本機 Apple 執行階段無法使用，未連接伺服器音源</string>
     <string name="backend_audio_focus_unavailable">音訊焦點不可用</string>
     <string name="backend_offline_audio_format_invalid">離線音訊格式無效</string>
     <string name="backend_alac_decoder_init_failed">ALAC 解碼器初始化失敗</string>

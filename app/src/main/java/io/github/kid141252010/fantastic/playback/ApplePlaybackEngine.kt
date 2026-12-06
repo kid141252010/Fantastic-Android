@@ -66,6 +66,7 @@ internal data class ApplePlaybackProfile(val network: String, val quality: Strin
 
 internal sealed interface ApplePlaybackInput {
     data class Online(val server: String, val storefront: String) : ApplePlaybackInput
+    data class Device(val storefront: String) : ApplePlaybackInput
     data class CachedAlac(val entry: PlaybackCacheEntry, val fallback: AppleResolvedSource? = null) : ApplePlaybackInput
     data class Downloaded(val audio: OfflineAudio) : ApplePlaybackInput
 }
@@ -245,11 +246,13 @@ internal class ApplePlaybackEngine(
             is ApplePlaybackInput.Downloaded -> input.audio.storefront
             is ApplePlaybackInput.CachedAlac -> input.entry.key.storefront
             is ApplePlaybackInput.Online -> selected.track.country.normalizedAppleCountry() ?: input.storefront.normalizedAppleCountry().orEmpty()
+            is ApplePlaybackInput.Device -> input.storefront.normalizedAppleCountry().orEmpty()
         }
         activeServer = when (input) {
             is ApplePlaybackInput.Downloaded -> ""
             is ApplePlaybackInput.CachedAlac -> input.entry.key.server
             is ApplePlaybackInput.Online -> input.server
+            is ApplePlaybackInput.Device -> ""
         }
         configuredServer = if (input is ApplePlaybackInput.Downloaded) "" else prefs.baseUrl
         activeDownloadedAudio = null
@@ -348,6 +351,7 @@ internal class ApplePlaybackEngine(
                     }
                 }
             }
+            is ApplePlaybackInput.Device -> publishError(BackendText.appleDeviceRuntimeUnavailable)
         }
     }
 

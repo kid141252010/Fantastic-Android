@@ -243,4 +243,21 @@
     <string name="phrase_load_error">Could not read the dictionary. The original file is preserved. Import a backup or add phrases to save a new dictionary.</string>
     <string name="phrase_invalid_input">A phrase cannot be empty, start with #, or contain a line break.</string>
     <string name="phrase_invalid_file">Choose UTF-8 TXT or a valid version 1 JSON dictionary.</string>
+    <string name="settings_apple_source">Apple Music Source</string>
+    <string name="settings_apple_source_summary">Choose the Apple Music source explicitly. It never switches automatically.</string>
+    <string name="settings_apple_source_server">Server: Through Fantastic</string>
+    <string name="settings_apple_source_server_summary">Use the existing catalogue, authorization, and playback path.</string>
+    <string name="settings_apple_source_device">Device: On-device Apple runtime</string>
+    <string name="settings_apple_source_device_summary">Sign-in, authorization, and decryption must all be provided locally.</string>
+    <string name="settings_apple_runtime">On-device Apple runtime</string>
+    <string name="settings_apple_runtime_summary">The runtime process owns account state. Device playback fails explicitly when the matching Android native dependency is missing.</string>
+    <string name="settings_apple_runtime_check">Check on-device runtime</string>
+    <string name="settings_apple_runtime_unsupported">On-device runtime unavailable</string>
+    <string name="settings_apple_runtime_starting">Starting on-device runtime</string>
+    <string name="settings_apple_runtime_ready">On-device runtime loaded</string>
+    <string name="settings_apple_runtime_disconnected">On-device runtime disconnected</string>
+    <string name="settings_apple_runtime_failed">On-device runtime failed to start</string>
+    <string name="settings_apple_runtime_signed_in">Apple account signed in</string>
+    <string name="settings_apple_runtime_signed_out">Apple account signed out</string>
+    <string name="settings_apple_runtime_diagnostic">Diagnostic code: %1$s</string>
 </resources>

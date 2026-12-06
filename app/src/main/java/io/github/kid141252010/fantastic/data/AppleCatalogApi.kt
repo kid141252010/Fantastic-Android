@@ -423,6 +423,7 @@ class AppleCatalogApi(
     }
 
     internal suspend fun communityLyricsEndpoint(): CommunityLyricsEndpoint {
+        check(prefs.appleOrigin == AppleOrigin.Server) { BackendText.appleDeviceRuntimeUnavailable }
         val hostUrl = api.url("/assets/host.js")
         communityEndpoint?.let { (server, endpoint) -> if (server == hostUrl) return endpoint }
         val response = fetch(hostUrl.toHttpUrl(), lyricsClient)
@@ -462,6 +463,7 @@ class AppleCatalogApi(
         language: String?,
         baseUrl: String = prefs.baseUrl,
     ): HttpUrl {
+        check(prefs.appleOrigin == AppleOrigin.Server) { BackendText.appleDeviceRuntimeUnavailable }
         val relative = if (path.startsWith("/amp/v1/")) path.removePrefix("/amp") else path
         val route = relative.substringBefore('?')
         require(!relative.contains('#') && !route.contains("..") && ROUTE.matches(route)) {

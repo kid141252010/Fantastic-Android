@@ -242,4 +242,21 @@
     <string name="phrase_load_error">詞庫讀取失敗，原檔案已保留。可匯入備份或重新加入短語後儲存。</string>
     <string name="phrase_invalid_input">短語不能為空、以 # 開頭或包含換行符號。</string>
     <string name="phrase_invalid_file">請選擇 UTF-8 TXT 或有效的版本 1 JSON 詞庫。</string>
+    <string name="settings_apple_source">Apple Music 音源</string>
+    <string name="settings_apple_source_summary">明確選擇 Apple Music 的伺服器或本機執行階段，不會自動切換。</string>
+    <string name="settings_apple_source_server">Server：透過 Fantastic 伺服器</string>
+    <string name="settings_apple_source_server_summary">使用現有的目錄、授權及播放流程。</string>
+    <string name="settings_apple_source_device">Device：本機 Apple 執行階段</string>
+    <string name="settings_apple_source_device_summary">登入、授權及解密都必須由本機執行階段提供。</string>
+    <string name="settings_apple_runtime">本機 Apple 執行階段</string>
+    <string name="settings_apple_runtime_summary">執行階段程序獨佔帳戶狀態。缺少相符的 Android 原生相依元件時，Device 播放會明確失敗。</string>
+    <string name="settings_apple_runtime_check">檢查本機執行階段</string>
+    <string name="settings_apple_runtime_unsupported">本機執行階段無法使用</string>
+    <string name="settings_apple_runtime_starting">正在啟動本機執行階段</string>
+    <string name="settings_apple_runtime_ready">本機執行階段已載入</string>
+    <string name="settings_apple_runtime_disconnected">本機執行階段已失去連線</string>
+    <string name="settings_apple_runtime_failed">本機執行階段啟動失敗</string>
+    <string name="settings_apple_runtime_signed_in">Apple 帳戶已登入</string>
+    <string name="settings_apple_runtime_signed_out">Apple 帳戶未登入</string>
+    <string name="settings_apple_runtime_diagnostic">診斷碼：%1$s</string>
 </resources>

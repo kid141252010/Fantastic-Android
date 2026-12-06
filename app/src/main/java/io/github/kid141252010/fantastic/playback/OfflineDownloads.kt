@@ -9,6 +9,7 @@ import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
@@ -111,6 +112,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     fun audio(track: Track, requestedQuality: String?): OfflineAudio? = synchronized(lifetimeLock) {
+        if (track.source == Source.Apple && prefs.appleOrigin == AppleOrigin.Device) return@synchronized null
         val job = state.value.firstOrNull { it.key == track.mediaId && it.status == DownloadStatus.Ready } ?: return@synchronized null
         val country = if (track.source == Source.Apple) track.country.normalizedAppleCountry() else null
         if (country != null && job.storefront != country) return@synchronized null
@@ -164,10 +166,11 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     fun enqueue(tracks: List<Track>, quality: String? = null) {
+        val requested = tracks.filterNot { it.source == Source.Apple && prefs.appleOrigin == AppleOrigin.Device }
         val existing = state.value.associateBy { it.key }
         fun country(track: Track): String? = if (track.source == Source.Apple)
             track.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else prefs.storefront
-        val new = tracks.distinctBy { it.mediaId }.filter { track ->
+        val new = requested.distinctBy { it.mediaId }.filter { track ->
             val region = country(track) ?: return@filter false
             val previous = existing[track.mediaId]
             val changedAppleRegion = track.source == Source.Apple && previous != null && previous.storefront != region
@@ -262,6 +265,10 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     private suspend fun transfer(job: OfflineDownload) {
+        if (job.track.source == Source.Apple && prefs.appleOrigin == AppleOrigin.Device) {
+            update(job.copy(status = DownloadStatus.Failed, error = BackendText.appleDeviceRuntimeUnavailable))
+            return
+        }
         val partial = File(directory, job.fileId + ".part")
         update(job.copy(status = DownloadStatus.Downloading), durable = false)
         try {

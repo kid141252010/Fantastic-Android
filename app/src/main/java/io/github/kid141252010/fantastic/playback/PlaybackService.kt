@@ -57,6 +57,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as FantasticApp
+        app.appleRuntime.retainLease("playback")
         val cache = app.playbackCache
         val requests = NativeAudioRequests()
         val providerAudioResolver: suspend (NativeAudioRequests.Request) -> ProviderAudioAddress? = resolver@ { request ->
@@ -267,6 +268,7 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         session = null
+        (application as FantasticApp).appleRuntime.releaseLease("playback")
         super.onDestroy()
     }
 }

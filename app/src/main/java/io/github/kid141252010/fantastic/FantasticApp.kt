@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic
 
+import android.os.Build
+import android.os.Process
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import android.app.Application
 import android.content.res.Configuration
 import io.github.kid141252010.fantastic.localization.AppText
@@ -34,6 +37,7 @@ class FantasticApp : Application() {
     lateinit var api: FantasticApi
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
+    internal val appleRuntime by lazy { AppleRuntimeClient(this) }
     internal val appleMediaClient by lazy {
         api.client.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
@@ -68,13 +72,20 @@ class FantasticApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isAppleRuntimeProcess()) return
         AppLanguages.initialize(this)
         AppText.refresh(this)
         prefs = Prefs(this)
         api = FantasticApi(prefs)
         appleRegions.start(prefs.baseUrl)
+        appleRuntime
     }
 
+    private fun isAppleRuntimeProcess(): Boolean {
+        val processName = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else runCatching { File("/proc/${Process.myPid()}/cmdline").readText().trim('\u0000') }.getOrNull()
+        return processName == "$packageName:apple_runtime"
+    }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         AppText.refresh(this)

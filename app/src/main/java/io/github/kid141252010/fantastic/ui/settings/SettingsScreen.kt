@@ -5,6 +5,7 @@ import android.app.Activity
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.QualityOption
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguage
@@ -70,6 +71,8 @@ import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3PreferenceRow
 import io.github.kid141252010.fantastic.ui.Md3SectionHeader
 import io.github.kid141252010.fantastic.ui.ProviderAccountsSection
+import io.github.kid141252010.fantastic.ui.AppleRuntimeSection
+import io.github.kid141252010.fantastic.ui.AppleSourcePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -92,6 +95,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleOrigin by prefs.appleOriginState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
@@ -251,6 +255,8 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Server) {
                         Md3SectionHeader(AppText.get(R.string.settings_server))
+                        AppleSourcePreference(appleOrigin) { prefs.appleOrigin = it }
+                        if (appleOrigin == AppleOrigin.Device) AppleRuntimeSection(app)
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = {
