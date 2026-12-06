@@ -3,6 +3,7 @@ package io.github.kid141252010.fantastic.lyrics
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.LyricLayoutOptions
+import io.github.kid141252010.fantastic.fonts.FontSnapshot
 
 import android.content.Context
 import android.graphics.Canvas
@@ -109,6 +110,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var pronunciation = false
     private var showAgentNames = false
     private var lyricFontWeight = 0
+    private var fontSnapshot = FontSnapshot.System
+    private var pendingFontSnapshot: FontSnapshot? = null
+    private val applyPendingFonts = Runnable { applyFontSnapshotIfSafe() }
     private var layoutOptions = LyricLayoutOptions.DEFAULT
     private var playing = false
     private var followOutput = false
@@ -211,6 +215,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 scheduleBlurRestore()
                 invalidate()
                 updateScrollBarVisibility()
+                if (newState == SCROLL_STATE_IDLE && pendingFontSnapshot != null) post(applyPendingFonts)
             }
 
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -277,6 +282,30 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updatePosition(force = true)
         updateScrollBarVisibility()
         scheduleBlurRestore()
+    }
+
+    internal fun setFontSnapshot(value: FontSnapshot) {
+        pendingFontSnapshot = if (fontSnapshot.generation == value.generation) null else value
+        applyFontSnapshotIfSafe()
+    }
+
+    private fun applyFontSnapshotIfSafe() {
+        val next = pendingFontSnapshot ?: return
+        if (touch || scrollState != SCROLL_STATE_IDLE) return
+        if (isComputingLayout || pendingMovePosition != NO_POSITION || pendingResize) {
+            removeCallbacks(applyPendingFonts)
+            ViewCompat.postOnAnimation(this, applyPendingFonts)
+            return
+        }
+        val anchor = layout.findFirstVisibleItemPosition()
+        val offset = layout.findViewByPosition(anchor)?.let {
+            layout.getDecoratedTop(it) - (it.layoutParams as LayoutParams).topMargin - paddingTop
+        }
+        prepareResize()
+        fontSnapshot = next
+        pendingFontSnapshot = null
+        ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
+        if (anchor != NO_POSITION && offset != null) layout.scrollToPositionWithOffset(anchor, offset)
     }
 
     fun setFontWeight(value: Int) {
@@ -383,6 +412,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updatePosition(force = true)
         blurTargetsDirty = true
         scheduleBlurRestore()
+        applyFontSnapshotIfSafe()
     }
 
     private fun refreshAnimationScale() {
@@ -406,6 +436,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         cancelBlurRestore()
         blurBrowsing = blurBrowsing || touch || scrollState != SCROLL_STATE_IDLE
         touch = false
+        removeCallbacks(applyPendingFonts)
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
         onSheetScrollEnd?.invoke(0f, 0f)
         sheetTouchTracker?.recycle()
@@ -488,6 +519,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         } else super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) tapTargetDown = false
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scheduleBlurRestore()
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (pendingFontSnapshot != null) post(applyPendingFonts)
+        }
         if (controlsTap && !sheetFinished) {
             onControlsTap?.invoke()
             return true
@@ -1031,7 +1065,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
                 view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
-                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
+                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, fontSnapshot)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
                 return
             }
@@ -1057,7 +1091,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)
             }
             view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
-                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction)
+                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, fontSnapshot)
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {

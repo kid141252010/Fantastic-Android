@@ -20,21 +20,19 @@ android {
     if (includeLocalAmFonts != "false" && localAmFontAssets.isDirectory) {
         val requiredFonts = listOf(
             "sf_pro_android_ui.ttf", "sf_pro_rounded_android_ui.ttf",
-            "pingfang_ui_vf.ttc", "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc",
+            "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc",
         )
         val missingFonts = requiredFonts.filterNot { localAmFontAssets.resolve("am-fonts/$it").isFile }
         require(missingFonts.isEmpty()) { "Incomplete local Apple font assets: ${missingFonts.joinToString()}" }
-        require(localAmFontAssets.resolve("licenses/pingfang-ui-vf.txt").isFile) {
-            "PingFangUI-VF source README is missing: licenses/pingfang-ui-vf.txt"
-        }
-        require(!localAmFontAssets.resolve("am-fonts/pingfang.ttc").exists() &&
-            !localAmFontAssets.resolve("am-fonts/pingfang_ui.ttc").exists()) {
-            "Legacy PingFang assets must be moved outside assets before using PingFangUI-VF."
-        }
         sourceSets.getByName("main").assets.srcDir(localAmFontAssets)
         // Map font files directly from the APK; share their backing data across size/weight variants.
         androidResources.noCompress += listOf("ttc", "ttf")
     }
+    // Preserve AGP's standard ignores and exclude every legacy/local PingFang collection.
+    androidResources.ignoreAssetsPatterns += listOf(
+        "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*", "!CVS",
+        "!thumbs.db", "!picasa.ini", "!*~", "!pingfang_ui_vf.ttc", "!pingfang_ui.ttc", "!pingfang.ttc",
+    )
 
     defaultConfig {
         applicationId = "io.github.kid141252010.fantastic"

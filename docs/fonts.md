@@ -4,13 +4,31 @@
 
 ## 本地字体打包
 
-可选字体只从 Git 忽略的 `.work/local-am-fonts/assets/am-fonts/` 读取，不随源码或公开 CI 分发，也不在构建时下载。该目录需同时包含 `sf_pro_android_ui.ttf`、`sf_pro_rounded_android_ui.ttf`、`pingfang_ui_vf.ttc`、`hiragino_sans.ttc` 和 `apple_sd_gothic_neo.ttc`；现有其他语种字体可继续放在同一目录。来源说明须放在同一资产根目录的 `licenses/pingfang-ui-vf.txt`，随本地 APK 打包。
+SF Pro、Rounded、其他文字扩展、Hiragino Sans 和 Apple SD Gothic Neo 继续从 Git 忽略的 `.work/local-am-fonts/assets/am-fonts/` 按原方式打包，不改为云端下载，也不在构建时下载。必需本地字体为 `sf_pro_android_ui.ttf`、`sf_pro_rounded_android_ui.ttf`、`hiragino_sans.ttc` 和 `apple_sd_gothic_neo.ttc`；现有其他语种字体仍可放在同一目录。只有苹方从 APK 排除，原本地字体目录不会被删除或自动迁移。
 
 按 [Apple 的 CJK 字体建议](https://support.apple.com/zh-cn/guide/pages/tanfbd4156e/mac)，Android 10 及以上的界面和歌词共用 SF Pro 与 CJK 回退链：简体中文用苹方-简、台湾繁体用苹方-繁、香港和澳门用苹方-港，日文用无衬线 Hiragino Sans，韩文用 Apple SD Gothic Neo。应用语言决定汉字字形与回退顺序；苹方 UI 使用自身的 `wght`（100–900）和固定 `wdth=100`，不传 SF 的 `opsz`。请求字重优先，并补齐真实 400/700 实例供常规/粗体 run 选择；日文和韩文保留完整静态字重家族。Android 8–9 的 CJK 继续使用系统字体。
 
-本地苹方来自 [ACT-02/PingFangUI-VF 的 21.4d1e1 版本](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`。输入 SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`；使用 fontTools 4.68.0 的 `TTCollection`，以 `lazy=True, recalcBBoxes=False, recalcTimestamp=False` 载入，保存前仅保留 face `[0,1,2,4]`，并以 `shareTables=True` 保存为 `pingfang_ui_vf.ttc`。输出为 69,647,704 bytes，SHA-256 为 `e8d6762532ee1aeb9239e67d0a8f487d61b000ebddfe63f0293552658b3b5197`，顺序为 SC/TC/HK/JA，物理移除 MO；JA 保留但不加入实际回退链。来源说明使用[固定上游 commit 的 README 原文](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)，按其学习研究、非商业及附带来源条件使用；项目的 Apache-2.0 不替代字体使用条件。新库的轮廓、字宽和字符覆盖与旧静态苹方不同，部分字符可能依赖系统回退，不承诺像素相同或全字符无差异。
+苹方固定为 [ACT-02/PingFangUI-VF 21.4d1e1](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)原始附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`，70,100,384 bytes（66.85 MiB），SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`。手机保留原始集合，使用 SC0／TC1／HK2，澳门使用 HK；MO3／JA4 不启用，不在手机上裁剪或重建集合。原先移除 MO 的本地文件不是同一身份，不能作为同版原始文件导入。来源说明沿用[固定版本 README](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)；项目 Apache-2.0 不替代字体使用条件。SF 的公开下载也不等于开源或新增分发授权。
 
-本机构建显式传 `-PincludeLocalAmFonts=true`，缺少任一必需字体或来源说明时停止构建；资产目录残留旧 `pingfang.ttc` 或 `pingfang_ui.ttc` 也会停止，需自行移至 assets 外，不同时打包。用 `-PincludeLocalAmFonts=false` 可构建纯系统字体包。TTF 与 TTC 在 APK 内均不压缩，以便直接只读映射；这会增加本地包体大小，但避免每个变体重复解压字体。Android 10 及以上的 SF 和其他语种字体按文件保留源 `Font`，不同字号和字重从源字体创建变体、共享底层数据；CJK 集合继续共享只读映射。Typeface 与 CJK 家族分别使用最多 128 项、32 项的 LRU 缓存，淘汰只移除缓存引用，不强制释放仍在界面中使用的字体。苹方家族按地区与请求字重缓存并跨字号共享，日文/韩文各自缓存完整静态家族。
+本机构建继续显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体时停止构建；`-PincludeLocalAmFonts=false` 保留公开 CI 的系统字体回退方式。无论本地目录是否仍有苹方，资产合并都排除 `pingfang_ui_vf.ttc` 及旧名 `pingfang_ui.ttc`、`pingfang.ttc`。其余 TTF／TTC 保持不压缩及只读映射，源 Font 数据复用、128 项 Typeface 和 32 项 CJK LRU 缓存策略不变。
+
+## 苹方下载与管理
+
+进入「设置 → 外观与歌词 → 苹方字体下载与管理」，入口在字重滑块上方。首次启动不自动下载；未下载或停用时，SF 等内置字体继续使用，非日／韩地区的 CJK 文字暂用系统回退，避免误选日文字形。启用苹方前先完成原始 TTC 的大小、SHA-256 和字体构建校验。Android 8–9 的自定义 CJK 路径不支持此功能，不推荐下载无效字体。
+
+- 自动线路为 GitHub 直连 → `gh-proxy.com` → `ghfast.top`；仅直连不使用代理，加速模式只走两条固定代理。`gh-proxy.org` 仅是同服务的手动备用，不算独立容灾方。第一次允许公共代理前须确认 IP 和公开资源路径可见的隐私说明；不发送账号、Cookie 或 Token。
+- 默认仅非计费网络；确认下载或继续时可单次放行计费网络。换线可能从头下载，已传输后的计费网络切线需再次确认。不跨通道拼接数据，不关闭 TLS，不接受代理自报的新哈希。
+- 离开设置仍在前台下载，后台暂停，回前台只恢复非用户暂停且网络允许的任务。进程退出后保留进度，下次启动需手动继续；不借用播放服务、常驻字体服务或唤醒锁。
+- 同一文件、通道及服务器校验标识才续传。完整 `200` 重建临时文件，错位 `206` 拒绝写入，`416` 最多从头重取一次，限流尊重 `Retry-After`。校验或更新失败保留已安装版本，不循环重试。
+- 下载文件放在 `noBackupFilesDir/fonts/`，不占歌曲缓存、不进入 Android 备份。文件按哈希不可变存放，索引原子提交；仅在真正启用时发布字体代次。界面和歌词热更新不重载歌曲、歌词或播放时钟，歌词手势期间延后应用。
+- 可暂停、继续、取消、删除及通过系统文件选择器导入同版原始 TTC；同名不同版不能绕过校验。已映射文件先停用后清理，当前进程无法安全释放的占用显示为待清理，下次进程启动回收，不承诺立即释放空间。
+
+公开构建没有本地 SF 时，用户启用苹方后使用苹方主字族和系统缺字回退，因此苹方覆盖的 Latin 也可能随之变化；存在本地 SF 的构建仍以 SF 为主字族。停用苹方不改变 SF／其他语种资产或字重。
+
+## 可信清单维护
+
+`app/src/main/assets/fonts/` 仅保存苹方清单、固定 RSA 公钥和分离签名，不保存字体。检查更新读取项目 `main` 的相同路径，只接受原始字节签名有效、schema 兼容及版本不回退的目录；更新失败保留最近可信清单。任务分支合入前远端目录尚不可用，不影响内置首发目录。维护者更新身份或来源后须递增目录版本，用原私钥运行 `python tools/sign_font_catalog.py --catalog app/src/main/assets/fonts/catalog.json --key /private/font-catalog.pem` 签署；该维护命令依赖 Python `cryptography`，应用与构建不依赖它。私钥只放忽略目录或安全存储，不能入库；丢失密钥须通过应用版本更换信任根。
+
 
 ## 字重映射与布局
 

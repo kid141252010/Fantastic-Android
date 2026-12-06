@@ -1,6 +1,8 @@
 package io.github.kid141252010.fantastic
 
 import android.app.Application
+import android.app.Activity
+import android.os.Bundle
 import android.content.res.Configuration
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguages
@@ -17,6 +19,7 @@ import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqApi
 import io.github.kid141252010.fantastic.lyrics.LyricsController
+import io.github.kid141252010.fantastic.fonts.FontRepository
 import io.github.kid141252010.fantastic.playback.AudioFileTransfer
 import io.github.kid141252010.fantastic.playback.NativeAudioHttp
 import io.github.kid141252010.fantastic.playback.OfflineDownloads
@@ -31,6 +34,8 @@ class FantasticApp : Application() {
     lateinit var prefs: Prefs
         private set
     lateinit var api: FantasticApi
+        private set
+    internal lateinit var fonts: FontRepository
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
     internal val appleMediaClient by lazy {
@@ -57,6 +62,7 @@ class FantasticApp : Application() {
 
     internal fun onAppLanguageChanged() {
         if (lyricsDelegate.isInitialized()) lyrics.onAppLanguageChanged()
+        fonts.onAppLanguageChanged()
     }
 
     internal fun providerClient(provider: MusicProvider): ProviderAccountClient = when (provider) {
@@ -70,6 +76,21 @@ class FantasticApp : Application() {
         AppText.refresh(this)
         prefs = Prefs(this)
         api = FantasticApi(prefs)
+        fonts = FontRepository(this, prefs)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var started = 0
+            override fun onActivityStarted(activity: Activity) {
+                if (++started == 1) fonts.foregroundChanged(true)
+            }
+            override fun onActivityStopped(activity: Activity) {
+                if (--started == 0 && !activity.isChangingConfigurations) fonts.foregroundChanged(false)
+            }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         appleRegions.start(prefs.baseUrl)
     }
 
