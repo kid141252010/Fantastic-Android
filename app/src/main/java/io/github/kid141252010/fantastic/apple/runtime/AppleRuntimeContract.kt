@@ -98,6 +98,17 @@ internal data class AppleRuntimeChallenge(
     val loginGeneration: Long,
 )
 
+/** Fixed vocabulary only; never accepts native messages or challenge contents. */
+internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
+    "login_begin", "credentials_callback" -> value == 0
+    "needs_code", "credentials_sent", "auth_error_present" -> value == 0 || value == 1
+    "challenge_opened", "challenge_submitted" -> value in 0..3
+    "auth_response_type", "auth_error_code" -> true
+    else -> false
+}
+
+internal data class AppleLoginTraceEvent(val stage: String, val value: Int)
+
 internal data class AppleDeviceTransport(
     val accountId: String,
     val storefront: String,
@@ -140,6 +151,7 @@ internal fun safeRuntimeDiagnostic(value: String): String =
 
 internal interface AppleNativeEvents {
     fun onChallenge(id: Long, kind: String, title: String, message: String, choices: Array<String>)
+    fun onLoginStage(stage: String, value: Int)
 }
 
 internal object AppleRuntimeNative {

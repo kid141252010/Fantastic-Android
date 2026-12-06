@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteCallbackList
 import android.os.RemoteException
+import io.github.kid141252010.fantastic.BuildConfig
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -54,17 +55,35 @@ class AppleRuntimeService : Service() {
 
     private val events = object : AppleNativeEvents {
         override fun onChallenge(id: Long, kind: String, title: String, message: String, choices: Array<String>) {
-            val g = activeOperationGeneration.get()
-            if (g == 0L || g != generation.get() || destroyed.get()) return
-            val next = AppleRuntimeChallenge(id, kind, title, message, choices.toList(), epoch.get(), g)
-            synchronized(lock) { challenge = next }
-            publish(current().copy(login = if (authenticating.get() == g) AppleLoginState.Challenge
-                else current().login, loginGeneration = g))
-            notifications.execute {
-                if (g != generation.get() || destroyed.get()) return@execute
-                broadcast { callback -> sendChallenge(callback, next) }
-                // There is nobody who can explicitly approve this prompt. Fail closed.
-                if (callbacks.registeredCallbackCount == 0) invalidateLogin()
+            synchronized(lock) {
+                val g = activeOperationGeneration.get()
+                if (g == 0L || g != generation.get() || destroyed.get()) return
+                val next = AppleRuntimeChallenge(id, kind, title, message, choices.toList(), epoch.get(), g)
+                challenge = next
+                publish(state.copy(login = if (authenticating.get() == g) AppleLoginState.Challenge
+                    else state.login, loginGeneration = g))
+                notifications.execute {
+                    if (g != generation.get() || destroyed.get()) return@execute
+                    broadcast { callback -> sendChallenge(callback, next) }
+                    // There is nobody who can explicitly approve this prompt. Fail closed.
+                    if (callbacks.registeredCallbackCount == 0) invalidateLogin()
+                }
+            }
+        }
+
+        override fun onLoginStage(stage: String, value: Int) {
+            if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
+            synchronized(lock) {
+                val g = activeOperationGeneration.get()
+                if (g == 0L || g != generation.get() || authenticating.get() != g || destroyed.get()) return
+                val e = epoch.get()
+                notifications.execute {
+                    if (g != generation.get() || destroyed.get()) return@execute
+                    broadcast { callback ->
+                        try { callback.onLoginStage(stage, value, e, g) }
+                        catch (_: RemoteException) { callbacks.unregister(callback) }
+                    }
+                }
             }
         }
     }
@@ -141,11 +160,15 @@ class AppleRuntimeService : Service() {
             requireNotNull(response)
             val pending = synchronized(lock) { challenge } ?: return false
             if (pending.id != id || pending.loginGeneration != generation.get() || !loaded) return false
+            if (pending.kind == "verification" &&
+                (response.length != 6 || response.any { it !in '0'..'9' })) return false
             val answered = AppleRuntimeNative.answerChallenge(id, response)
-            if (answered) {
-                synchronized(lock) { if (challenge?.id == id) challenge = null }
-                if (authenticating.get() == pending.loginGeneration)
-                    publish(current().copy(login = AppleLoginState.Authenticating))
+            if (answered) synchronized(lock) {
+                if (challenge == pending && generation.get() == pending.loginGeneration) {
+                    challenge = null
+                    if (authenticating.get() == pending.loginGeneration && state.login == AppleLoginState.Challenge)
+                        publish(state.copy(login = AppleLoginState.Authenticating))
+                }
             }
             return answered
         }

@@ -23,6 +23,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
@@ -91,6 +94,8 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     val runtime = app.appleRuntime
     val state by runtime.state.collectAsStateWithLifecycle()
     val challenge by runtime.challenge.collectAsStateWithLifecycle()
+    val loginTrace by runtime.loginTrace.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     // Credentials/challenge answers deliberately never use rememberSaveable or preferences.
     var username by remember { mutableStateOf("") }
@@ -124,6 +129,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             }
             state.diagnostic?.let {
                 val loginError = when {
+                    it == "apple_auth_rejected_response_4" -> R.string.settings_apple_runtime_error_response4
                     it == "apple_auth_rejected" || it.startsWith("apple_auth_rejected_") -> R.string.settings_apple_runtime_error_rejected
                     it == "apple_auth_flow_unavailable" -> R.string.settings_apple_runtime_error_unavailable
                     it == "apple_login_cancelled" -> R.string.settings_apple_runtime_error_cancelled
@@ -141,7 +147,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
-            if (failed && state.diagnostic == null)
+            if (failed && state.login != AppleLoginState.Failed)
                 Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
                 OutlinedTextField(value = username, onValueChange = { username = it },
@@ -195,26 +201,49 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             TextButton(enabled = !busy && !authenticating, onClick = runtime::probe) {
                 Text(AppText.get(R.string.settings_apple_runtime_check))
             }
+            if (BuildConfig.DEBUG && loginTrace.isNotEmpty()) {
+                Text(AppText.get(R.string.settings_apple_runtime_trace_title), style = MaterialTheme.typography.titleSmall)
+                Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(AppText.get(when {
+                    loginTrace.any { it.stage == "challenge_submitted" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
+                    loginTrace.any { it.stage == "needs_code" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
+                    else -> R.string.settings_apple_runtime_code_not_requested
+                }), style = MaterialTheme.typography.bodySmall)
+                Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(buildString {
+                        appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
+                        loginTrace.forEach { appendLine("${it.stage}=${it.value}") }
+                    }))
+                }) { Text(AppText.get(R.string.settings_playback_copy)) }
+            }
         }
     }
     challenge?.let { pending ->
-        var response by remember(pending.id) { mutableStateOf("") }
-        var answering by remember(pending.id) { mutableStateOf(false) }
+        var response by remember(pending.id, pending.runtimeEpoch, pending.loginGeneration) { mutableStateOf("") }
+        var answering by remember(pending.id, pending.runtimeEpoch, pending.loginGeneration) { mutableStateOf(false) }
         val kind = pending.kind.lowercase().substringAfterLast('.')
         val isPassword = kind == "password"
         val isVerification = kind == "verification"
         val isDialog = kind == "dialog" || pending.choices.isNotEmpty()
+        val validVerification = response.length == 6 && response.all { it in '0'..'9' }
         fun answer(value: String) {
+            if (answering) return
+            if (isVerification && (value.length != 6 || value.any { it !in '0'..'9' })) return
             answering = true
             response = ""
             scope.launch {
-                try { if (!runtime.answerChallenge(pending.id, value)) failed = true }
+                try {
+                    if (!runtime.answerChallenge(pending, value) && runtime.challenge.value == pending) failed = true
+                }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { failed = true }
                 finally { answering = false }
             }
         }
         fun cancel() {
+            if (runtime.challenge.value != pending) return
             response = ""
             scope.launch {
                 try { runtime.cancelLogin() }
@@ -243,6 +272,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(value = response, onValueChange = { response = it },
                         singleLine = true, enabled = !answering,
+                        isError = isVerification && response.isNotEmpty() && !validVerification,
                         label = { Text(AppText.get(when {
                             isPassword -> R.string.settings_apple_runtime_password
                             isVerification -> R.string.settings_apple_runtime_verification
@@ -253,6 +283,9 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                             isVerification -> KeyboardType.Number
                             else -> KeyboardType.Text
                         }))
+                    if (isVerification && response.isNotEmpty() && !validVerification)
+                        Text(AppText.get(R.string.settings_apple_runtime_code_six_digits),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (answering) {
                     Text(AppText.get(R.string.settings_apple_runtime_action_progress),
@@ -269,12 +302,12 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         }
                     }
                 } else {
-                    TextButton(enabled = !answering && response.isNotBlank(), onClick = { answer(response) }) {
+                    TextButton(enabled = !answering && (if (isVerification) validVerification else response.isNotBlank()), onClick = { answer(response) }) {
                         Text(AppText.get(R.string.settings_apple_runtime_submit))
                     }
                 }
             } },
-            dismissButton = { TextButton(enabled = !answering, onClick = { cancel() }) {
+            dismissButton = { TextButton(onClick = { cancel() }) {
                 Text(AppText.get(R.string.settings_apple_runtime_cancel))
             } })
     }

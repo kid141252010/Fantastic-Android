@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.AppleOrigin
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
@@ -54,6 +55,8 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     val state: StateFlow<AppleRuntimeSnapshot> = _state.asStateFlow()
     private val _challenge = MutableStateFlow<AppleRuntimeChallenge?>(null)
     val challenge: StateFlow<AppleRuntimeChallenge?> = _challenge.asStateFlow()
+    private val _loginTrace = MutableStateFlow<List<AppleLoginTraceEvent>>(emptyList())
+    val loginTrace: StateFlow<List<AppleLoginTraceEvent>> = _loginTrace.asStateFlow()
     private var connection: RuntimeConnection? = null
     private var closed = false
 
@@ -103,6 +106,20 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     val pending = _challenge.value
                     if (pending?.id == id && pending.runtimeEpoch == epoch &&
                         pending.loginGeneration == generation) _challenge.value = null
+                }
+            }
+
+            override fun onLoginStage(stage: String?, value: Int, epoch: Long, generation: Long) {
+                if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
+                synchronized(lock) {
+                    if (closed || connection !== this@RuntimeConnection) return
+                    val current = _state.value
+                    if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
+                    val previous = _loginTrace.value
+                    _loginTrace.value = buildList {
+                        for (i in maxOf(0, previous.size - 31) until previous.size) add(previous[i])
+                        add(AppleLoginTraceEvent(stage!!, value))
+                    }
                 }
             }
         }
@@ -220,6 +237,7 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
 
     suspend fun login(username: String, password: String) = withRemote { link ->
         require(username.isNotBlank() && password.isNotEmpty())
+        synchronized(lock) { _loginTrace.value = emptyList() }
         val r = revision.incrementAndGet()
         val requestId = UUID.randomUUID().toString()
         suspendCancellableCoroutine<Unit> { continuation ->
@@ -248,11 +266,18 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         }
     }
 
-    suspend fun answerChallenge(id: Long, response: String): Boolean = withRemote { link ->
-        val pending = challenge.value ?: return@withRemote false
-        if (pending.id != id) return@withRemote false
-        val result = link.api.answerChallenge(id, response)
-        if (result) _challenge.value = null
+    suspend fun answerChallenge(pending: AppleRuntimeChallenge, response: String): Boolean = withRemote { link ->
+        val owned = synchronized(lock) {
+            !closed && connection === link.owner && _challenge.value == pending &&
+                _state.value.runtimeEpoch == pending.runtimeEpoch &&
+                _state.value.loginGeneration == pending.loginGeneration
+        }
+        if (!owned) return@withRemote false
+        val result = link.api.answerChallenge(pending.id, response)
+        if (result) synchronized(lock) {
+            if (!closed && connection === link.owner && _challenge.value == pending)
+                _challenge.value = null
+        }
         result
     }
 

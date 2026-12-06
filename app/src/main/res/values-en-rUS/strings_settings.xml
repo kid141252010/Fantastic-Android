@@ -289,4 +289,11 @@
     <string name="settings_apple_runtime_error_generic">Apple sign-in did not complete. Only a redacted diagnostic code is shown.</string>
     <string name="settings_apple_runtime_error_native_code">Apple error code / response type: %1$s (raw response not retained).</string>
     <string name="settings_apple_runtime_login_privacy">The account name stays only on this settings page for retry; passwords and verification codes are not saved.</string>
+    <string name="settings_apple_runtime_error_response4">Apple authentication did not complete (response type 4). This does not establish that the code was wrong; the sign-in stages are shown below.</string>
+    <string name="settings_apple_runtime_trace_title">Latest Apple sign-in stages</string>
+    <string name="settings_apple_runtime_trace_notice">Only the latest 32 fixed stages and numbers stay in local Debug memory. No account, password, code or raw response is recorded.</string>
+    <string name="settings_apple_runtime_code_not_requested">No verification-code request has been recorded for this attempt.</string>
+    <string name="settings_apple_runtime_code_requested">A verification code was requested and has not been submitted.</string>
+    <string name="settings_apple_runtime_code_submitted">The code was handed to the native authentication flow. This does not mean Apple accepted it.</string>
+    <string name="settings_apple_runtime_code_six_digits">Enter a six-digit verification code.</string>
 </resources>
