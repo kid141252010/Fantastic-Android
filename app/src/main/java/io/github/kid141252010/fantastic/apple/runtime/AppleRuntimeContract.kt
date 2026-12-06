@@ -104,6 +104,17 @@ internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stag
     "needs_code", "credentials_sent", "auth_error_present" -> value == 0 || value == 1
     "challenge_opened", "challenge_submitted" -> value in 0..3
     "auth_response_type", "auth_error_code" -> true
+    "native_login_revision" -> value == 4
+    "credentials_match" -> value in 0..3
+    "protocol_reads" -> value in 0..255
+    "response_kind" -> value in 1..3
+    "http_status" -> value == 0 || value in 100..599
+    "response_content_type" -> value in 0..4 || value == 9
+    "response_body_kind", "response_body_bucket" -> value in 0..5
+    "machine_header_mask" -> value in 0..127
+    "protocol_present", "response_observation_failed" -> value == 0 || value == 1
+    "protocol_shape" -> value in 0..15
+    "protocol_failure_type", "protocol_error_code" -> true
     else -> false
 }
 
