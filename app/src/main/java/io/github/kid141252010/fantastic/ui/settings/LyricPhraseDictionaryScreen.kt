@@ -1,5 +1,7 @@
 package io.github.kid141252010.fantastic.ui.settings
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -346,5 +348,18 @@ private fun exportPhraseFile(
     }
 }
 
-private fun readPhraseImport(input: InputStream): String =
-    InputStreamReader(input, Charsets.UTF_8.newDecoder()).use { it.readText() }
+private fun readPhraseImport(input: InputStream): String {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        total += count
+        require(total <= MAX_PHRASE_IMPORT_BYTES)
+        output.write(buffer, 0, count)
+    }
+    return InputStreamReader(ByteArrayInputStream(output.toByteArray()), Charsets.UTF_8.newDecoder()).use { it.readText() }
+}
+
+private const val MAX_PHRASE_IMPORT_BYTES = 16 * 1024 * 1024

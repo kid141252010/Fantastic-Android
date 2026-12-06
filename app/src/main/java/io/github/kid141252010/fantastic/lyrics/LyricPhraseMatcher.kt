@@ -58,12 +58,13 @@ internal class LyricPhraseMatcher private constructor(private val root: Node) {
                 start += Character.charCount(text.codePointAt(start))
                 continue
             }
-            var node = first
+            var node: Node = first
             var cursor = start + 1
             var longestEnd = -1
             if (node.terminal && hasWordBoundaryAfter(text, cursor)) longestEnd = cursor
             while (cursor < text.length) {
-                node = node.children[text[cursor].lowercaseChar()] ?: break
+                val next = node.children[text[cursor].lowercaseChar()] ?: break
+                node = next
                 cursor++
                 if (node.terminal && hasWordBoundaryAfter(text, cursor)) longestEnd = cursor
             }
