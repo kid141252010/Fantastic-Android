@@ -223,11 +223,36 @@ private fun normalizeContainerTokens(tokens: List<ParsedToken>, rightAligned: Bo
 
 private fun readingText(tokens: List<ParsedToken>): String = tokens.joinToString("") { it.text }.trimLyricSpace()
 
+internal fun String.isLyricPunctuationOnly(): Boolean {
+    var sawPunctuation = false
+    var offset = 0
+    while (offset < length) {
+        val codePoint = codePointAt(offset)
+        if (codePoint <= Char.MAX_VALUE.code && codePoint.toChar().isLyricSpace()) {
+            offset++
+            continue
+        }
+        when (Character.getType(codePoint)) {
+            Character.CONNECTOR_PUNCTUATION.toInt(),
+            Character.DASH_PUNCTUATION.toInt(),
+            Character.START_PUNCTUATION.toInt(),
+            Character.END_PUNCTUATION.toInt(),
+            Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+            Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+            Character.OTHER_PUNCTUATION.toInt() -> sawPunctuation = true
+            else -> return false
+        }
+        offset += Character.charCount(codePoint)
+    }
+    return sawPunctuation
+}
+
 private fun pairReadings(tokens: List<ParsedToken>, readings: List<ParsedToken>): List<ParsedToken>? {
     if (readings.isEmpty() || tokens.none(ParsedToken::isTimed)) return null
     val positional = readings.size == tokens.size && readings.none(ParsedToken::isTimed)
     val starts = if (positional) emptyMap() else tokens.indices.filter { tokens[it].isTimed }.groupBy { tokens[it].begin }
     val paired = arrayOfNulls<StringBuilder>(tokens.size)
+    val pendingPunctuation = StringBuilder()
     var previous = -1
     for ((readingIndex, reading) in readings.withIndex()) {
         val index = if (positional) readingIndex else {
@@ -240,13 +265,23 @@ private fun pairReadings(tokens: List<ParsedToken>, readings: List<ParsedToken>)
                 }
                 sameStart.size == 1 -> sameStart[0]
                 else -> sameStart.singleOrNull { tokens[it].end == reading.end }
-            } ?: return null
+            }
         }
-        if (index < previous) return null
+        if (index == null || index < previous) {
+            if (!reading.isTimed || !reading.text.isLyricPunctuationOnly()) return null
+            if (previous < 0) pendingPunctuation.append(reading.text)
+            else (paired[previous] ?: StringBuilder().also { paired[previous] = it }).append(reading.text)
+            continue
+        }
         previous = index
         val text = paired[index] ?: StringBuilder().also { paired[index] = it }
+        if (pendingPunctuation.isNotEmpty()) {
+            text.append(pendingPunctuation)
+            pendingPunctuation.setLength(0)
+        }
         text.append(reading.text)
     }
+    if (previous < 0) return null
     return tokens.mapIndexed { index, token -> paired[index]?.let { token.copy(pronunciation = it.toString()) } ?: token }
 }
 

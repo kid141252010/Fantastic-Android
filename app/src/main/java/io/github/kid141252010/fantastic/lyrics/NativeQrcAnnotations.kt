@@ -381,7 +381,8 @@ internal fun pairQrcReadings(tokens: List<ParsedToken>, readings: List<ParsedTok
         val spans = arrayOfNulls<ReadingSpan>(tokens.size)
         var previous = -1
         var distinct = 0
-        var exactCoverage = source.size == main.size
+        var exactCoverage = true
+        val pendingPunctuation = StringBuilder()
         for (reading in source) {
             val begin = projection.project(reading.begin)
             val end = projection.project(reading.end)
@@ -409,17 +410,27 @@ internal fun pairQrcReadings(tokens: List<ParsedToken>, readings: List<ParsedTok
                 else -> -1
             }
             if (index < 0 || index < previous) {
-                previous = -1
-                break
+                if (!reading.text.isLyricPunctuationOnly()) {
+                    previous = -1
+                    break
+                }
+                val punctuation = reading.tokenText()
+                if (previous < 0) pendingPunctuation.append(punctuation)
+                else spans[previous]?.reading?.append(punctuation)
+                continue
             }
             previous = index
             exactCoverage = exactCoverage && exactCount == 1
             val span = spans[index] ?: ReadingSpan(begin, end).also { spans[index] = it; distinct++ }
             span.begin = minOf(span.begin, begin)
             span.end = maxOf(span.end, end)
+            if (pendingPunctuation.isNotEmpty()) {
+                span.reading.append(pendingPunctuation)
+                pendingPunctuation.setLength(0)
+            }
             span.reading.append(reading.tokenText())
         }
-        if (previous < 0 || (distinct < 3 && !exactCoverage)) continue
+        if (previous < 0 || (distinct < 3 && !(distinct == main.size && exactCoverage))) continue
         var accurate = 0
         for (index in main) {
             val span = spans[index] ?: continue
