@@ -184,6 +184,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("lyricPronunciation", false)
         set(value) = sp.edit { putBoolean("lyricPronunciation", value) }
 
+    internal var lyricRejectPinyin: Boolean
+        get() = sp.getBoolean("lyricRejectPinyin", false)
+        set(value) = sp.edit { putBoolean("lyricRejectPinyin", value) }
+
     internal var librarySongsNewestFirst: Boolean
         get() = sp.getBoolean("librarySongsNewestFirst", false)
         set(value) = sp.edit { putBoolean("librarySongsNewestFirst", value) }
