@@ -655,16 +655,21 @@ private fun storefrontErrorFor(value: String, wrapperRegions: List<String>?): St
 
 @Composable
 private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, onChange: (Int) -> Unit) {
+    var pendingWeight by remember(value) { mutableIntStateOf(value) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text(if (value == 0) AppText.get(R.string.settings_default) else value.toString(),
+            Text(if (pendingWeight == 0) AppText.get(R.string.settings_default) else pendingWeight.toString(),
                 style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { onChange(0) }, enabled = value != 0) { Text(AppText.get(R.string.settings_reset)) }
+            TextButton(onClick = {
+                pendingWeight = 0
+                onChange(0)
+            }, enabled = pendingWeight != 0) { Text(AppText.get(R.string.settings_reset)) }
         }
         Slider(
-            value = (if (value == 0) initialWeight else value).toFloat(),
-            onValueChange = { onChange(it.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX)) },
+            value = (if (pendingWeight == 0) initialWeight else pendingWeight).toFloat(),
+            onValueChange = { pendingWeight = it.roundToInt().coerceIn(FontWeights.MIN, FontWeights.MAX) },
+            onValueChangeFinished = { onChange(pendingWeight) },
             valueRange = FontWeights.MIN.toFloat()..FontWeights.MAX.toFloat(),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = AppText.get(R.string.settings_weight_description, title) },
         )

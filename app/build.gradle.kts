@@ -32,8 +32,8 @@ android {
             "Legacy PingFang assets must be moved outside assets before using PingFangUI-VF."
         }
         sourceSets.getByName("main").assets.srcDir(localAmFontAssets)
-        // Map the CJK collections directly from the APK; share their buffers across text sizes.
-        androidResources.noCompress += "ttc"
+        // Map font files directly from the APK; share their backing data across size/weight variants.
+        androidResources.noCompress += listOf("ttc", "ttf")
     }
 
     defaultConfig {
@@ -42,9 +42,9 @@ android {
         targetSdk = 35
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
-        val releaseVersionCode = 64
+        val releaseVersionCode = 65
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
-        versionName = "1.15.0"
+        versionName = "1.15.1"
         // 设置页「歌词诊断」显示构建对应的提交，便于确认手机上装的是哪个 nightly
         buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
     }
