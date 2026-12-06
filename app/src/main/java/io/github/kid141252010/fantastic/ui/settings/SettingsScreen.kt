@@ -95,6 +95,7 @@ fun SettingsScreen(
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
+    var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val regions by app.appleRegions.state.collectAsStateWithLifecycle()
     var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
@@ -397,6 +398,20 @@ fun SettingsScreen(
                         ) {
                             prefs.lyricBlur = prefs.lyricBlur.copy(radiusOffsetPx = it)
                         }
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_reject_pinyin),
+                            summary = AppText.get(R.string.settings_lyric_reject_pinyin_summary),
+                            trailing = {
+                                Switch(
+                                    checked = rejectPinyin,
+                                    onCheckedChange = {
+                                        rejectPinyin = it
+                                        prefs.lyricRejectPinyin = it
+                                        lyrics.onPinyinFilterChanged()
+                                    },
+                                )
+                            },
+                        )
                         Md3PreferenceRow(
                             title = AppText.get(R.string.settings_lyrics_language),
                             summary = AppText.get(R.string.settings_lyrics_language_follow_app, AppLanguages.effective(context).tag),

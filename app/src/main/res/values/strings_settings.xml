@@ -147,6 +147,8 @@
     <string name="settings_lyric_blur_android_requirement">需要 Android 12 或更高版本；已保存的偏好会保留</string>
     <string name="settings_lyric_blur_offset">模糊强度偏移</string>
     <string name="settings_lyric_blur_offset_a11y">歌词模糊强度偏移（像素）</string>
+    <string name="settings_lyric_reject_pinyin">拒绝胎教</string>
+    <string name="settings_lyric_reject_pinyin_summary">屏蔽汉语拼音</string>
     <string name="settings_provider_accounts">音乐平台账号</string>
     <string name="settings_provider_qq">QQ 音乐</string>
     <string name="settings_provider_netease">网易云音乐</string>

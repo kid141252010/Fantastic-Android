@@ -34,6 +34,7 @@ internal data class LyricVoice(
     val tokens: List<LyricToken> = emptyList(),
     val translation: String = "",
     val pronunciation: String = "",
+    val pronunciationLanguage: String = "",
     val agentName: String = "",
 )
 
@@ -56,3 +57,38 @@ internal data class LyricRubySegment(
     val end: Long,
     val text: String,
 )
+
+private const val PINYIN_TRANSLITERATION_LANGUAGE = "zh-Latn-pinyin"
+
+private fun String.isPinyinTransliterationLanguage(): Boolean =
+    trimLyricSpace().equals(PINYIN_TRANSLITERATION_LANGUAGE, ignoreCase = true)
+
+private fun LyricVoice.hasPronunciationContent(): Boolean =
+    pronunciation.isNotEmpty() || tokens.any { it.pronunciation.isNotEmpty() || it.ruby.isNotEmpty() }
+
+private fun LyricVoice.isPinyinTransliteration(): Boolean =
+    pronunciationLanguage.isPinyinTransliterationLanguage() && hasPronunciationContent()
+
+/** Drop pronunciation only when its own transliteration node is tagged as pinyin with an exact BCP-47 match. */
+internal fun LyricSong.withoutPinyinTransliteration(): LyricSong {
+    if (lines.none { it.main.isPinyinTransliteration() || it.background.isPinyinTransliteration() }) return this
+    var remaining = false
+    val filtered = lines.map { line ->
+        val main = line.main.withoutPinyinTransliteration()
+        val background = line.background.withoutPinyinTransliteration()
+        remaining = remaining || main.hasPronunciationContent() || background.hasPronunciationContent()
+        line.copy(main = main, background = background)
+    }
+    return copy(lines = filtered, pronunciationAutomatic = pronunciationAutomatic && remaining)
+}
+
+private fun LyricVoice.withoutPinyinTransliteration(): LyricVoice {
+    if (!isPinyinTransliteration()) return this
+    return copy(
+        pronunciation = "",
+        tokens = tokens.map { token ->
+            if (token.pronunciation.isEmpty() && token.ruby.isEmpty()) token
+            else token.copy(pronunciation = "", ruby = emptyList())
+        },
+    )
+}
