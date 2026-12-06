@@ -128,7 +128,8 @@ internal fun ProviderOfficialLoginDialog(
     val profileName = remember(page.id, page.url) { LOGIN_PROFILE_PREFIX + UUID.randomUUID() }
     val profile = remember(profileName) {
         val profiles = ProfileStore.getInstance()
-        // An interrupted process cannot run onRelease. Remove only our abandoned login profiles.
+        // ProfileStore cannot delete a profile loaded in this process, even after its WebViews
+        // are destroyed. Remove our leftovers before loading a new profile.
         if (!staleProfilesRemoved) {
             for (name in profiles.allProfileNames) {
                 if (name.startsWith(LOGIN_PROFILE_PREFIX)) profiles.deleteProfile(name)
@@ -304,7 +305,6 @@ internal fun ProviderOfficialLoginDialog(
                                 profile.cookieManager.removeAllCookies {
                                     profile.webStorage.deleteAllData()
                                     profile.cookieManager.flush()
-                                    ProfileStore.getInstance().deleteProfile(profileName)
                                 }
                             },
                         )
