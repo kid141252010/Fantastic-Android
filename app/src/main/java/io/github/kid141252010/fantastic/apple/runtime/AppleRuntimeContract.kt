@@ -144,10 +144,10 @@ internal class AppleRuntimeChallenge private constructor(
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "login_begin", "credentials_callback" -> value == 0
     "needs_code", "credentials_sent", "auth_error_present", "auth_error_container_present", "auth_response_account_present",
-    "existing_account_flow", "ca_bundle_configured" -> value == 0 || value == 1
+    "auth_account_ready", "auth_snapshot_ready", "existing_account_flow", "ca_bundle_configured" -> value == 0 || value == 1
     "challenge_opened", "challenge_submitted" -> value in 1..3
     "auth_response_type", "auth_error_code" -> true
-    "native_login_revision" -> value == 8
+    "native_login_revision" -> value == 9
     else -> false
 }
 
