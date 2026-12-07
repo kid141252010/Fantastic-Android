@@ -12,7 +12,7 @@ interface IAppleRuntimeService {
     void closeLease(String leaseId);
     String login(String username, String password, String requestId);
     boolean answerChallenge(long id, String response);
-    void cancelLogin();
+    void invalidateSession(long epoch, long generation);
     void cancelLoginRequest(String requestId);
     String accountTransport(long epoch, long generation, String accountKey);
     String manifest(String adamId, boolean download, long epoch, long generation, String accountKey);

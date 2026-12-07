@@ -13,7 +13,9 @@ android {
     ndkVersion = "26.3.11579264"
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
     // Explicit local Debug input only; private runtime binaries never enter Git or public builds.
+    val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
     providers.gradleProperty("privateAppleRuntimeJniDir").orNull?.let { path ->
+        require(privateRuntimeAssetsPath != null) { "Private Apple runtime assets directory is required" }
         val privateJni = rootProject.file(path)
         require(privateJni.isDirectory) { "Private Apple runtime JNI directory is missing" }
         val libraries = privateJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
@@ -22,6 +24,13 @@ android {
         packaging.jniLibs.keepDebugSymbols += libraries.map {
             "**/${it.relativeTo(privateJni).invariantSeparatorsPath}"
         }
+    }
+    privateRuntimeAssetsPath?.let { path ->
+        val privateAssets = rootProject.file(path)
+        require(privateAssets.resolve("apple-runtime/Certificates.pem").isFile) {
+            "Private Apple runtime certificate bundle is missing"
+        }
+        sourceSets.getByName("debug").assets.srcDir(privateAssets)
     }
     // Optional private fonts exist only in this checkout; CI without them uses Android fonts.
     val localAmFontAssets = rootProject.file(".work/local-am-fonts/assets")

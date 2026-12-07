@@ -7,7 +7,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.AppleOrigin
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -20,8 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,16 +31,6 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-
-private val SAFE_APPLE_LOGIN_DIAGNOSTICS = setOf(
-    "apple_auth_rejected", "apple_auth_flow_unavailable", "apple_login_cancelled",
-    "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",
-)
-private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
-
-private fun isSafeAppleLoginDiagnostic(value: String): Boolean =
-    value in SAFE_APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
-
 
 internal class AppleRuntimeClient(context: Context, private val origin: StateFlow<AppleOrigin>) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -59,10 +46,56 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     val loginTrace: StateFlow<List<AppleLoginTraceEvent>> = _loginTrace.asStateFlow()
     private var connection: RuntimeConnection? = null
     private var closed = false
+    private inner class LoginAttempt(val link: Link, val requestId: String, val revision: Long) {
+        var dispatched = false
+        var cancelled = false
+        var terminal: String? = null
+        var diagnostic: String? = null
+    }
 
-    init {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            origin.drop(1).collect { invalidate() }
+    private inner class CancellationTarget(val link: Link?, val requestId: String?, val epoch: Long, val generation: Long)
+    private var activeLogin: LoginAttempt? = null
+    private var traceLogin: LoginAttempt? = null
+
+    private fun appendTraceLocked(stage: String, value: Int = 0) {
+        if (!BuildConfig.DEBUG) return
+        val previous = _loginTrace.value
+        val terminal = traceLogin?.terminal
+        val keepTerminal = terminal != null && stage != terminal
+        val count = if (keepTerminal && previous.lastOrNull()?.stage == terminal) previous.size - 1 else previous.size
+        val reserved = if (keepTerminal) 2 else 1
+        _loginTrace.value = buildList {
+            for (i in maxOf(0, count - (32 - reserved)) until count) add(previous[i])
+            add(AppleLoginTraceEvent(stage, value))
+            if (keepTerminal) add(AppleLoginTraceEvent(terminal!!, 0))
+        }
+    }
+
+    private fun finishTraceLocked(attempt: LoginAttempt, stage: String, diagnostic: String? = null) {
+        if (traceLogin !== attempt || attempt.terminal != null) return
+        attempt.terminal = stage
+        attempt.diagnostic = diagnostic
+        appendTraceLocked(stage)
+    }
+
+    fun loginDiagnostics(): String = synchronized(lock) {
+        val current = _state.value
+        val pending = _challenge.value
+        buildString {
+            appendLine("availability=${current.availability.wire}")
+            appendLine("login=${current.login.wire}")
+            appendLine("diagnostic=${current.diagnostic?.let(::safeRuntimeDiagnostic) ?: "none"}")
+            appendLine("rpc_diagnostic=${traceLogin?.diagnostic ?: "none"}")
+            appendLine("prompt_present=${if (pending == null) 0 else 1}")
+            val kind = when (pending?.kind) {
+                null -> 0
+                "password" -> 1
+                "verification" -> 2
+                "dialog" -> 3
+                else -> 4
+            }
+            appendLine("prompt_kind=$kind")
+            _loginTrace.value.forEach { appendLine("${it.stage}=${it.value}") }
         }
     }
 
@@ -92,7 +125,8 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     val current = _state.value
                     if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
                     if ("settings" !in consumers) {
-                        scope.launch { runCatching { link?.api?.cancelLogin() } }
+                        val target = link
+                        scope.launch { runCatching { target?.api?.invalidateSession(epoch, generation) } }
                         return
                     }
                     _challenge.value = AppleRuntimeChallenge(id, kind.orEmpty(), title.orEmpty(),
@@ -109,17 +143,15 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                 }
             }
 
-            override fun onLoginStage(stage: String?, value: Int, epoch: Long, generation: Long) {
+            override fun onLoginStage(stage: String?, value: Int, epoch: Long, generation: Long, requestId: String?) {
                 if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
                 synchronized(lock) {
                     if (closed || connection !== this@RuntimeConnection) return
+                    val attempt = traceLogin ?: return
+                    if (attempt.link.owner !== this@RuntimeConnection || attempt.requestId != requestId) return
                     val current = _state.value
                     if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
-                    val previous = _loginTrace.value
-                    _loginTrace.value = buildList {
-                        for (i in maxOf(0, previous.size - 31) until previous.size) add(previous[i])
-                        add(AppleLoginTraceEvent(stage!!, value))
-                    }
+                    appendTraceLocked(stage!!, value)
                 }
             }
         }
@@ -237,31 +269,59 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
 
     suspend fun login(username: String, password: String) = withRemote { link ->
         require(username.isNotBlank() && password.isNotEmpty())
-        synchronized(lock) { _loginTrace.value = emptyList() }
-        val r = revision.incrementAndGet()
-        val requestId = UUID.randomUUID().toString()
+        val attempt = synchronized(lock) {
+            check(origin.value == AppleOrigin.Device) { "apple_device_source_required" }
+            check(activeLogin == null) { "apple_login_in_progress" }
+            LoginAttempt(link, UUID.randomUUID().toString(), revision.incrementAndGet()).also {
+                activeLogin = it
+                traceLogin = it
+                _loginTrace.value = emptyList()
+                appendTraceLocked("rpc_started")
+            }
+        }
         suspendCancellableCoroutine<Unit> { continuation ->
             val consumer = "login:${UUID.randomUUID()}"
             synchronized(lock) { consumers.add(consumer) }
             scope.launch {
                 try {
-                    if (!continuation.isActive) return@launch
-                    val result = link.api.login(username, password, requestId)
-                    check(revision.get() == r && isCurrent(link.owner)) { "runtime_session_changed" }
-                    accept(link.owner, publicRuntimeSnapshot(result))
+                    val dispatch = synchronized(lock) {
+                        if (attempt.cancelled || !continuation.isActive) false
+                        else { attempt.dispatched = true; true }
+                    }
+                    check(dispatch) { "apple_login_cancelled" }
+                    val result = publicRuntimeSnapshot(link.api.login(username, password, attempt.requestId))
+                    synchronized(lock) {
+                        check(!attempt.cancelled) { "apple_login_cancelled" }
+                        check(revision.get() == attempt.revision && isCurrent(link.owner) &&
+                            origin.value == AppleOrigin.Device) { "apple_login_superseded" }
+                        accept(link.owner, result)
+                        finishTraceLocked(attempt, "rpc_returned")
+                    }
                     if (continuation.isActive) continuation.resume(Unit)
                 } catch (error: Exception) {
-                    val diagnostic = generateSequence(error as Throwable?) { it.cause }
-                        .take(6)
-                        .mapNotNull { cause -> cause.message?.substringAfterLast(": ")?.takeIf(::isSafeAppleLoginDiagnostic) }
-                        .firstOrNull()
-                        ?: state.value.diagnostic?.takeIf(::isSafeAppleLoginDiagnostic)
-                        ?: "apple_login_failed"
+                    val diagnostic = synchronized(lock) {
+                        when {
+                            attempt.cancelled -> "apple_login_cancelled"
+                            !isCurrent(link.owner) -> "apple_login_service_unavailable"
+                            revision.get() != attempt.revision -> "apple_login_superseded"
+                            else -> generateSequence(error as Throwable?) { it.cause }.take(6)
+                                .mapNotNull { cause -> cause.message?.substringAfterLast(": ")?.takeIf(::isAppleLoginDiagnostic) }
+                                .firstOrNull() ?: "apple_login_failed"
+                        }.also { finishTraceLocked(attempt, "rpc_failed", it) }
+                    }
                     if (continuation.isActive) continuation.resumeWithException(IllegalStateException(diagnostic))
-                } finally { releaseLease(consumer) }
+                } finally {
+                    synchronized(lock) { if (activeLogin === attempt) activeLogin = null }
+                    releaseLease(consumer)
+                }
             }
             continuation.invokeOnCancellation {
-                scope.launch { runCatching { link.api.cancelLoginRequest(requestId) } }
+                val dispatched = synchronized(lock) {
+                    attempt.cancelled = true
+                    finishTraceLocked(attempt, "rpc_cancelled", "apple_login_cancelled")
+                    attempt.dispatched
+                }
+                if (dispatched) scope.launch { runCatching { link.api.cancelLoginRequest(attempt.requestId) } }
             }
         }
     }
@@ -281,23 +341,41 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         result
     }
 
-    /** Also used on Server/Device switches; invalidate requests, not persistent account identity. */
-    fun invalidate() {
+    private fun cancellationTarget(interactiveOnly: Boolean = false): CancellationTarget? = synchronized(lock) {
+        val attempt = activeLogin
+        val current = _state.value
+        if (interactiveOnly && attempt == null && _challenge.value == null &&
+            current.login != AppleLoginState.Authenticating && current.login != AppleLoginState.Challenge) return null
         revision.incrementAndGet()
         _challenge.value = null
-        val active = synchronized(lock) { connection?.link }
-        scope.launch { active?.let { runCatching { it.api.cancelLogin() } } }
+        attempt?.let {
+            it.cancelled = true
+            finishTraceLocked(it, "rpc_cancelled", "apple_login_cancelled")
+        }
+        CancellationTarget(attempt?.link ?: connection?.link,
+            attempt?.takeIf { it.dispatched }?.requestId, current.runtimeEpoch, current.loginGeneration)
+    }
+
+    private fun cancelCaptured(target: CancellationTarget) {
+        val api = target.link?.api ?: return
+        target.requestId?.let { api.cancelLoginRequest(it) }
+        if (target.epoch != 0L) api.invalidateSession(target.epoch, target.generation)
+    }
+
+    /** Capture ownership before scheduling: a later login must never be cancelled by this work. */
+    fun invalidate() {
+        val target = cancellationTarget() ?: return
+        scope.launch { runCatching { cancelCaptured(target) } }
     }
 
     fun cancelInteractive() {
-        if (challenge.value != null || state.value.login == AppleLoginState.Authenticating ||
-            state.value.login == AppleLoginState.Challenge) invalidate()
+        val target = cancellationTarget(interactiveOnly = true) ?: return
+        scope.launch { runCatching { cancelCaptured(target) } }
     }
 
     suspend fun cancelLogin() {
-        revision.incrementAndGet()
-        _challenge.value = null
-        withRemote { it.api.cancelLogin() }
+        val target = cancellationTarget() ?: return
+        withContext(Dispatchers.IO) { cancelCaptured(target) }
     }
 
     fun logout() { scope.launch {
@@ -396,6 +474,7 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     private fun disconnected(owner: RuntimeConnection, diagnostic: String) {
         synchronized(lock) {
             if (connection !== owner) return
+            activeLogin?.let { finishTraceLocked(it, "rpc_failed", "apple_login_service_unavailable") }
             connection = null
             revision.incrementAndGet()
             _challenge.value = null
@@ -433,6 +512,10 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
             if (closed) return
             closed = true
             consumers.clear()
+            activeLogin?.let {
+                it.cancelled = true
+                finishTraceLocked(it, "rpc_cancelled", "apple_login_cancelled")
+            }
             connection.also { connection = null }
         }
         revision.incrementAndGet()

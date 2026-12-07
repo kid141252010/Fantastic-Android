@@ -10,6 +10,7 @@ import android.os.Process
 import android.os.RemoteCallbackList
 import android.os.RemoteException
 import io.github.kid141252010.fantastic.BuildConfig
+import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -42,13 +43,13 @@ class AppleRuntimeService : Service() {
     private var state = AppleRuntimeSnapshot.starting
     private var challenge: AppleRuntimeChallenge? = null
     private var activeLoginRequest: String? = null
+    private var loggingOut = false
     private val cancelledLoginRequests = mutableSetOf<String>()
     private val leases = mutableMapOf<String, String>()
     private val callbacks = object : RemoteCallbackList<IAppleRuntimeCallback>() {
         override fun onCallbackDied(callback: IAppleRuntimeCallback?) {
-            if (registeredCallbackCount == 0) {
-                synchronized(lock) { leases.clear() }
-                invalidateLogin()
+            synchronized(lock) {
+                if (registeredCallbackCount == 0) invalidateLogin()
             }
         }
     }
@@ -66,7 +67,9 @@ class AppleRuntimeService : Service() {
                     if (g != generation.get() || destroyed.get()) return@execute
                     broadcast { callback -> sendChallenge(callback, next) }
                     // There is nobody who can explicitly approve this prompt. Fail closed.
-                    if (callbacks.registeredCallbackCount == 0) invalidateLogin()
+                    if (callbacks.registeredCallbackCount == 0) synchronized(lock) {
+                        if (g == generation.get()) cancelAndRefresh()
+                    }
                 }
             }
         }
@@ -77,10 +80,11 @@ class AppleRuntimeService : Service() {
                 val g = activeOperationGeneration.get()
                 if (g == 0L || g != generation.get() || authenticating.get() != g || destroyed.get()) return
                 val e = epoch.get()
+                val requestId = activeLoginRequest ?: return
                 notifications.execute {
                     if (g != generation.get() || destroyed.get()) return@execute
                     broadcast { callback ->
-                        try { callback.onLoginStage(stage, value, e, g) }
+                        try { callback.onLoginStage(stage, value, e, g, requestId) }
                         catch (_: RemoteException) { callbacks.unregister(callback) }
                     }
                 }
@@ -92,7 +96,7 @@ class AppleRuntimeService : Service() {
         override fun registerCallback(callback: IAppleRuntimeCallback?) {
             checkCaller()
             requireNotNull(callback)
-            callbacks.register(callback)
+            synchronized(lock) { callbacks.register(callback) }
             notifications.execute {
                 send(callback, current())
                 synchronized(lock) { challenge }?.let { sendChallenge(callback, it) }
@@ -124,15 +128,17 @@ class AppleRuntimeService : Service() {
             require(!username.isNullOrBlank() && !password.isNullOrEmpty())
             require(!requestId.isNullOrBlank())
             val g = synchronized(lock) {
-                check(authenticating.get() == 0L) { "login_in_progress" }
-                check(!cancelledLoginRequests.remove(requestId)) { "login_cancelled" }
+                check(!cancelledLoginRequests.remove(requestId)) { "apple_login_cancelled" }
+                check(authenticating.get() == 0L && !loggingOut) { "apple_login_in_progress" }
                 activeLoginRequest = requestId
-                generation.incrementAndGet().also { authenticating.set(it) }
+                val next = generation.incrementAndGet().also { authenticating.set(it) }
+                leases.clear()
+                challenge = null
+                publish(state.copy(login = AppleLoginState.Authenticating, accountKey = null,
+                    displayName = null, storefront = null, mediaCapabilityMask = 0,
+                    entitlement = AppleEntitlementState.Unknown, loginGeneration = next, diagnostic = null))
+                next
             }
-            synchronized(lock) { leases.clear(); challenge = null }
-            publish(current().copy(login = AppleLoginState.Authenticating, accountKey = null,
-                displayName = null, storefront = null, mediaCapabilityMask = 0,
-                entitlement = AppleEntitlementState.Unknown, loginGeneration = g, diagnostic = null))
             return try {
                 blocking {
                     initialize()
@@ -143,11 +149,11 @@ class AppleRuntimeService : Service() {
                 }
             } catch (failure: Exception) {
                 val diagnostic = loginFailureDiagnostic(failure)
-                if (generation.get() == g) fail(diagnostic, AppleLoginState.Failed)
+                synchronized(lock) { if (generation.get() == g) fail(diagnostic, AppleLoginState.Failed) }
                 throw IllegalStateException(diagnostic)
             } finally {
-                authenticating.compareAndSet(g, 0)
                 synchronized(lock) {
+                    authenticating.compareAndSet(g, 0)
                     if (challenge?.loginGeneration == g) challenge = null
                     if (activeLoginRequest == requestId) activeLoginRequest = null
                     cancelledLoginRequests.remove(requestId)
@@ -173,35 +179,43 @@ class AppleRuntimeService : Service() {
             return answered
         }
 
-        override fun cancelLogin() {
+        override fun invalidateSession(expectedEpoch: Long, expectedGeneration: Long) {
             checkCaller()
-            cancelAndRefresh()
+            synchronized(lock) {
+                if (epoch.get() == expectedEpoch && generation.get() == expectedGeneration) cancelAndRefresh()
+            }
         }
 
         override fun cancelLoginRequest(requestId: String?) {
             checkCaller()
             require(!requestId.isNullOrBlank())
-            val active = synchronized(lock) {
-                cancelledLoginRequests.add(requestId)
-                activeLoginRequest == requestId
+            synchronized(lock) {
+                if (activeLoginRequest == requestId) cancelAndRefresh()
+                else cancelledLoginRequests.add(requestId)
             }
-            if (active) cancelAndRefresh()
         }
 
         override fun logout() {
             checkCaller()
-            val g = invalidateLogin()
-            epoch.incrementAndGet()
-            publish(AppleRuntimeSnapshot.starting.copy(availability = current().availability,
-                login = AppleLoginState.Invalidating, runtimeEpoch = epoch.get(), loginGeneration = g))
+            val g = synchronized(lock) {
+                check(!loggingOut) { "apple_login_in_progress" }
+                loggingOut = true
+                val next = invalidateLogin()
+                epoch.incrementAndGet()
+                publish(AppleRuntimeSnapshot.starting.copy(availability = state.availability,
+                    login = AppleLoginState.Invalidating, runtimeEpoch = epoch.get(), loginGeneration = next))
+                next
+            }
             try {
                 blocking {
                     initialize()
                     publishNative(AppleRuntimeNative.logout(), g)
                 }
             } catch (failure: Exception) {
-                if (generation.get() == g) fail("native_logout_failed")
+                synchronized(lock) { if (generation.get() == g) fail("native_logout_failed") }
                 throw failure
+            } finally {
+                synchronized(lock) { loggingOut = false }
             }
         }
 
@@ -337,6 +351,21 @@ class AppleRuntimeService : Service() {
         check(root.isDirectory || root.mkdirs())
         val account = File(root, "account")
         check(account.isDirectory || account.mkdirs())
+        val cache = File(account, "cache")
+        check(cache.isDirectory || cache.mkdirs())
+        val resources = File(root, "resources")
+        check(resources.isDirectory || resources.mkdirs())
+        val certificates = AtomicFile(File(resources, "Certificates.pem"))
+        assets.open("apple-runtime/Certificates.pem").use { source ->
+            val output = certificates.startWrite()
+            try {
+                source.copyTo(output)
+                certificates.finishWrite(output)
+            } catch (failure: Throwable) {
+                certificates.failWrite(output)
+                throw failure
+            }
+        }
         val idFile = File(root, "device-id")
         val deviceId = if (idFile.isFile) idFile.readText().trim() else UUID.randomUUID().toString().also {
             val pending = File(root, "device-id.tmp")
@@ -346,7 +375,7 @@ class AppleRuntimeService : Service() {
         check(deviceId.isNotBlank())
         val locale = Locale.getDefault()
         val result = nativeCall(g) {
-            AppleRuntimeNative.initialize(account.absolutePath, deviceId, arrayOf(
+            AppleRuntimeNative.initialize(account.absolutePath, resources.absolutePath, deviceId, arrayOf(
                 packageName, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(), "Android",
                 Build.VERSION.RELEASE, Build.MODEL, Build.DISPLAY, locale.toLanguageTag(), locale.language, deviceId,
             ), events)
@@ -381,14 +410,15 @@ class AppleRuntimeService : Service() {
         ))
     }
 
-    private fun invalidateLogin(): Long {
+    private fun invalidateLogin(): Long = synchronized(lock) {
         val g = generation.incrementAndGet()
-        synchronized(lock) { challenge = null; leases.clear() }
+        challenge = null
+        leases.clear()
         if (loaded) AppleRuntimeNative.cancel()
-        publish(AppleRuntimeSnapshot.starting.copy(availability = current().availability,
+        publish(AppleRuntimeSnapshot.starting.copy(availability = state.availability,
             login = AppleLoginState.Invalidating, runtimeEpoch = epoch.get(),
             loginGeneration = g, diagnostic = "session_invalidated"))
-        return g
+        g
     }
 
     private fun checkCaller() {
@@ -430,7 +460,7 @@ class AppleRuntimeService : Service() {
         actor.execute {
             if (initialized && generation.get() == g && !destroyed.get()) {
                 try { publishNative(AppleRuntimeNative.snapshot(false), g) }
-                catch (_: Exception) { fail("native_snapshot_failed") }
+                catch (_: Exception) { synchronized(lock) { if (generation.get() == g) fail("native_snapshot_failed") } }
             }
         }
     }
@@ -458,6 +488,10 @@ class AppleRuntimeService : Service() {
         repeat(8) {
             val message = cause?.message
             when (message) {
+                "apple_login_cancelled" -> return "apple_login_cancelled"
+                "apple_login_in_progress" -> return "apple_login_in_progress"
+                "runtime_session_changed" -> return "apple_login_superseded"
+                "runtime_destroyed" -> return "apple_login_service_unavailable"
                 "Native Apple authentication did not succeed" -> return "apple_auth_rejected"
                 "Native authentication flow allocation failed" -> return "apple_auth_flow_unavailable"
                 "Native Apple login cancelled", "Native Apple authentication challenge was cancelled" -> return "apple_login_cancelled"

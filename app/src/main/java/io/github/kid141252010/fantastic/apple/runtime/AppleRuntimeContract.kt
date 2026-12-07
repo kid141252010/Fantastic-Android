@@ -101,10 +101,10 @@ internal data class AppleRuntimeChallenge(
 /** Fixed vocabulary only; never accepts native messages or challenge contents. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "login_begin", "credentials_callback" -> value == 0
-    "needs_code", "credentials_sent", "auth_error_present" -> value == 0 || value == 1
+    "needs_code", "credentials_sent", "auth_error_present", "existing_account_flow", "ca_bundle_configured" -> value == 0 || value == 1
     "challenge_opened", "challenge_submitted" -> value in 0..3
     "auth_response_type", "auth_error_code" -> true
-    "native_login_revision" -> value == 4
+    "native_login_revision" -> value == 5
     "credentials_match" -> value in 0..3
     "protocol_reads" -> value in 0..255
     "response_kind" -> value in 1..3
@@ -119,6 +119,17 @@ internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stag
 }
 
 internal data class AppleLoginTraceEvent(val stage: String, val value: Int)
+
+private val APPLE_LOGIN_DIAGNOSTICS = setOf(
+    "apple_auth_rejected", "apple_auth_flow_unavailable", "apple_login_cancelled",
+    "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",
+    "apple_login_in_progress", "apple_login_superseded", "apple_device_source_required",
+    "apple_login_service_unavailable",
+)
+private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
+
+internal fun isAppleLoginDiagnostic(value: String): Boolean =
+    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
 
 internal data class AppleDeviceTransport(
     val accountId: String,
@@ -168,7 +179,7 @@ internal interface AppleNativeEvents {
 internal object AppleRuntimeNative {
     fun load() = System.loadLibrary("fantastic_apple_runtime")
 
-    external fun initialize(stateDir: String, deviceId: String, deviceInfo: Array<String>, events: AppleNativeEvents): String
+    external fun initialize(stateDir: String, resourceDir: String, deviceId: String, deviceInfo: Array<String>, events: AppleNativeEvents): String
     external fun login(username: String, password: String): String
     external fun answerChallenge(id: Long, response: String): Boolean
     external fun cancel()

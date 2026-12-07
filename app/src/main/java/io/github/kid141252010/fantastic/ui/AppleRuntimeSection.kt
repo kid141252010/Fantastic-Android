@@ -214,7 +214,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(buildString {
                         appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
-                        loginTrace.forEach { appendLine("${it.stage}=${it.value}") }
+                        append(runtime.loginDiagnostics())
                     }))
                 }) { Text(AppText.get(R.string.settings_playback_copy)) }
             }
