@@ -9,13 +9,13 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteCallbackList
 import android.os.RemoteException
+import android.provider.Settings
 import io.github.kid141252010.fantastic.BuildConfig
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -350,7 +350,9 @@ class AppleRuntimeService : Service() {
             throw UnsupportedPageSize()
         }
         if (!loaded) { AppleRuntimeNative.load(); loaded = true }
-        val root = File(noBackupFilesDir, "apple-runtime")
+        // A system-scoped identity must never reuse the previous UUID-bound account/FairPlay files.
+        // Keep the legacy directory intact; the new profile starts with a fresh native sign-in.
+        val root = File(noBackupFilesDir, "apple-runtime/ssaid-v1")
         check(root.isDirectory || root.mkdirs())
         val account = File(root, "account")
         check(account.isDirectory || account.mkdirs())
@@ -369,13 +371,10 @@ class AppleRuntimeService : Service() {
                 throw failure
             }
         }
-        val idFile = File(root, "device-id")
-        val deviceId = if (idFile.isFile) idFile.readText().trim() else UUID.randomUUID().toString().also {
-            val pending = File(root, "device-id.tmp")
-            pending.writeText(it)
-            check(pending.renameTo(idFile))
-        }
-        check(deviceId.isNotBlank())
+        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+        check(!deviceId.isNullOrBlank()) { "apple_device_identifier_unavailable" }
+        val model = if (Build.MODEL.startsWith(Build.MANUFACTURER)) Build.MODEL else Build.MANUFACTURER + Build.MODEL
+        val deviceModel = model.filter { Character.isLetterOrDigit(it) }
         val locale = this.resources.configuration.locales[0] ?: Locale.getDefault()
         var language = locale.toLanguageTag()
         if ('_' in language) {
@@ -390,7 +389,7 @@ class AppleRuntimeService : Service() {
         val profile = assets.open("apple-runtime/client.json").bufferedReader().use { JSONObject(it.readText()) }
         val result = nativeCall(g) {
             AppleRuntimeNative.initialize(account.absolutePath, resources.absolutePath, deviceId, arrayOf(
-                Build.VERSION.RELEASE, Build.MODEL, Build.DISPLAY, locale.toLanguageTag(), language,
+                Build.VERSION.RELEASE, deviceModel, Build.DISPLAY, locale.toLanguageTag(), language,
                 profile.getString("versionIdentifier"), profile.getString("buildVersion"),
             ), events)
         }
