@@ -390,24 +390,34 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         withRemote { it.api.logout() }
     }
 
-    private data class Session(val epoch: Long, val generation: Long, val accountKey: String, val revision: Long)
-
-    private fun session(): Session {
+    private fun session(): AppleDeviceSession = synchronized(lock) {
         val value = state.value
         check(origin.value == AppleOrigin.Device) { "apple_device_source_required" }
-        check(value.login == AppleLoginState.SignedIn && !value.accountKey.isNullOrBlank()) { "apple_login_required" }
-        return Session(value.runtimeEpoch, value.loginGeneration, value.accountKey, revision.get())
+        check(value.availability == AppleRuntimeAvailability.Ready && value.login == AppleLoginState.SignedIn &&
+            !value.accountKey.isNullOrBlank()) { "apple_login_required" }
+        AppleDeviceSession(value.runtimeEpoch, value.loginGeneration, value.accountKey, revision.get())
     }
 
-    private fun checkSession(link: Link, expected: Session) {
+    fun isCurrent(expected: AppleDeviceSession): Boolean = synchronized(lock) {
         val value = state.value
-        check(origin.value == AppleOrigin.Device && isCurrent(link.owner) && revision.get() == expected.revision &&
+        origin.value == AppleOrigin.Device && revision.get() == expected.revision &&
+            value.availability == AppleRuntimeAvailability.Ready && value.login == AppleLoginState.SignedIn &&
             value.runtimeEpoch == expected.epoch && value.loginGeneration == expected.generation &&
-            value.accountKey == expected.accountKey && value.login == AppleLoginState.SignedIn) { "runtime_session_changed" }
+            value.accountKey == expected.accountKey
     }
 
-    suspend fun transport(): AppleDeviceTransport = withRemote { link ->
-        val session = session()
+    fun requireCurrent(expected: AppleDeviceSession) {
+        check(isCurrent(expected)) { "runtime_session_changed" }
+    }
+
+    private fun checkSession(link: Link, expected: AppleDeviceSession) {
+        check(isCurrent(link.owner)) { "runtime_session_changed" }
+        requireCurrent(expected)
+    }
+
+    suspend fun transport(expected: AppleDeviceSession? = null): AppleDeviceTransport = withRemote { link ->
+        val session = expected ?: session()
+        checkSession(link, session)
         val wire = link.api.accountTransport(session.epoch, session.generation, session.accountKey)
         val json = try { JSONObject(wire) }
         catch (_: Exception) { throw IllegalStateException("invalid_account_transport") }
@@ -431,14 +441,12 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         }
     }
 
-    suspend fun playbackAccountKey(): String = withRemote { link ->
-        val expected = session()
-        checkSession(link, expected)
-        expected.accountKey
+    suspend fun playbackSession(): AppleDeviceSession = withRemote { link ->
+        session().also { checkSession(link, it) }
     }
 
-    suspend fun manifest(adamId: String, download: Boolean): String = withRemote { link ->
-        val session = session()
+    suspend fun manifest(adamId: String, download: Boolean, session: AppleDeviceSession): String = withRemote { link ->
+        checkSession(link, session)
         val result = link.api.manifest(adamId, download, session.epoch, session.generation, session.accountKey)
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
@@ -446,10 +454,10 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     }
 
     suspend fun decryptSamples(bytes: ByteArray, offsets: IntArray, sizes: IntArray,
-        adamIds: Array<String>, keyUris: Array<String>): ByteArray = withRemote { link ->
+        adamIds: Array<String>, keyUris: Array<String>, session: AppleDeviceSession): ByteArray = withRemote { link ->
         require(bytes.isNotEmpty() && offsets.isNotEmpty() && offsets.size == sizes.size &&
             offsets.size == adamIds.size && offsets.size == keyUris.size)
-        val session = session()
+        checkSession(link, session)
         AppleSharedMemoryNative.load()
         link.api.allocateSharedMemory(bytes.size).use { memory ->
             val mapped = AppleSharedMemoryNative.map(memory.fd, bytes.size)

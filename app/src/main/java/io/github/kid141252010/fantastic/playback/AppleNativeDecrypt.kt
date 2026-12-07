@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
+import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import io.github.kid141252010.fantastic.data.SourceStatus
@@ -370,21 +371,19 @@ internal class AppleNativeDecrypt(
     context: Context,
     appleMediaClient: OkHttpClient,
     server: String,
-    private val deviceAccountKey: String? = null,
+    private val deviceSession: AppleDeviceSession? = null,
 ) {
     private val appContext = context.applicationContext
-    private val server = if (deviceAccountKey == null) {
+    private val server = if (deviceSession == null) {
         SourceStatus.normalizeBaseUrl(server)?.toHttpUrlOrNull() ?: throw IOException(BackendText.serverInvalid)
     } else {
         require(server.isEmpty()) { BackendText.appleCacheSourceMismatch }
         null
     }
 
-    private fun deviceRuntime(): AppleRuntimeClient {
+    private fun deviceRuntime(expected: AppleDeviceSession): AppleRuntimeClient {
         val runtime = (appContext as FantasticApp).appleRuntime
-        if (deviceAccountKey == null || runtime.state.value.accountKey != deviceAccountKey) {
-            throw IOException(BackendText.appleCacheSourceMismatch)
-        }
+        runtime.requireCurrent(expected)
         return runtime
     }
     private val client = appleMediaClient.newBuilder()
@@ -417,6 +416,7 @@ internal class AppleNativeDecrypt(
     }
 
     internal fun ensureSegmentHealthy(track: AppleResolvedTrack) {
+        if (deviceSession != null) deviceRuntime(deviceSession)
         ensureRangeHealthy(track.media.resourceUrl)
         val cache = segmentCache ?: return
         val namespace = cache.namespace
@@ -434,8 +434,8 @@ internal class AppleNativeDecrypt(
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
     ): AppleResolvedTrack {
         require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
-        val masterUrl = if (deviceAccountKey != null) {
-            deviceRuntime().manifest(adamId, false).also { deviceRuntime() }
+        val masterUrl = if (deviceSession != null) {
+            deviceRuntime(deviceSession).manifest(adamId, false, deviceSession)
         } else {
             val parseUrl = checkNotNull(server).newBuilder().addPathSegment("parse").addPathSegment("song").addPathSegment(adamId).build()
             val parse = getJson(parseUrl, BackendText::applePlaylistFailed)
@@ -451,7 +451,7 @@ internal class AppleNativeDecrypt(
             variants = parseMaster(masterText, masterMediaUrl)
             if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
         } else {
-            if (deviceAccountKey != null) throw IOException(BackendText.applePlaylistFailed(502))
+            if (deviceSession != null) throw IOException(BackendText.applePlaylistFailed(502))
             masterMediaUrl = null
             val playbackUrl = checkNotNull(server).newBuilder().addPathSegment("mv").addPathSegment("webplayback").addPathSegment(adamId).build()
             val playback = getJson(playbackUrl, BackendText::applePlaylistFailed)
@@ -705,9 +705,10 @@ internal class AppleNativeDecrypt(
     private suspend fun fetchSegmentUncached(track: AppleResolvedTrack, index: Int, job: Long,
         priority: AppleSegmentPriority): AppleFetchedSegment = supervisorScope {
         val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
-        if (deviceAccountKey != null) {
+        if (deviceSession != null) {
             val fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
                 job = job, index = index, priority = priority)
+            deviceRuntime(deviceSession)
             if (segment.keyKind == KeyKind.WIDEVINE) return@supervisorScope AppleFetchedSegment(fetched.bytes,
                 fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
             val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
@@ -715,9 +716,9 @@ internal class AppleNativeDecrypt(
             val bytes = if (encrypted) {
                 val adam = track.media.adamId
                 val uri = checkNotNull(segment.keyUri)
-                deviceRuntime().decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
+                deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
                     IntArray(samples.size) { samples[it].end - samples[it].start },
-                    Array(samples.size) { adam }, Array(samples.size) { uri }).also { deviceRuntime() }
+                    Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
             } else fetched.bytes
             for (sample in samples) track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
             return@supervisorScope AppleFetchedSegment(bytes,

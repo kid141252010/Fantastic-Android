@@ -2,6 +2,7 @@ package io.github.kid141252010.fantastic.data
 
 import android.util.Base64
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
+import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -21,6 +22,7 @@ import org.json.JSONObject
 internal class AppleDeviceHttp(
     private val runtime: AppleRuntimeClient,
     private val expectedAccount: String? = null,
+    private val expectedSession: AppleDeviceSession? = null,
 ) {
     internal data class Reply(val code: Int, val body: String, val retryAfter: String?)
 
@@ -32,7 +34,7 @@ internal class AppleDeviceHttp(
         val consumer = "http:${java.util.UUID.randomUUID()}"
         runtime.retainLease(consumer)
         try {
-            val identity = runtime.transport()
+            val identity = runtime.transport(expectedSession)
             if (expectedAccount != null && identity.accountId != expectedAccount) throw IOException(BackendText.appleCacheSourceMismatch)
             runtime.requireCurrent(identity)
             val builder = Request.Builder().url(url)

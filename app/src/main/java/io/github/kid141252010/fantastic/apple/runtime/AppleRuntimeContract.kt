@@ -131,6 +131,14 @@ private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|res
 internal fun isAppleLoginDiagnostic(value: String): Boolean =
     value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
 
+/** Non-secret identity retained for one authenticated runtime session. */
+internal class AppleDeviceSession internal constructor(
+    internal val epoch: Long,
+    internal val generation: Long,
+    val accountKey: String,
+    internal val revision: Long,
+)
+
 internal data class AppleDeviceTransport(
     val accountId: String,
     val storefront: String,

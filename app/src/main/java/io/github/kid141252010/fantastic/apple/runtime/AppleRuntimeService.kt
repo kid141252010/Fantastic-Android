@@ -143,7 +143,7 @@ class AppleRuntimeService : Service() {
                 blocking {
                     initialize()
                     checkGeneration(g)
-                    publishNative(nativeCall(g) { AppleRuntimeNative.login(username, password) }, g)
+                    publishNative(nativeCall(g) { AppleRuntimeNative.login(username, password) }, g, requireSignedIn = true)
                     checkGeneration(g)
                     current().publicJson()
                 }
@@ -384,10 +384,11 @@ class AppleRuntimeService : Service() {
         publishNative(result, g)
     }
 
-    private fun publishNative(json: String, expectedGeneration: Long) {
+    private fun publishNative(json: String, expectedGeneration: Long, requireSignedIn: Boolean = false) {
         checkGeneration(expectedGeneration)
         val native = JSONObject(json)
         val signedIn = native.getBoolean("signedIn")
+        check(!requireSignedIn || signedIn) { "apple_auth_account_missing" }
         val identity = native.optString("accountId").takeIf { it.isNotBlank() && it != "null" }
         check(!signedIn || identity != null) { "missing_account_identity" }
         val key = if (signedIn) MessageDigest.getInstance("SHA-256").digest(identity!!.toByteArray(Charsets.UTF_8))
@@ -498,7 +499,7 @@ class AppleRuntimeService : Service() {
                 "Invalid native verification code" -> return "apple_verification_invalid"
                 "Native Apple authentication returned no active account", "Native authentication returned no active account" -> return "apple_auth_account_missing"
             }
-            if (message?.matches(Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")) == true) return message
+            if (message != null && isAppleLoginDiagnostic(message)) return message
             cause = cause?.cause
         }
         return "apple_login_failed"
