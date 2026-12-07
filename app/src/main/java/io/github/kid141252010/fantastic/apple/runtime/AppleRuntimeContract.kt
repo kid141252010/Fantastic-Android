@@ -147,7 +147,6 @@ internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stag
     "challenge_opened", "challenge_submitted" -> value in 1..3
     "auth_response_type", "auth_error_code" -> true
     "native_login_revision" -> value == 7
-    "credentials_match" -> value in 0..3
     else -> false
 }
 
@@ -158,6 +157,7 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",
     "apple_login_in_progress", "apple_login_superseded", "apple_device_source_required",
     "apple_login_service_unavailable", "apple_auth_action_unsupported",
+    "apple_auth_credentials_failed", "apple_auth_protocol_failed",
 )
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
