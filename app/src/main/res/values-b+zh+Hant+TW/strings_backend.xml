@@ -56,6 +56,8 @@
     <string name="backend_widevine_unavailable">此裝置沒有 Widevine，無法播放這首僅有 AAC-LC 的歌曲</string>
     <string name="backend_atmos_unsupported">此裝置無法解碼 Dolby Atmos</string>
     <string name="backend_apple_cache_source_mismatch">Apple 快取音源與請求國家不相符</string>
+    <string name="backend_apple_catalog_token_missing">無法取得 Apple Music 目錄權杖，請檢查網路後重試</string>
+    <string name="backend_apple_account_token_missing">Apple 帳號權杖尚未就緒，請在設定中重新登入後再試</string>
     <string name="backend_download_file_too_large">下載檔案過大</string>
     <string name="backend_apple_audio_track_empty">Apple 音訊軌道為空</string>
     <string name="backend_apple_cache_quality_changed">Apple 快取音質已變更</string>

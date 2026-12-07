@@ -204,7 +204,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             TextButton(enabled = !busy && !authenticating, onClick = runtime::probe) {
                 Text(AppText.get(R.string.settings_apple_runtime_check))
             }
-            if (BuildConfig.DEBUG && loginTrace.isNotEmpty()) {
+            if (BuildConfig.DEBUG && (loginTrace.isNotEmpty() || state.login == AppleLoginState.SignedIn)) {
                 Text(AppText.get(R.string.settings_apple_runtime_trace_title), style = MaterialTheme.typography.titleSmall)
                 Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)

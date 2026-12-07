@@ -55,6 +55,8 @@ internal object BackendText {
     val widevineUnavailable get() = AppText.get(R.string.backend_widevine_unavailable)
     val atmosUnsupported get() = AppText.get(R.string.backend_atmos_unsupported)
     val appleCacheSourceMismatch get() = AppText.get(R.string.backend_apple_cache_source_mismatch)
+    val appleCatalogTokenMissing get() = AppText.get(R.string.backend_apple_catalog_token_missing)
+    val appleAccountTokenMissing get() = AppText.get(R.string.backend_apple_account_token_missing)
     val downloadFileTooLarge get() = AppText.get(R.string.backend_download_file_too_large)
     val appleAudioTrackEmpty get() = AppText.get(R.string.backend_apple_audio_track_empty)
     val appleCacheQualityChanged get() = AppText.get(R.string.backend_apple_cache_quality_changed)

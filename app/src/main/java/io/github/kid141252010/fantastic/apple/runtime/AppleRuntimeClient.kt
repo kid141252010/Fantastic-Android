@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.AppleOrigin
+import io.github.kid141252010.fantastic.data.BackendText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -54,8 +55,10 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     }
 
     private inner class CancellationTarget(val link: Link?, val requestId: String?, val epoch: Long, val generation: Long)
+    private data class TransportTrace(val musicTokenStage: Int, val developerTokenStage: Int, val catalogTokenSource: Int)
     private var activeLogin: LoginAttempt? = null
     private var traceLogin: LoginAttempt? = null
+    private var transportTrace: TransportTrace? = null
 
     private fun appendTraceLocked(stage: String, value: Int = 0) {
         if (!BuildConfig.DEBUG) return
@@ -88,6 +91,11 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
             appendLine("rpc_diagnostic=${traceLogin?.diagnostic ?: "none"}")
             appendLine("prompt_present=${if (pending == null) 0 else 1}")
             appendLine("prompt_kind=${pending?.kind?.wire ?: 0}")
+            transportTrace?.let {
+                appendLine("music_token_stage=${it.musicTokenStage}")
+                appendLine("developer_token_stage=${it.developerTokenStage}")
+                appendLine("catalog_token_source=${it.catalogTokenSource}")
+            }
             _loginTrace.value.forEach { appendLine("${it.stage}=${it.value}") }
         }
     }
@@ -420,11 +428,28 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         catch (_: Exception) { throw IllegalStateException("invalid_account_transport") }
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
+        val nativeDeveloper = json.optString("developerToken")
+        val fallbackDeveloper = if (nativeDeveloper.isBlank()) AppleCatalogToken.ensure().orEmpty() else ""
+        val developerToken = nativeDeveloper.ifBlank { fallbackDeveloper }
+        val catalogTokenSource = when {
+            nativeDeveloper.isNotBlank() -> 1
+            fallbackDeveloper.isNotBlank() -> 2
+            else -> 0
+        }
+        synchronized(lock) {
+            transportTrace = TransportTrace(json.optInt("musicTokenStage", 0),
+                json.optInt("developerTokenStage", 0), catalogTokenSource)
+        }
         AppleDeviceTransport(json.optString("accountId"), json.optString("storefront"),
-            json.optString("developerToken"), json.optString("musicUserToken"),
+            developerToken,
+            json.optString("musicUserToken"),
             session.epoch, session.generation, session.revision).also {
-            check(it.accountId == session.accountKey && it.storefront.isNotBlank() &&
-                it.developerToken.isNotBlank() && it.musicUserToken.isNotBlank()) { "missing_account_transport" }
+            // Catalogue requests use the developer token; the media-user-token is only
+            // needed for subscriber-scoped endpoints and playback licensing.
+            check(it.accountId == session.accountKey && it.storefront.isNotBlank()) {
+                "missing_account_transport"
+            }
+            check(it.developerToken.isNotBlank()) { BackendText.appleCatalogTokenMissing }
         }
     }
 

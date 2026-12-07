@@ -28,6 +28,7 @@ internal class AppleDeviceHttp(
 
     suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount): Reply {
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
+        val subscriber = catalog && url.encodedPath.startsWith("/v1/me/")
         val playback = url.host in PLAYBACK_HOSTS && url.encodedPath in PLAYBACK_PATHS
         require(url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() &&
             url.port == 443 && (catalog || playback)) { BackendText.appleCatalogPathInvalid }
@@ -37,10 +38,13 @@ internal class AppleDeviceHttp(
             val identity = runtime.transport(expectedSession)
             if (expectedAccount != null && identity.accountId != expectedAccount) throw IOException(BackendText.appleCacheSourceMismatch)
             runtime.requireCurrent(identity)
+            if ((playback || subscriber) && identity.musicUserToken.isBlank()) {
+                throw IOException(BackendText.appleAccountTokenMissing)
+            }
             val builder = Request.Builder().url(url)
                 .header("Authorization", "Bearer ${identity.developerToken}")
                 .header("Origin", "https://music.apple.com")
-            builder.header(when {
+            if (identity.musicUserToken.isNotBlank()) builder.header(when {
                 playback -> "X-Apple-Music-User-Token"
                 url.host == "api.music.apple.com" -> "Music-User-Token"
                 else -> "media-user-token"

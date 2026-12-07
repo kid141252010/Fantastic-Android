@@ -247,6 +247,8 @@ class AppleRuntimeService : Service() {
                     put("storefront", nativeState.getString("storefront"))
                     put("developerToken", nativeState.getString("developerToken"))
                     put("musicUserToken", nativeState.getString("musicUserToken"))
+                    put("developerTokenStage", nativeState.optInt("developerTokenStage", 0))
+                    put("musicTokenStage", nativeState.optInt("musicTokenStage", 0))
                 }.toString()
             }
         }

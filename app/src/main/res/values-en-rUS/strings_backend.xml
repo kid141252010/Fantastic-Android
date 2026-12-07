@@ -56,6 +56,8 @@
     <string name="backend_widevine_unavailable">This device has no Widevine support and cannot play this AAC-LC-only song</string>
     <string name="backend_atmos_unsupported">This device cannot decode Dolby Atmos</string>
     <string name="backend_apple_cache_source_mismatch">Apple cached audio does not match the requested country</string>
+    <string name="backend_apple_catalog_token_missing">Could not obtain an Apple Music catalog token. Check the network and try again.</string>
+    <string name="backend_apple_account_token_missing">The Apple account token is not ready. Sign in again in Settings and retry.</string>
     <string name="backend_download_file_too_large">Downloaded file is too large</string>
     <string name="backend_apple_audio_track_empty">Apple audio track is empty</string>
     <string name="backend_apple_cache_quality_changed">Apple cached audio quality has changed</string>
