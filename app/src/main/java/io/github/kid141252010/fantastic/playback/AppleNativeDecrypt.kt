@@ -19,6 +19,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -403,6 +404,8 @@ internal class AppleNativeDecrypt(
     private val rangeIdentities = mutableMapOf<HttpUrl, AppleRangeIdentity>()
     private val preparationId = UUID.randomUUID().toString()
     @Volatile private var segmentCache: AppleSegmentCache? = null
+    @Volatile private var loggedPrepare = false
+    @Volatile private var loggedDecrypt = false
 
     internal fun bindSegmentCache(cache: AppleSegmentCache) {
         val namespace = cache.namespace
@@ -442,6 +445,11 @@ internal class AppleNativeDecrypt(
             if (parse.optInt("code", -1) != 0) throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
             parse.optJSONObject("data")?.optString("masterUrl")?.takeIf(String::isNotBlank)
                 ?: throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
+        }
+        if (deviceSession != null && !loggedPrepare) {
+            loggedPrepare = true
+            PlaybackDebugDiagnostics.audio("Apple", adamId, wanted ?: profile.quality,
+                "authorize", "manifest-ready", businessCode = 1)
         }
         val variants: List<AppleVariant>
         val masterMediaUrl: HttpUrl?
@@ -714,12 +722,26 @@ internal class AppleNativeDecrypt(
             val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
             val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming)
             val bytes = if (encrypted) {
-                val adam = track.media.adamId
+                // Apple's first segment is under the shared prefetch key, exchanged with adamId 0.
+                val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
                 val uri = checkNotNull(segment.keyUri)
-                deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
-                    IntArray(samples.size) { samples[it].end - samples[it].start },
-                    Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+                try {
+                    deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
+                        IntArray(samples.size) { samples[it].end - samples[it].start },
+                        Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+                } catch (error: Exception) {
+                    if (error !is CancellationException) {
+                        PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                            "decrypt", "failed", businessCode = 2)
+                    }
+                    throw error
+                }
             } else fetched.bytes
+            if (encrypted && !loggedDecrypt) {
+                loggedDecrypt = true
+                PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                    "decrypt", "ready", businessCode = 2, bytes = bytes.size.toLong())
+            }
             for (sample in samples) track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
             return@supervisorScope AppleFetchedSegment(bytes,
                 fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))

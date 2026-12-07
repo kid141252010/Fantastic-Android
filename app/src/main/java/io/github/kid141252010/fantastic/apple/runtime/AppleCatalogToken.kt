@@ -14,7 +14,7 @@ import org.json.JSONObject
  * fail independently of the account session. Catalogue access needs only this public
  * token, so keep a small verified fallback in the app process.
  *
- * Method adapted from dstdoll/cadence `DevToken.kt` at 5830ab0 (MIT).
+ * Method adapted from dstdoll/cadence `DevToken.kt` at 5830ab0 (MIT; see assets/licenses/cadence.txt).
  */
 internal object AppleCatalogToken {
     private const val PAGE = "https://music.apple.com/us/browse"

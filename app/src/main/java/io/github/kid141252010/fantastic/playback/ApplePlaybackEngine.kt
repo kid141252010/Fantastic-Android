@@ -36,6 +36,7 @@ import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.reportedAudioDetails
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
@@ -203,6 +204,7 @@ internal class ApplePlaybackEngine(
     private var alacFocusDucked = false
     private var alacFocusEpoch = 0L
     private var loggedOutputSerial = -1L
+    private var loggedOutputStage = false
     private var pendingSeekLogGeneration: Int? = null
     private var pendingSeekStartedAtMs: Long? = null
     private val loggedSeekStages = mutableSetOf<String>()
@@ -269,6 +271,7 @@ internal class ApplePlaybackEngine(
         timelineInstalled = false
         pendingSeek = null
         loggedOutputSerial = -1L
+        loggedOutputStage = false
         pendingSeekLogGeneration = null
         pendingSeekStartedAtMs = null
         loggedSeekStages.clear()
@@ -372,7 +375,11 @@ internal class ApplePlaybackEngine(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        if (!closed && serial == requestSerial) publishError(error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed)
+                        if (!closed && serial == requestSerial) {
+                            PlaybackDebugDiagnostics.audio("Apple", selected.track.id, requestedQuality ?: activeProfile.quality,
+                                "authorize", "failed", businessCode = 1)
+                            publishError(error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed)
+                        }
                     }
                 }
             }
@@ -1165,6 +1172,11 @@ internal class ApplePlaybackEngine(
         if (_state.value.queueIndex != occurrence || _state.value.mediaId != "apple:${song.track.id}") return
         val run = alacRun?.takeIf { mode == "alac" && it.outputStarted && isCurrentAlac(it.serial, it.generation) }
         if (mode == "alac" && run == null) return
+        if (!loggedOutputStage) {
+            loggedOutputStage = true
+            PlaybackDebugDiagnostics.audio("Apple", song.track.id, requestedQuality ?: _state.value.quality ?: "",
+                "output", "started", businessCode = 3)
+        }
         if (mode == "download-media3") {
             val format = downloadedFormat ?: return
             val (label, details) = nativeAudioPresentation(format)
