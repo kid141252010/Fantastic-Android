@@ -30,6 +30,9 @@ android {
         require(privateAssets.resolve("apple-runtime/Certificates.pem").isFile) {
             "Private Apple runtime certificate bundle is missing"
         }
+        require(privateAssets.resolve("apple-runtime/client.json").isFile) {
+            "Private Apple runtime client profile is missing"
+        }
         sourceSets.getByName("debug").assets.srcDir(privateAssets)
     }
     // Optional private fonts exist only in this checkout; CI without them uses Android fonts.

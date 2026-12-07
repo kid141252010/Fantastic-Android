@@ -271,6 +271,7 @@
     <string name="settings_apple_runtime_invalidating">正在結束目前操作</string>
     <string name="settings_apple_runtime_account_key">帳號命名空間：%1$s</string>
     <string name="settings_apple_runtime_action_failed">操作未完成。請查看診斷碼後重試；不會自動同意任何原生對話框。</string>
+    <string name="settings_apple_runtime_action_unsupported">Apple 傳回的部分操作需要尚未接入的官方頁面，已停用對應按鈕；不會自動購買、重設帳號或同意條款。</string>
     <string name="settings_apple_runtime_error_response4">Apple 認證未完成（回應類型 4）。不能據此判定驗證碼有誤；下方顯示本次登入階段。</string>
     <string name="settings_apple_runtime_trace_title">最近一次 Apple 登入階段</string>
     <string name="settings_apple_runtime_trace_notice">僅在本機 Debug 記憶體保留最近 32 條固定階段及數值，不含帳號、密碼、驗證碼或原始回應。</string>

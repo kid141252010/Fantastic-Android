@@ -13,8 +13,9 @@ interface IAppleRuntimeCallback {
         long loginGeneration,
         String diagnostic
     );
-    void onChallenge(long id, String kind, String title, String message, in String[] choices,
-        long epoch, long generation);
+    void onChallenge(long id, int kind, String title, String message, in String[] labels,
+        in int[] keyboards, in boolean[] secure, in String[] values, in String[] choices,
+        in String[] actions, long epoch, long generation);
     void onChallengeClosed(long id, long epoch, long generation);
     void onLoginStage(String stage, int value, long epoch, long generation, String requestId);
 }

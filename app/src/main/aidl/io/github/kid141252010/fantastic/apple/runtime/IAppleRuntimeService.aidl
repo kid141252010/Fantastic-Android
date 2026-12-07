@@ -11,7 +11,8 @@ interface IAppleRuntimeService {
     String openLease(String consumer);
     void closeLease(String leaseId);
     String login(String username, String password, String requestId);
-    boolean answerChallenge(long id, String response);
+    boolean answerChallenge(long id, int selectedButton, in String[] values, boolean dismissed,
+        long epoch, long generation);
     void invalidateSession(long epoch, long generation);
     void cancelLoginRequest(String requestId);
     String accountTransport(long epoch, long generation, String accountKey);

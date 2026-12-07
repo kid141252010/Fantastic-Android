@@ -55,11 +55,13 @@ class AppleRuntimeService : Service() {
     }
 
     private val events = object : AppleNativeEvents {
-        override fun onChallenge(id: Long, kind: String, title: String, message: String, choices: Array<String>) {
+        override fun onChallenge(id: Long, kind: Int, title: String, message: String, labels: Array<String>,
+            keyboards: IntArray, secure: BooleanArray, values: Array<String>, choices: Array<String>, actions: Array<String>) {
             synchronized(lock) {
                 val g = activeOperationGeneration.get()
                 if (g == 0L || g != generation.get() || destroyed.get()) return
-                val next = AppleRuntimeChallenge(id, kind, title, message, choices.toList(), epoch.get(), g)
+                val next = AppleRuntimeChallenge.fromWire(id, kind, title, message, labels, keyboards,
+                    secure, values, choices, actions, epoch.get(), g)
                 challenge = next
                 publish(state.copy(login = if (authenticating.get() == g) AppleLoginState.Challenge
                     else state.login, loginGeneration = g))
@@ -161,22 +163,23 @@ class AppleRuntimeService : Service() {
             }
         }
 
-        override fun answerChallenge(id: Long, response: String?): Boolean {
+        override fun answerChallenge(id: Long, selectedButton: Int, values: Array<out String>?, dismissed: Boolean,
+            expectedEpoch: Long, expectedGeneration: Long): Boolean {
             checkCaller()
-            requireNotNull(response)
-            val pending = synchronized(lock) { challenge } ?: return false
-            if (pending.id != id || pending.loginGeneration != generation.get() || !loaded) return false
-            if (pending.kind == "verification" &&
-                (response.length != 6 || response.any { it !in '0'..'9' })) return false
-            val answered = AppleRuntimeNative.answerChallenge(id, response)
-            if (answered) synchronized(lock) {
-                if (challenge == pending && generation.get() == pending.loginGeneration) {
+            requireNotNull(values)
+            synchronized(lock) {
+                val pending = challenge ?: return false
+                if (!loaded || pending.id != id || pending.runtimeEpoch != expectedEpoch ||
+                    pending.loginGeneration != expectedGeneration || epoch.get() != expectedEpoch ||
+                    generation.get() != expectedGeneration || !pending.accepts(selectedButton, values.asList(), dismissed)) return false
+                val answered = AppleRuntimeNative.answerChallenge(id, selectedButton, values, dismissed)
+                if (answered && challenge === pending) {
                     challenge = null
                     if (authenticating.get() == pending.loginGeneration && state.login == AppleLoginState.Challenge)
                         publish(state.copy(login = AppleLoginState.Authenticating))
                 }
+                return answered
             }
-            return answered
         }
 
         override fun invalidateSession(expectedEpoch: Long, expectedGeneration: Long) {
@@ -373,11 +376,22 @@ class AppleRuntimeService : Service() {
             check(pending.renameTo(idFile))
         }
         check(deviceId.isNotBlank())
-        val locale = Locale.getDefault()
+        val locale = this.resources.configuration.locales[0] ?: Locale.getDefault()
+        var language = locale.toLanguageTag()
+        if ('_' in language) {
+            language = language.replace('_', '-').let {
+                when (it.lowercase(Locale.ROOT)) {
+                    "zh-cn" -> "zh-Hans"
+                    "zh-tw", "zh-hk" -> "zh-Hant"
+                    else -> it
+                }
+            }
+        }
+        val profile = assets.open("apple-runtime/client.json").bufferedReader().use { JSONObject(it.readText()) }
         val result = nativeCall(g) {
             AppleRuntimeNative.initialize(account.absolutePath, resources.absolutePath, deviceId, arrayOf(
-                packageName, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(), "Android",
-                Build.VERSION.RELEASE, Build.MODEL, Build.DISPLAY, locale.toLanguageTag(), locale.language, deviceId,
+                Build.VERSION.RELEASE, Build.MODEL, Build.DISPLAY, locale.toLanguageTag(), language,
+                profile.getString("versionIdentifier"), profile.getString("buildVersion"),
             ), events)
         }
         initialized = true
@@ -535,8 +549,11 @@ class AppleRuntimeService : Service() {
 
     private fun sendChallenge(callback: IAppleRuntimeCallback, value: AppleRuntimeChallenge) {
         if (value.loginGeneration != generation.get()) return
-        try { callback.onChallenge(value.id, value.kind, value.title, value.message,
-            value.choices.toTypedArray(), value.runtimeEpoch, value.loginGeneration) }
+        try { callback.onChallenge(value.id, value.kind.wire, value.title, value.message,
+            value.fields.map { it.label }.toTypedArray(), value.fields.map { it.keyboardType }.toIntArray(),
+            BooleanArray(value.fields.size) { value.fields[it].secure }, value.fields.map { it.initialValue }.toTypedArray(),
+            value.buttons.map { it.title }.toTypedArray(), value.buttons.map { it.action }.toTypedArray(),
+            value.runtimeEpoch, value.loginGeneration) }
         catch (_: RemoteException) { callbacks.unregister(callback) }
     }
 }

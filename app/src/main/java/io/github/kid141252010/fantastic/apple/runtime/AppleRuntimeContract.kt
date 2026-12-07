@@ -88,37 +88,66 @@ internal data class AppleRuntimeSnapshot(
     }
 }
 
-internal data class AppleRuntimeChallenge(
+internal enum class AppleChallengeKind(val wire: Int) {
+    Credentials(1), Verification(2), Protocol(3);
+}
+
+/** Ephemeral form contents: never log, serialize to preferences, or use saveable UI state. */
+internal class AppleChallengeField(
+    val label: String,
+    val keyboardType: Int,
+    val secure: Boolean,
+    val initialValue: String,
+)
+
+internal class AppleChallengeButton(val title: String, val action: String) {
+    val supported: Boolean get() = action == "native"
+}
+
+internal class AppleRuntimeChallenge private constructor(
     val id: Long,
-    val kind: String,
+    val kind: AppleChallengeKind,
     val title: String,
     val message: String,
-    val choices: List<String>,
+    val fields: List<AppleChallengeField>,
+    val buttons: List<AppleChallengeButton>,
     val runtimeEpoch: Long,
     val loginGeneration: Long,
-)
+) {
+    fun accepts(selectedButton: Int, values: List<String>, dismissed: Boolean): Boolean {
+        if (dismissed) return selectedButton == -1 && values.isEmpty()
+        if (selectedButton !in buttons.indices || !buttons[selectedButton].supported || values.size != fields.size) return false
+        return when (kind) {
+            AppleChallengeKind.Credentials -> selectedButton == 0 && values[0].isNotBlank() && values[1].isNotEmpty()
+            AppleChallengeKind.Verification -> selectedButton == 0 && values[0].length == 6 && values[0].all { it in '0'..'9' }
+            AppleChallengeKind.Protocol -> true
+        }
+    }
+
+    companion object {
+        fun fromWire(id: Long, kind: Int, title: String, message: String,
+            labels: Array<out String>, keyboards: IntArray, secure: BooleanArray, values: Array<out String>,
+            choices: Array<out String>, actions: Array<out String>, epoch: Long, generation: Long): AppleRuntimeChallenge {
+            val formKind = requireNotNull(AppleChallengeKind.entries.firstOrNull { it.wire == kind })
+            require(id > 0 && labels.size == keyboards.size && labels.size == secure.size && labels.size == values.size)
+            require(choices.size == actions.size)
+            require(formKind != AppleChallengeKind.Credentials || (labels.size == 2 && choices.size == 2))
+            require(formKind != AppleChallengeKind.Verification || (labels.size == 1 && choices.size == 2))
+            return AppleRuntimeChallenge(id, formKind, title, message,
+                labels.indices.map { AppleChallengeField(labels[it], keyboards[it], secure[it], values[it]) },
+                choices.indices.map { AppleChallengeButton(choices[it], actions[it]) }, epoch, generation)
+        }
+    }
+}
 
 /** Fixed vocabulary only; never accepts native messages or challenge contents. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "login_begin", "credentials_callback" -> value == 0
     "needs_code", "credentials_sent", "auth_error_present", "existing_account_flow", "ca_bundle_configured" -> value == 0 || value == 1
-    "challenge_opened", "challenge_submitted" -> value in 0..3
+    "challenge_opened", "challenge_submitted" -> value in 1..3
     "auth_response_type", "auth_error_code" -> true
-    "native_login_revision" -> value == 6
+    "native_login_revision" -> value == 7
     "credentials_match" -> value in 0..3
-    "protocol_reads", "auth_responses", "transport_reads" -> value in 0..255
-    "response_kind" -> value in 1..3
-    "http_status", "transport_http_status" -> value == 0 || value in 100..599
-    "response_content_type" -> value in 0..4 || value == 9
-    "response_body_kind", "response_body_bucket", "transport_body_bucket" -> value in 0..5
-    "machine_header_mask" -> value in 0..127
-    "protocol_present", "response_observation_failed", "response_body_present", "response_scope",
-    "transport_observation_failed" -> value == 0 || value == 1
-    "protocol_shape" -> value in 0..15
-    "protocol_failure_type", "protocol_error_code" -> true
-    "transport_kind" -> value in 0..3
-    "transport_result" -> value in 0..999
-    "transport_info_mask" -> value in 0..7
     else -> false
 }
 
@@ -128,7 +157,7 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_auth_rejected", "apple_auth_flow_unavailable", "apple_login_cancelled",
     "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",
     "apple_login_in_progress", "apple_login_superseded", "apple_device_source_required",
-    "apple_login_service_unavailable",
+    "apple_login_service_unavailable", "apple_auth_action_unsupported",
 )
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
@@ -184,7 +213,8 @@ internal fun safeRuntimeDiagnostic(value: String): String =
     value.takeIf { it.matches(Regex("[a-z][a-z0-9_-]{0,95}")) } ?: "native_operation_failed"
 
 internal interface AppleNativeEvents {
-    fun onChallenge(id: Long, kind: String, title: String, message: String, choices: Array<String>)
+    fun onChallenge(id: Long, kind: Int, title: String, message: String, labels: Array<String>,
+        keyboards: IntArray, secure: BooleanArray, values: Array<String>, choices: Array<String>, actions: Array<String>)
     fun onLoginStage(stage: String, value: Int)
 }
 
@@ -193,7 +223,7 @@ internal object AppleRuntimeNative {
 
     external fun initialize(stateDir: String, resourceDir: String, deviceId: String, deviceInfo: Array<String>, events: AppleNativeEvents): String
     external fun login(username: String, password: String): String
-    external fun answerChallenge(id: Long, response: String): Boolean
+    external fun answerChallenge(id: Long, selectedButton: Int, values: Array<out String>, dismissed: Boolean): Boolean
     external fun cancel()
     external fun snapshot(includeTransport: Boolean): String
     external fun logout(): String

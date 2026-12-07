@@ -87,14 +87,7 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
             appendLine("diagnostic=${current.diagnostic?.let(::safeRuntimeDiagnostic) ?: "none"}")
             appendLine("rpc_diagnostic=${traceLogin?.diagnostic ?: "none"}")
             appendLine("prompt_present=${if (pending == null) 0 else 1}")
-            val kind = when (pending?.kind) {
-                null -> 0
-                "password" -> 1
-                "verification" -> 2
-                "dialog" -> 3
-                else -> 4
-            }
-            appendLine("prompt_kind=$kind")
+            appendLine("prompt_kind=${pending?.kind?.wire ?: 0}")
             _loginTrace.value.forEach { appendLine("${it.stage}=${it.value}") }
         }
     }
@@ -118,8 +111,9 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     runtimeEpoch, loginGeneration, diagnostic?.let(::safeRuntimeDiagnostic)))
             }
 
-            override fun onChallenge(id: Long, kind: String?, title: String?, message: String?,
-                choices: Array<out String>?, epoch: Long, generation: Long) {
+            override fun onChallenge(id: Long, kind: Int, title: String?, message: String?, labels: Array<out String>?,
+                keyboards: IntArray?, secure: BooleanArray?, values: Array<out String>?, choices: Array<out String>?,
+                actions: Array<out String>?, epoch: Long, generation: Long) {
                 synchronized(lock) {
                     if (connection !== this@RuntimeConnection || closed) return
                     val current = _state.value
@@ -129,8 +123,9 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                         scope.launch { runCatching { target?.api?.invalidateSession(epoch, generation) } }
                         return
                     }
-                    _challenge.value = AppleRuntimeChallenge(id, kind.orEmpty(), title.orEmpty(),
-                        message.orEmpty(), choices?.toList().orEmpty(), epoch, generation)
+                    _challenge.value = AppleRuntimeChallenge.fromWire(id, kind, title.orEmpty(), message.orEmpty(),
+                        requireNotNull(labels), requireNotNull(keyboards), requireNotNull(secure), requireNotNull(values),
+                        requireNotNull(choices), requireNotNull(actions), epoch, generation)
                 }
             }
 
@@ -326,14 +321,16 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         }
     }
 
-    suspend fun answerChallenge(pending: AppleRuntimeChallenge, response: String): Boolean = withRemote { link ->
+    suspend fun answerChallenge(pending: AppleRuntimeChallenge, selectedButton: Int, values: List<String>,
+        dismissed: Boolean = false): Boolean = withRemote { link ->
         val owned = synchronized(lock) {
             !closed && connection === link.owner && _challenge.value == pending &&
                 _state.value.runtimeEpoch == pending.runtimeEpoch &&
                 _state.value.loginGeneration == pending.loginGeneration
         }
-        if (!owned) return@withRemote false
-        val result = link.api.answerChallenge(pending.id, response)
+        if (!owned || !pending.accepts(selectedButton, values, dismissed)) return@withRemote false
+        val result = link.api.answerChallenge(pending.id, selectedButton, values.toTypedArray(), dismissed,
+            pending.runtimeEpoch, pending.loginGeneration)
         if (result) synchronized(lock) {
             if (!closed && connection === link.owner && _challenge.value == pending)
                 _challenge.value = null

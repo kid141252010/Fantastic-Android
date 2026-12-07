@@ -276,11 +276,8 @@
     <string name="settings_apple_runtime_action_progress">Waiting for the on-device runtime…</string>
     <string name="settings_apple_runtime_challenge_origin">Confirmation request from Apple</string>
     <string name="settings_apple_runtime_dialog_notice">These choices are part of Apple’s sign-in flow, not an in-app account picker. Read the Apple-provided explanation above before choosing whether to continue.</string>
-    <string name="settings_apple_runtime_password_prompt">Enter the password requested by Apple. It is used for this verification only and is not saved.</string>
-    <string name="settings_apple_runtime_verification_prompt">Enter the verification code requested by Apple. It is used for this verification only and is not saved.</string>
-    <string name="settings_apple_runtime_text_prompt">Enter the response requested by Apple. It is used for this verification only and is not saved.</string>
+    <string name="settings_apple_runtime_action_unsupported">Some Apple actions require an official page that is not supported here. Those buttons are disabled; purchases, account resets and terms are never approved automatically.</string>
     <string name="settings_apple_runtime_verification">Verification code</string>
-    <string name="settings_apple_runtime_dialog_choice">Option %1$d: %2$s</string>
     <string name="settings_apple_runtime_error_rejected">Apple did not accept this sign-in. Check the account details and complete any requested verification.</string>
     <string name="settings_apple_runtime_error_unavailable">The Apple sign-in flow could not start. Retry or check the on-device runtime status.</string>
     <string name="settings_apple_runtime_error_cancelled">Sign-in was cancelled.</string>

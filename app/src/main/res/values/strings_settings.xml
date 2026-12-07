@@ -275,11 +275,8 @@
     <string name="settings_apple_runtime_action_progress">正在等待本机运行时响应…</string>
     <string name="settings_apple_runtime_challenge_origin">Apple 返回的确认请求</string>
     <string name="settings_apple_runtime_dialog_notice">这是 Apple 登录流程中的确认选项，不是应用内账号选择器。请先阅读上方 Apple 提供的说明，再选择是否继续。</string>
-    <string name="settings_apple_runtime_password_prompt">请输入 Apple 要求的密码。输入内容仅用于本次验证，不会保存。</string>
-    <string name="settings_apple_runtime_verification_prompt">请输入 Apple 要求的验证码。输入内容仅用于本次验证，不会保存。</string>
-    <string name="settings_apple_runtime_text_prompt">请输入 Apple 要求的回复。输入内容仅用于本次验证，不会保存。</string>
+    <string name="settings_apple_runtime_action_unsupported">Apple 返回的部分操作需要尚未接入的官方页面，已禁用对应按钮；不会自动购买、重置账号或同意条款。</string>
     <string name="settings_apple_runtime_verification">验证码</string>
-    <string name="settings_apple_runtime_dialog_choice">选项 %1$d：%2$s</string>
     <string name="settings_apple_runtime_error_rejected">Apple 未接受这次登录。请确认账号信息并按提示完成账号验证。</string>
     <string name="settings_apple_runtime_error_unavailable">无法启动 Apple 登录流程。请重试或检查本机运行时状态。</string>
     <string name="settings_apple_runtime_error_cancelled">登录已取消。</string>

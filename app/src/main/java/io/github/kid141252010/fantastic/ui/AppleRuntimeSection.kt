@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.apple.runtime.AppleChallengeKind
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
@@ -221,94 +224,76 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
         }
     }
     challenge?.let { pending ->
-        var response by remember(pending.id, pending.runtimeEpoch, pending.loginGeneration) { mutableStateOf("") }
-        var answering by remember(pending.id, pending.runtimeEpoch, pending.loginGeneration) { mutableStateOf(false) }
-        val kind = pending.kind.lowercase().substringAfterLast('.')
-        val isPassword = kind == "password"
-        val isVerification = kind == "verification"
-        val isDialog = kind == "dialog" || pending.choices.isNotEmpty()
-        val validVerification = response.length == 6 && response.all { it in '0'..'9' }
-        fun answer(value: String) {
-            if (answering) return
-            if (isVerification && (value.length != 6 || value.any { it !in '0'..'9' })) return
+        var values by remember(pending) { mutableStateOf(pending.fields.map { it.initialValue }) }
+        var answering by remember(pending) { mutableStateOf(false) }
+        val isVerification = pending.kind == AppleChallengeKind.Verification
+        val isProtocol = pending.kind == AppleChallengeKind.Protocol
+        fun answer(selectedButton: Int, dismissed: Boolean = false) {
+            if (answering || runtime.challenge.value !== pending) return
+            val submitted = if (dismissed) emptyList() else values
+            if (!pending.accepts(selectedButton, submitted, dismissed)) return
             answering = true
-            response = ""
+            values = pending.fields.map { "" }
             scope.launch {
                 try {
-                    if (!runtime.answerChallenge(pending, value) && runtime.challenge.value == pending) failed = true
+                    if (!runtime.answerChallenge(pending, selectedButton, submitted, dismissed) && runtime.challenge.value === pending)
+                        failed = true
                 }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { failed = true }
                 finally { answering = false }
             }
         }
-        fun cancel() {
-            if (runtime.challenge.value != pending) return
-            response = ""
-            scope.launch {
-                try { runtime.cancelLogin() }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { failed = true }
-            }
-        }
-        AlertDialog(onDismissRequest = { cancel() },
+        AlertDialog(onDismissRequest = { answer(-1, dismissed = true) },
             title = { Column {
                 Text(pending.title.ifBlank { AppText.get(R.string.settings_apple_runtime_challenge) })
                 Text(AppText.get(R.string.settings_apple_runtime_challenge_origin),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             } },
-            text = { Column {
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (pending.message.isNotBlank()) Text(pending.message)
-                if (isDialog) {
-                    Text(AppText.get(R.string.settings_apple_runtime_dialog_notice),
-                        modifier = Modifier.padding(top = 8.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                } else {
-                    Text(AppText.get(when {
-                        isPassword -> R.string.settings_apple_runtime_password_prompt
-                        isVerification -> R.string.settings_apple_runtime_verification_prompt
-                        else -> R.string.settings_apple_runtime_text_prompt
-                    }), modifier = Modifier.padding(top = 8.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(value = response, onValueChange = { response = it },
-                        singleLine = true, enabled = !answering,
-                        isError = isVerification && response.isNotEmpty() && !validVerification,
-                        label = { Text(AppText.get(when {
-                            isPassword -> R.string.settings_apple_runtime_password
-                            isVerification -> R.string.settings_apple_runtime_verification
-                            else -> R.string.settings_apple_runtime_response
-                        })) },
-                        visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-                        keyboardOptions = KeyboardOptions(keyboardType = when {
-                            isVerification -> KeyboardType.Number
-                            else -> KeyboardType.Text
+                if (isProtocol) Text(AppText.get(R.string.settings_apple_runtime_dialog_notice),
+                    modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+                pending.fields.forEachIndexed { index, field ->
+                    val invalidCode = isVerification && values[index].isNotEmpty() &&
+                        (values[index].length != 6 || values[index].any { it !in '0'..'9' })
+                    val fallbackLabel = when {
+                        isVerification -> R.string.settings_apple_runtime_verification
+                        pending.kind == AppleChallengeKind.Credentials && index == 0 -> R.string.settings_apple_runtime_username
+                        pending.kind == AppleChallengeKind.Credentials -> R.string.settings_apple_runtime_password
+                        else -> R.string.settings_apple_runtime_response
+                    }
+                    OutlinedTextField(value = values[index], onValueChange = { updated ->
+                        values = values.mapIndexed { position, value -> if (position == index) updated else value }
+                    }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !answering,
+                        isError = invalidCode, label = { Text(field.label.ifBlank { AppText.get(fallbackLabel) }) },
+                        visualTransformation = if (field.secure) PasswordVisualTransformation()
+                            else androidx.compose.ui.text.input.VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(keyboardType = when (field.keyboardType) {
+                            1 -> KeyboardType.Email
+                            2 -> if (field.secure) KeyboardType.NumberPassword else KeyboardType.Number
+                            else -> if (field.secure) KeyboardType.Password else KeyboardType.Text
                         }))
-                    if (isVerification && response.isNotEmpty() && !validVerification)
-                        Text(AppText.get(R.string.settings_apple_runtime_code_six_digits),
-                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (invalidCode) Text(AppText.get(R.string.settings_apple_runtime_code_six_digits),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                if (answering) {
-                    Text(AppText.get(R.string.settings_apple_runtime_action_progress),
-                        modifier = Modifier.padding(top = 8.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+                if (pending.buttons.any { !it.supported })
+                    Text(AppText.get(R.string.settings_apple_runtime_action_unsupported), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                if (answering) LinearProgressIndicator(Modifier.fillMaxWidth())
             } },
             confirmButton = { Column {
-                if (isDialog) {
-                    pending.choices.forEachIndexed { index, choice ->
-                        TextButton(enabled = !answering, onClick = { answer(index.toString()) }) {
-                            Text(AppText.get(R.string.settings_apple_runtime_dialog_choice, index + 1, choice))
-                        }
-                    }
-                } else {
-                    TextButton(enabled = !answering && (if (isVerification) validVerification else response.isNotBlank()), onClick = { answer(response) }) {
-                        Text(AppText.get(R.string.settings_apple_runtime_submit))
-                    }
+                pending.buttons.forEachIndexed { index, button ->
+                    if (isProtocol || index == 0) TextButton(
+                        enabled = !answering && pending.accepts(index, values, dismissed = false),
+                        onClick = { answer(index) },
+                    ) { Text(button.title.ifBlank { AppText.get(R.string.settings_apple_runtime_submit) }) }
                 }
             } },
-            dismissButton = { TextButton(onClick = { cancel() }) {
-                Text(AppText.get(R.string.settings_apple_runtime_cancel))
+            dismissButton = { TextButton(enabled = !answering, onClick = { answer(-1, dismissed = true) }) {
+                Text(if (!isProtocol) pending.buttons[1].title.ifBlank { AppText.get(R.string.settings_apple_runtime_cancel) }
+                    else AppText.get(R.string.settings_apple_runtime_cancel))
             } })
     }
 }
