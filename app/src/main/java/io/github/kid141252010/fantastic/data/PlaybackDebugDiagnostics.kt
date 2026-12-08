@@ -127,6 +127,18 @@ internal object PlaybackDebugDiagnostics {
         android.util.Log.d("FantasticPlayback", entry)
     }
 
+    /** kind 1 is an observed HTTP exchange; kind 2 is a local verification, never a synthetic status. */
+    @Synchronized
+    fun appleMedia(kind: Int, stage: Int, point: Int, httpStatus: Int, host: String = "") {
+        if (!BuildConfig.DEBUG) return
+        val entry = buildString {
+            append("AUDIO source=Apple stage=media kind=$kind location=$stage point=$point http=$httpStatus")
+            field("host", host.lowercase(Locale.ROOT).takeIf { safeHost.matches(it) })
+        }
+        add(entry)
+        android.util.Log.d("FantasticPlayback", entry)
+    }
+
 
     @Synchronized
     fun clear() {

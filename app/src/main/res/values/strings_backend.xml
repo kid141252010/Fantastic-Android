@@ -52,6 +52,7 @@
     <string name="backend_apple_segment_length_mismatch">Apple 分片长度不符</string>
     <string name="backend_apple_playlist_failed_http">Apple 播放列表获取失败：HTTP %1$d</string>
     <string name="backend_apple_segment_failed_http">Apple 分片获取失败：HTTP %1$d</string>
+    <string name="backend_apple_local_verification_failed">Apple 本地媒体校验失败（校验点 %1$d），并非服务器返回 HTTP 错误</string>
     <string name="backend_apple_decrypt_failed_http">Apple 解密模板获取失败：HTTP %1$d</string>
     <string name="backend_apple_track_id_invalid">Apple 曲目 ID 无效</string>
     <string name="backend_widevine_unavailable">该设备没有 Widevine，不能播放这首仅 AAC-LC 的歌曲</string>

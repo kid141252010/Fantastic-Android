@@ -42,56 +42,71 @@ internal class AppleNativeExporter(
             val key = PlaybackCacheKey.device(session.accountKey, request.storefront, request.track.id)
                 ?: throw IOException(BackendText.applePlaybackSourceInvalid)
             if (request.appleKey != null && request.appleKey != key) throw IOException(BackendText.appleCacheSourceMismatch)
-            val decrypt = AppleNativeDecrypt(context, appleMediaClient, session)
+            var decrypt = AppleNativeDecrypt(context, appleMediaClient, session)
             val profile = applePlaybackProfile(context, prefs).copy(quality = request.quality, spatial = "off")
             // Playback permission is not offline permission. Never fall back to the Server transport.
-            val track = decrypt.prepare(request.track.id, request.quality, profile,
+            var track = decrypt.prepare(request.track.id, request.quality, profile,
                 request.appleSegmentPriority, download = true)
-            runtime.requireCurrent(session)
-            if (request.appleGroup != null && request.appleGroup != track.variant.groupId ||
-                request.appleCodecs != null && request.appleCodecs != track.variant.codecs) {
-                throw IOException(BackendText.appleCacheQualityChanged)
-            }
-            if (track.media.totalBytes <= 0 || track.media.totalBytes > request.maxBytes) {
-                throw IOException(BackendText.downloadFileTooLarge)
-            }
-            target.parentFile?.mkdirs()
-            val resource = decrypt.verifiedRangeIdentity(track)
-            val identity = resource?.let { fingerprint(key, track, it) }
-            AppleMp4Download(target, track.initBytes, identity, request.maxBytes,
-                track.media.segments.size, reserve).use { output ->
-                progress(output.nextSegment * 99 / track.media.segments.size)
-                // A fully committed retry needs neither another license nor another sample decrypt.
-                if (track.variant.widevine && output.nextSegment < track.media.segments.size) {
-                    drm = openWidevine(track, session)
-                }
-                supervisorScope {
-                    val window = AppleSegmentWindow(decrypt, track, this, request.appleSegmentPriority)
-                    try {
-                        while (output.nextSegment < track.media.segments.size) {
-                            currentCoroutineContext().ensureActive()
-                            val raw = window.read(output.nextSegment)
-                            runtime.requireCurrent(session)
-                            output.append(raw, drm?.let { crypto -> { bytes, offset, size, iv ->
-                                crypto.decrypt(bytes, offset, size, iv)
-                            } })
-                            progress(output.nextSegment * 99 / track.media.segments.size)
+            var completed: AudioFileInfo? = null
+            while (completed == null) {
+                try {
+                    runtime.requireCurrent(session)
+                    if (request.appleGroup != null && request.appleGroup != track.variant.groupId ||
+                        request.appleCodecs != null && request.appleCodecs != track.variant.codecs) {
+                        throw IOException(BackendText.appleCacheQualityChanged)
+                    }
+                    if (track.media.totalBytes <= 0 || track.media.totalBytes > request.maxBytes) {
+                        throw IOException(BackendText.downloadFileTooLarge)
+                    }
+                    target.parentFile?.mkdirs()
+                    val resource = decrypt.verifiedRangeIdentity(track)
+                    val identity = resource?.let { fingerprint(key, track, it) }
+                    completed = AppleMp4Download(target, track.initBytes, identity, request.maxBytes,
+                        track.media.segments.size, reserve).use { output ->
+                        progress(output.nextSegment * 99 / track.media.segments.size)
+                        // A fully committed retry needs neither another license nor another sample decrypt.
+                        if (track.variant.widevine && output.nextSegment < track.media.segments.size) {
+                            drm = openWidevine(track, session)
                         }
-                    } finally { window.close() }
+                        supervisorScope {
+                            val window = AppleSegmentWindow(decrypt, track, this, request.appleSegmentPriority)
+                            try {
+                                while (output.nextSegment < track.media.segments.size) {
+                                    currentCoroutineContext().ensureActive()
+                                    val raw = window.read(output.nextSegment)
+                                    runtime.requireCurrent(session)
+                                    output.append(raw, drm?.let { crypto -> { bytes, offset, size, iv ->
+                                        crypto.decrypt(bytes, offset, size, iv)
+                                    } })
+                                    progress(output.nextSegment * 99 / track.media.segments.size)
+                                }
+                            } finally { window.close() }
+                        }
+                        runtime.requireCurrent(session)
+                        val duration = output.finish()
+                        val expected = maxOf(request.track.durationMs, request.expectedDurationMs)
+                        if (duration <= 0L) throw IOException(BackendText.appleAudioTrackEmpty)
+                        if (expected > 10_000L && duration + 5_000L < expected) throw IOException(BackendText.previewOnly)
+                        progress(100)
+                        AudioFileInfo(target.length(), duration, "audio/mp4", track.variant.sampleRate.takeIf { it > 0 }, track.variant.audioQuality)
+                    }
+                } catch (error: IOException) {
+                    // An automatic cache export is pinned to its original rendition; never publish another one under that identity.
+                    if (request.appleGroup != null || request.appleCodecs != null || !decrypt.canFallBack(track, error)) throw error
+                    drm?.close()
+                    drm = null
+                    val replacement = decrypt.fallBack(track, error, request.appleSegmentPriority)
+                    decrypt = replacement.first
+                    track = replacement.second
                 }
-                runtime.requireCurrent(session)
-                val duration = output.finish()
-                val expected = maxOf(request.track.durationMs, request.expectedDurationMs)
-                if (duration <= 0L) throw IOException(BackendText.appleAudioTrackEmpty)
-                if (expected > 10_000L && duration + 5_000L < expected) throw IOException(BackendText.previewOnly)
-                progress(100)
-                AudioFileInfo(target.length(), duration, "audio/mp4", track.variant.sampleRate.takeIf { it > 0 }, track.variant.audioQuality)
             }
+            completed
         } catch (error: IOException) {
             // These public resolver failures identify an expired/refused resource, not a disk or mux failure.
-            if (listOf(401, 403, 404, 410).any {
-                error.message == BackendText.applePlaylistFailed(it) || error.message == BackendText.appleSegmentFailed(it)
-            }) authorization?.let { runtime.forgetManifest(request.track.id, true, it) }
+            if (error is AppleMediaHttpFailure && error.status in listOf(401, 403, 404, 410)) {
+                authorization?.let { runtime.forgetManifest(request.track.id, true, it) }
+            }
+            if (error is AppleLocalVerificationFailure) throw IOException(BackendText.appleLocalVerificationFailed(error.point.code), error)
             throw error
         } finally {
             try { drm?.close() } finally { runtime.releaseLease(lease) }

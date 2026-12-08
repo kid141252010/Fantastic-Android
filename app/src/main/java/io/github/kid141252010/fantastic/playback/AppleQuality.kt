@@ -90,21 +90,24 @@ internal fun AppleVariant.isPreferredQuality(requested: String, spatial: String)
 
 internal enum class AppleQualityReason(val code: Int) {
     None(0), ManifestMissing(1), HttpMissing(2), HttpUnavailable(3), FormatUnavailable(4),
-    Authentication(5), Network(6), Other(7),
+    Authentication(5), Network(6), Other(7), LocalVerification(8),
 }
 
-internal class AppleMediaHttpFailure(val status: Int, message: String) : IOException(message)
+internal class AppleMediaHttpFailure(val status: Int, message: String,
+    val stage: AppleMediaStage = AppleMediaStage.Unknown, val host: String = "") : IOException(message)
 internal class AppleQualityUnavailable(val reason: AppleQualityReason, message: String) : IOException(message)
 internal class AppleQualityExhausted(val requested: String, val attempts: Int, val reason: AppleQualityReason, message: String) : IOException(message)
 
 /** Only real HTTP status codes are eligible; never infer availability from localized exception text. */
-internal fun appleMediaText(status: Int, body: String, failureMessage: (Int) -> String): String {
-    if (status !in 200..299) throw AppleMediaHttpFailure(status, failureMessage(status))
+internal fun appleMediaText(status: Int, body: String, stage: AppleMediaStage = AppleMediaStage.Unknown,
+    host: String = "", failureMessage: (Int) -> String): String {
+    if (status !in 200..299) throw AppleMediaHttpFailure(status, failureMessage(status), stage, host)
     return body
 }
 
 internal fun IOException.appleQualityReason(): AppleQualityReason = when (this) {
     is AppleQualityUnavailable -> reason
+    is AppleLocalVerificationFailure -> AppleQualityReason.LocalVerification
     is AppleMediaHttpFailure -> when (status) {
         404, 410 -> AppleQualityReason.HttpMissing
         502 -> AppleQualityReason.HttpUnavailable
@@ -118,6 +121,7 @@ internal fun IOException.appleQualityReason(): AppleQualityReason = when (this) 
 
 internal fun IOException.appleQualityCanFallBack(): Boolean = when (this) {
     is AppleQualityUnavailable -> reason == AppleQualityReason.FormatUnavailable
+    is AppleLocalVerificationFailure -> true
     is AppleMediaHttpFailure -> status == 404 || status == 410 || status == 502
     else -> false
 }
@@ -142,36 +146,76 @@ internal suspend fun <T> resolveAppleQuality(
     exhaustedMessage: String,
     report: (AppleQualityDiagnostic) -> Unit = {},
     prepare: suspend (AppleVariant) -> T,
-): T {
-    val chain = appleQualityChain(requested, spatial)
-    val visited = HashSet<String>()
-    var reason = AppleQualityReason.None
-    var attempts = 0
-    val comparator = compareBy<AppleVariant> { if (it.isAlac) it.sampleRate.toLong() * 100 + it.bitDepth else it.bandwidth }
-    for ((index, tier) in chain.withIndex()) {
-        currentCoroutineContext().ensureActive()
-        val candidate = variants.asSequence().filter { it.matchesQuality(tier) && it.url != null && it.url !in visited }
-            .maxWithOrNull(comparator)
-        if (candidate == null) {
-            reason = AppleQualityReason.ManifestMissing
-            report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, 1))
-            continue
-        }
-        visited.add(checkNotNull(candidate.url))
-        attempts++
-        report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, 2))
-        try {
-            val result = prepare(candidate)
-            currentCoroutineContext().ensureActive()
-            report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), appleQualityCode(candidate.qualityTier), index, reason.code, 3))
-            return result
-        } catch (error: IOException) {
-            reason = error.appleQualityReason()
-            val fallback = error.appleQualityCanFallBack()
-            report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, if (fallback) 4 else 5))
-            if (!fallback) throw error
-        }
+): T = AppleQualitySelection(variants, requested, spatial, exhaustedMessage, report).resolve(prepare)
+
+/** Retained by one preparation only, so failures after selection still continue the same finite chain. */
+internal class AppleQualitySelection(
+    private val variants: List<AppleVariant>,
+    private val requested: String,
+    spatial: String,
+    private val exhaustedMessage: String,
+    private val report: (AppleQualityDiagnostic) -> Unit,
+) {
+    private val chain = appleQualityChain(requested, spatial)
+    private val visited = HashSet<String>()
+    private var reason = AppleQualityReason.None
+    private var attempts = 0
+    private var next = 0
+    private var selected: AppleVariant? = null
+    private val comparator = compareBy<AppleVariant> { if (it.isAlac) it.sampleRate.toLong() * 100 + it.bitDepth else it.bandwidth }
+
+    fun canReject(variant: AppleVariant, error: IOException): Boolean =
+        selected?.url == variant.url && selected?.groupId == variant.groupId && error.appleQualityCanFallBack()
+
+    fun reject(variant: AppleVariant, error: IOException) {
+        check(canReject(variant, error))
+        reason = error.appleQualityReason()
+        report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(chain[next - 1]), 0,
+            next - 1, reason.code, 4))
+        selected = null
     }
-    report(AppleQualityDiagnostic(appleQualityCode(requested), 0, 0, (chain.size - 1).coerceAtLeast(0), reason.code, 6))
-    throw AppleQualityExhausted(requested, attempts, reason, exhaustedMessage)
+
+    /** A preferred preparation cache has no remote URLs; after a verified failure, refetch only lower tiers. */
+    fun resumeAfter(variant: AppleVariant, error: IOException) {
+        check(next == 0 && error.appleQualityCanFallBack())
+        val index = chain.indexOfFirst(variant::matchesQuality)
+        check(index >= 0)
+        next = index + 1
+        variant.url?.let(visited::add)
+        attempts = 1
+        reason = error.appleQualityReason()
+        report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(chain[index]), 0, index, reason.code, 4))
+    }
+
+    suspend fun <T> resolve(prepare: suspend (AppleVariant) -> T): T {
+        while (next < chain.size) {
+            currentCoroutineContext().ensureActive()
+            val index = next++
+            val tier = chain[index]
+            val candidate = variants.asSequence().filter { it.matchesQuality(tier) && it.url != null && it.url !in visited }
+                .maxWithOrNull(comparator)
+            if (candidate == null) {
+                reason = AppleQualityReason.ManifestMissing
+                report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, 1))
+                continue
+            }
+            visited.add(checkNotNull(candidate.url))
+            attempts++
+            report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, 2))
+            try {
+                val result = prepare(candidate)
+                currentCoroutineContext().ensureActive()
+                selected = candidate
+                report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), appleQualityCode(candidate.qualityTier), index, reason.code, 3))
+                return result
+            } catch (error: IOException) {
+                reason = error.appleQualityReason()
+                val fallback = error.appleQualityCanFallBack()
+                report(AppleQualityDiagnostic(appleQualityCode(requested), appleQualityCode(tier), 0, index, reason.code, if (fallback) 4 else 5))
+                if (!fallback) throw error
+            }
+        }
+        report(AppleQualityDiagnostic(appleQualityCode(requested), 0, 0, (chain.size - 1).coerceAtLeast(0), reason.code, 6))
+        throw AppleQualityExhausted(requested, attempts, reason, exhaustedMessage)
+    }
 }

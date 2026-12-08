@@ -151,6 +151,7 @@ internal object BackendText {
     fun ttmlInvalidTime(value: String) = AppText.get(R.string.backend_ttml_invalid_time, value)
     fun applePlaylistFailed(code: Int) = AppText.get(R.string.backend_apple_playlist_failed_http, code)
     fun appleSegmentFailed(code: Int) = AppText.get(R.string.backend_apple_segment_failed_http, code)
+    fun appleLocalVerificationFailed(point: Int) = AppText.get(R.string.backend_apple_local_verification_failed, point)
     fun appleDecryptFailed(code: Int) = AppText.get(R.string.backend_apple_decrypt_failed_http, code)
     fun audioFileIncompleteHttp(code: Int) = AppText.get(R.string.backend_audio_file_incomplete_http, code)
     fun audioStageRequestFailed(stage: String, code: Int) = AppText.get(R.string.backend_audio_stage_request_failed, stage, code)

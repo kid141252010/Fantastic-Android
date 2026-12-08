@@ -132,7 +132,7 @@ internal class AppleSegmentWindow(
                 next = index
                 fill(waitForFirst = true)
             }
-            val pending = queued.firstOrNull() ?: throw IOException(BackendText.appleSegmentFailed(502))
+            val pending = queued.firstOrNull() ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WindowEntry)
             val bytes = pending.result.await()
             decrypt.ensureSegmentHealthy(track)
             queued.removeFirst()

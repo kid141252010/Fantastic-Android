@@ -27,7 +27,7 @@ class AppleQualityFallbackTest {
     private val expected = listOf("hires", "lossless", "aac", "aac-128", "aac-he", "aac-lc")
 
     @Test
-    fun server502And404AdvanceEachTierOnceToAacLcAndPublishLossyPresentation() = runBlocking {
+    fun hlsHttp502And404AdvanceEachTierOnceToAacLcAndPublishLossyPresentation() = runBlocking {
         val requests = ArrayList<String>()
         val diagnostics = ArrayList<AppleQualityDiagnostic>()
         val http = responseClient(requests) { if (it == "aac-lc") 200 else if (it == "aac-128") 404 else 502 }
@@ -42,7 +42,7 @@ class AppleQualityFallbackTest {
         assertEquals("AAC-LC", presentation.badgeLabel)
         assertFalse(presentation.lossless)
         assertEquals(AppleQualityDiagnostic(1, 6, 6, 5, 3, 3), diagnostics.last())
-        println("server requests=${requests.joinToString("->")} actual=${selected.audioQuality} lossless=${presentation.lossless} downgrades=${diagnostics.last().downgrades}")
+        println("http requests=${requests.joinToString("->")} actual=${selected.audioQuality} lossless=${presentation.lossless} downgrades=${diagnostics.last().downgrades}")
     }
 
     @Test
@@ -54,9 +54,9 @@ class AppleQualityFallbackTest {
             #EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",QUALITY="aac-lc"
             aac-lc.m3u8
         """.trimIndent(), base)
-        val http = responseClient(requests) { 200 }
+        val http = responseClient(requests, validMedia) { 200 }
         val selected = resolveAppleQuality(variants, "lossless", exhaustedMessage = exhausted, report = diagnostics::add) {
-            readCandidate(http, it)
+            readCandidate(http, it, parseMedia = true)
         }
         assertEquals(listOf("aac-lc"), requests)
         assertEquals("aac-lc", selected.audioQuality)
@@ -66,7 +66,7 @@ class AppleQualityFallbackTest {
     }
 
     @Test
-    fun allServerTiersUnavailableProduceExplicitExhaustionRatherThanFinal502() = runBlocking {
+    fun allHlsTiersUnavailableProduceExplicitExhaustionRatherThanFinal502() = runBlocking {
         val requests = ArrayList<String>()
         val http = responseClient(requests) { 502 }
         val error = try {
@@ -202,6 +202,160 @@ class AppleQualityFallbackTest {
         assertEquals("atmos", spatial.audioQuality)
     }
 
+    @Test
+    fun candidateLocalVerificationFallsBackThroughTheSameChainToLossyAacLc() = runBlocking {
+        val requests = ArrayList<String>()
+        val quality = ArrayList<AppleQualityDiagnostic>()
+        val local = ArrayList<AppleMediaDiagnostic>()
+        val selected = resolveAppleQuality(fullManifest(), "hires", exhaustedMessage = exhausted, report = quality::add) { variant ->
+            requests += variant.qualityTier
+            try {
+                AppleNativeDecrypt.parseMediaPlaylist(if (variant.audioQuality == "aac-lc") validMedia else "#EXTM3U\n", base, "1")
+            } catch (error: AppleLocalVerificationFailure) {
+                local += checkNotNull(error.appleMediaDiagnostic())
+                throw error
+            }
+            variant
+        }
+        assertEquals(expected, requests)
+        assertEquals(5, local.size)
+        assertTrue(local.all { it == AppleMediaDiagnostic(2, 2, 10) })
+        assertEquals(8, quality.last().reason)
+        val presentation = checkNotNull(qualityPresentation(Source.Apple, selected.audioQualityLabel(), reportedAudioDetails(selected.codecs)))
+        assertFalse(presentation.lossless)
+        assertEquals("AAC-LC", presentation.badgeLabel)
+        println("local requests=${requests.joinToString("->")} kind=2 location=2 point=10 http=0 actual=${selected.audioQuality} lossless=${presentation.lossless}")
+    }
+
+    @Test
+    fun allLocallyInvalidCandidatesExhaustWithoutInventingNetwork502() = runBlocking {
+        val requests = ArrayList<String>()
+        try {
+            resolveAppleQuality(fullManifest(), "lossless", exhaustedMessage = exhausted) {
+                requests += it.qualityTier
+                AppleNativeDecrypt.parseMediaPlaylist("#EXTM3U\n", base, "1")
+            }
+            fail("Expected local quality exhaustion")
+        } catch (error: AppleQualityExhausted) {
+            assertEquals(AppleQualityReason.LocalVerification, error.reason)
+            assertEquals(5, error.attempts)
+            assertEquals(exhausted, error.message)
+        }
+        assertEquals(expected.drop(1), requests)
+    }
+
+    @Test
+    fun parserVerificationPointsIdentifyMissingMapInvalidRangeAndMissingSegments() {
+        val cases = listOf(
+            "not a playlist" to AppleMediaVerifyPoint.MediaHeader,
+            "#EXTM3U\n#EXT-X-MAP:BYTERANGE=\"4@0\"" to AppleMediaVerifyPoint.MapUri,
+            "#EXTM3U\n#EXT-X-MAP:URI=\"audio.m4a\"" to AppleMediaVerifyPoint.MapRange,
+            validMedia.replace("4@0", "0@0") to AppleMediaVerifyPoint.RangeLength,
+            validMedia.replace("4@0", "4@-1") to AppleMediaVerifyPoint.RangeOffset,
+            "#EXTM3U\n#EXT-X-MAP:URI=\"audio.m4a\",BYTERANGE=\"4@0\"" to AppleMediaVerifyPoint.SegmentsMissing,
+        )
+        for ((body, point) in cases) {
+            try {
+                AppleNativeDecrypt.parseMediaPlaylist(body, base, "1")
+                fail("Expected verification point ${point.code}")
+            } catch (error: AppleLocalVerificationFailure) {
+                assertEquals(point, error.point)
+                assertFalse(error.message.orEmpty().contains("502"))
+                assertEquals(AppleMediaDiagnostic(2, point.stage.code, point.code), error.appleMediaDiagnostic())
+            }
+        }
+    }
+
+    @Test
+    fun realHttpDiagnosticRetainsOnlyHostStageAndObservedStatus() {
+        try {
+            appleMediaText(502, "not included in error", AppleMediaStage.Candidate, "audio.example") { "HTTP $it" }
+            fail("Expected actual HTTP status")
+        } catch (error: AppleMediaHttpFailure) {
+            assertEquals(AppleMediaDiagnostic(1, 2, http = 502, host = "audio.example"), error.appleMediaDiagnostic())
+            assertFalse(error.message.orEmpty().contains("not included"))
+        }
+    }
+
+    @Test
+    fun successfulPreparationThenSegmentFailuresContinueWithoutRepeatingEarlierTiers() = runBlocking {
+        val requests = ArrayList<String>()
+        val plan = AppleQualitySelection(fullManifest(), "hires", "off", exhausted) {}
+        var selected = plan.resolve { requests += it.qualityTier; it }
+        val http = AppleMediaHttpFailure(502, "HTTP 502", AppleMediaStage.Segment, "audio.example")
+        assertTrue(plan.canReject(selected, http))
+        plan.reject(selected, http)
+        selected = plan.resolve { requests += it.qualityTier; it }
+        assertEquals("lossless", selected.qualityTier)
+        val local = AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+        plan.reject(selected, local)
+        selected = plan.resolve { requests += it.qualityTier; it }
+        assertEquals("aac", selected.audioQuality)
+        assertEquals(listOf("hires", "lossless", "aac"), requests)
+        assertFalse(plan.canReject(selected, AppleMediaHttpFailure(403, "HTTP 403")))
+        assertFalse(plan.canReject(selected, SocketTimeoutException("timeout")))
+        println("post-prepare requests=${requests.joinToString("->")} http-then-local=1 repeats=0")
+    }
+
+    @Test
+    fun postPreparationFailureOfEveryTierStillTerminatesOnce() = runBlocking {
+        val requests = ArrayList<String>()
+        val plan = AppleQualitySelection(fullManifest(), "hires", "off", exhausted) {}
+        for (index in expected.indices) {
+            val selected = plan.resolve { requests += it.qualityTier; it }
+            plan.reject(selected, AppleLocalVerificationFailure(AppleMediaVerifyPoint.SegmentLength))
+        }
+        try {
+            plan.resolve { requests += it.qualityTier; it }
+            fail("Expected finite cursor exhaustion")
+        } catch (error: AppleQualityExhausted) {
+            assertEquals(6, error.attempts)
+            assertEquals(AppleQualityReason.LocalVerification, error.reason)
+        }
+        assertEquals(expected, requests)
+    }
+
+    @Test
+    fun failedPreparedReplayStartsRemoteSelectionBelowTheRejectedCachedTier() = runBlocking {
+        val variants = fullManifest()
+        val plan = AppleQualitySelection(variants, "hires", "off", exhausted) {}
+        val cached = variants.first().copy(url = null)
+        plan.resumeAfter(cached, AppleLocalVerificationFailure(AppleMediaVerifyPoint.ReplayLayout))
+        val requests = ArrayList<String>()
+        val selected = plan.resolve { requests += it.qualityTier; it }
+        assertEquals(listOf("lossless"), requests)
+        assertEquals("lossless", selected.qualityTier)
+    }
+
+    @Test
+    fun wrappedLocalFailureIsRecognizedButAuthenticationAndTimeoutRemainTerminal() {
+        val local = AppleLocalVerificationFailure(AppleMediaVerifyPoint.SegmentLength)
+        assertSame(local, IOException("Media3 wrapper", local).appleQualityFailure())
+        val unauthorized = AppleMediaHttpFailure(403, "HTTP 403")
+        unauthorized.initCause(local)
+        assertEquals(null, unauthorized.appleQualityFailure())
+        val timeout = SocketTimeoutException("timeout")
+        timeout.initCause(local)
+        assertEquals(null, timeout.appleQualityFailure())
+    }
+
+    @Test
+    fun authorizedPlaylistWithNoM3u8PathSuffixIsParsedByItsContent() {
+        val variants = AppleNativeDecrypt.parseMaster("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp4a.40.2\",QUALITY=\"aac-lc\"\nmedia\n",
+            "https://audio.example/authorized-playlist?token=fixture".toHttpUrl())
+        assertEquals("aac-lc", variants.single().audioQuality)
+        assertEquals("/media", checkNotNull(variants.single().url).toHttpUrl().encodedPath)
+    }
+
+    private val validMedia = """
+        #EXTM3U
+        #EXT-X-MAP:URI="audio.m4a",BYTERANGE="4@0"
+        #EXTINF:1,
+        #EXT-X-BYTERANGE:4@4
+        audio.m4a
+        #EXT-X-ENDLIST
+    """.trimIndent()
+
     private fun fullManifest(): List<AppleVariant> = AppleNativeDecrypt.parseMaster("""
         #EXTM3U
         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-hires",SAMPLE-RATE=96000,BIT-DEPTH=24,CHANNELS="2"
@@ -220,18 +374,23 @@ class AppleQualityFallbackTest {
         aac-lc.m3u8
     """.trimIndent(), base)
 
-    private fun responseClient(requests: MutableList<String>, status: (String) -> Int): OkHttpClient =
+    private fun responseClient(requests: MutableList<String>, successBody: String = "#EXTM3U\n", status: (String) -> Int): OkHttpClient =
         OkHttpClient.Builder().addInterceptor { chain ->
             val tier = chain.request().url.pathSegments.last().removeSuffix(".m3u8")
             requests += tier
             val code = status(tier)
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
-                .body((if (code == 200) "#EXTM3U\n" else "unavailable").toResponseBody("application/vnd.apple.mpegurl".toMediaType())).build()
+                .body((if (code == 200) successBody else "unavailable").toResponseBody("application/vnd.apple.mpegurl".toMediaType())).build()
         }.build()
 
-    private fun readCandidate(http: OkHttpClient, variant: AppleVariant): AppleVariant {
+    private fun readCandidate(http: OkHttpClient, variant: AppleVariant, parseMedia: Boolean = false): AppleVariant {
         http.newCall(Request.Builder().url(checkNotNull(variant.url)).build()).execute().use {
-            appleMediaText(it.code, it.body?.string().orEmpty()) { code -> "HTTP $code" }
+            val text = appleMediaText(it.code, it.body?.string().orEmpty(), AppleMediaStage.Candidate, it.request.url.host) { code -> "HTTP $code" }
+            if (parseMedia) {
+                val media = AppleNativeDecrypt.parseMediaPlaylist(text, it.request.url, "1")
+                assertEquals(1_000L, media.durationMs)
+                assertEquals(AppleByteRange(4, 7), media.segments.single().range)
+            }
         }
         return variant
     }

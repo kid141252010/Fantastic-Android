@@ -306,31 +306,14 @@ internal class ApplePlaybackEngine(
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
                         runtime.requireCurrent(deviceSession)
-                        val source = AppleResolvedSource(resolved, decrypt, key)
-                        activeResolvedSource = source
-                        activeTrack = resolved
-                        activeSerial = serial
-                        val duration = resolved.media.durationMs.takeIf { it > 0L } ?: selected.track.durationMs
-                        _state.value = _state.value.copy(connected = true, buffering = _state.value.playWhenReady, durationMs = duration,
-                            quality = resolved.variant.audioQuality, qualityLabel = resolved.variant.audioQualityLabel(),
-                            audioDetails = reportedAudioDetails(resolved.variant.codecs, resolved.variant.sampleRate,
-                                resolved.variant.bitDepth, resolved.variant.channels, resolved.variant.bandwidth, "变体带宽"))
-                        if (resolved.variant.isAlac && !resolved.variant.widevine) {
-                            releaseMediaPlayer()
-                            val alac = AlacSource.Online(source)
-                            activeAlacSource = alac
-                            startAlac(alac, serial)
-                        } else {
-                            activeAlacSource = null
-                            startMedia3(resolved, decrypt, serial, deviceSession)
-                        }
+                        activateResolved(resolved, decrypt, key, serial, deviceSession)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
                         if (!closed && serial == requestSerial) {
                             PlaybackDebugDiagnostics.audio("Apple", selected.track.id, requestedQuality ?: activeProfile.quality,
                                 "authorize", "failed", businessCode = 1)
-                            publishError(error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed)
+                            publishError(playbackFailureMessage(error, BackendText.applePlaybackFailed))
                         }
                     }
                 }
@@ -488,6 +471,61 @@ internal class ApplePlaybackEngine(
         scope.cancel()
     }
 
+    private fun activateResolved(resolved: AppleResolvedTrack, decrypt: AppleNativeDecrypt, key: PlaybackCacheKey,
+        serial: Long, session: AppleDeviceSession) {
+        val song = songs.getOrNull(occurrence) ?: return
+        val source = AppleResolvedSource(resolved, decrypt, key)
+        activeResolvedSource = source
+        activeTrack = resolved
+        activeSerial = serial
+        val duration = resolved.media.durationMs.takeIf { it > 0L } ?: song.track.durationMs
+        _state.value = _state.value.copy(connected = true, buffering = _state.value.playWhenReady, durationMs = duration,
+            quality = resolved.variant.audioQuality, qualityLabel = resolved.variant.audioQualityLabel(),
+            audioDetails = reportedAudioDetails(resolved.variant.codecs, resolved.variant.sampleRate,
+                resolved.variant.bitDepth, resolved.variant.channels, resolved.variant.bandwidth, "变体带宽"))
+        if (resolved.variant.isAlac && !resolved.variant.widevine) {
+            releaseMediaPlayer()
+            startAlac(AlacSource.Online(source), serial)
+        } else {
+            activeAlacSource = null
+            startMedia3(resolved, decrypt, serial, session)
+        }
+    }
+
+    /** Segment or generated-playlist failures continue the preparation's cursor, not a fresh chain. */
+    private fun retryAppleQuality(error: Throwable): Boolean {
+        val source = activeResolvedSource ?: return false
+        val failure = error.appleQualityFailure() ?: return false
+        if (!source.decrypt.canFallBack(source.track, failure)) return false
+        val position = position()
+        val serial = ++requestSerial
+        cancelActive(releasePlayer = true, keepDeviceLease = true)
+        pendingPositionMs = position
+        _state.value = _state.value.copy(isPlaying = false, buffering = _state.value.playWhenReady,
+            quality = null, qualityLabel = null, audioDetails = null, error = null,
+            bufferedPositionMs = position, seekGeneration = _state.value.seekGeneration + 1)
+        requestJob = scope.launch {
+            try {
+                val (decrypt, track) = source.decrypt.fallBack(source.track, failure, AppleSegmentPriority.Playback)
+                if (closed || serial != requestSerial) return@launch
+                (appContext as FantasticApp).appleRuntime.requireCurrent(decrypt.authorization)
+                startDeviceMonitor(serial, decrypt.authorization)
+                activateResolved(track, decrypt, source.key, serial, decrypt.authorization)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (next: Exception) {
+                if (!closed && serial == requestSerial) publishError(playbackFailureMessage(next, BackendText.applePlaybackFailed))
+            }
+        }
+        return true
+    }
+
+    private fun playbackFailureMessage(error: Throwable, fallback: String): String {
+        val local = error.appleQualityFailure() as? AppleLocalVerificationFailure
+        return local?.let { BackendText.appleLocalVerificationFailed(it.point.code) }
+            ?: error.message?.takeIf(String::isNotBlank) ?: fallback
+    }
+
     private fun startMedia3(track: AppleResolvedTrack, decrypt: AppleNativeDecrypt, serial: Long,
         deviceSession: AppleDeviceSession) {
         abandonAlacAudioFocus()
@@ -634,12 +672,13 @@ internal class ApplePlaybackEngine(
             val serial = activeSerial
             val player = mediaPlayer ?: return@onMain
             if (!isCurrent(serial) || !ownsMediaItem(player, serial)) return@onMain
+            if (retryAppleQuality(error)) return@onMain
             pendingPositionMs = position()
             val audio = activeDownloadedAudio
             val message = when {
                 activeTrack?.variant?.widevine == true -> AppleWidevineCallback.LICENSE_REJECTED
                 audio != null -> downloadFailureMessage(error, audio)
-                else -> error.message?.takeIf(String::isNotBlank) ?: BackendText.applePlaybackFailed
+                else -> playbackFailureMessage(error, BackendText.applePlaybackFailed)
             }
             publishError(message)
         }
@@ -737,10 +776,10 @@ internal class ApplePlaybackEngine(
                                     playQueue(songs, occurrence, targetMs, playing, requestedQuality,
                                         ApplePlaybackInput.Device(source.entry.key.storefront, source.entry.key.appleAccountKey.orEmpty()))
                                 }
-                            } else {
+                            } else if (!retryAppleQuality(error)) {
                                 val message = if (source is AlacSource.Downloaded)
                                     downloadFailureMessage(error, source.audio)
-                                else error.message?.takeIf(String::isNotBlank) ?: BackendText.alacPlaybackFailed
+                                else playbackFailureMessage(error, BackendText.alacPlaybackFailed)
                                 publishError(message)
                             }
                         }
