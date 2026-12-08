@@ -152,10 +152,19 @@ class AppleCatalogApi(
             AppleOrigin.Server -> "${source.serverBaseUrl}/amp$route".toHttpUrl().newBuilder()
             AppleOrigin.Device -> APPLE_CATALOG_BASE.newBuilder().encodedPath(route)
         }
+        // Verified against api.music.apple.com: `platform=web` is rejected with HTTP 400
+        // (code 40005, "Platform web is not supported"); `with`, `omit[...]`, `art[url]`,
+        // `extend` and the search parameter set are accepted. The device origin is the only
+        // one that talks to that host, so the parameter is never added there.
+        val dropPlatform = source.origin == AppleOrigin.Device
         parsed.queryParameterNames.forEach { key ->
+            if (dropPlatform && key == "platform") return@forEach
             if (builder.build().queryParameter(key) == null) parsed.queryParameterValues(key).forEach { builder.addQueryParameter(key, it) }
         }
-        params.forEach { (key, value) -> if (value.isNotEmpty()) builder.setQueryParameter(key, value) }
+        params.forEach { (key, value) ->
+            if (dropPlatform && key == "platform") return@forEach
+            if (value.isNotEmpty()) builder.setQueryParameter(key, value)
+        }
         language?.takeIf { it.isNotBlank() }?.let { builder.setQueryParameter("l", it) }
         return builder.build()
     }

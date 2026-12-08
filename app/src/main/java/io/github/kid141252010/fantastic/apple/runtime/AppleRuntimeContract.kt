@@ -226,7 +226,7 @@ internal object AppleRuntimeNative {
     external fun login(username: String, password: String): String
     external fun answerChallenge(id: Long, selectedButton: Int, values: Array<out String>, dismissed: Boolean): Boolean
     external fun cancel()
-    external fun snapshot(includeTransport: Boolean): String
+    external fun accountSnapshot(): String
     external fun logout(): String
     external fun manifest(adamId: String, download: Boolean): String
     external fun decrypt(fd: Int, byteCount: Int, offsets: IntArray, sizes: IntArray, adamIds: Array<String>, keyUris: Array<String>)

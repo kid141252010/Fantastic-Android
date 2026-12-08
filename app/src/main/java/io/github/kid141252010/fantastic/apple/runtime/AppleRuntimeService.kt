@@ -117,7 +117,7 @@ class AppleRuntimeService : Service() {
                 try {
                     if (!initialized) publish(current().copy(availability = AppleRuntimeAvailability.Starting))
                     initialize()
-                    if (activeOperationGeneration.get() == 0L) publishNative(AppleRuntimeNative.snapshot(false), generation.get())
+                    if (activeOperationGeneration.get() == 0L) publishNative(AppleRuntimeNative.accountSnapshot(), generation.get())
                 }
                 catch (_: UnsupportedPageSize) { /* initialize already published the precise unsupported state. */ }
                 catch (_: UnsupportedAbi) { /* initialize already reported the unsupported architecture. */ }
@@ -240,14 +240,12 @@ class AppleRuntimeService : Service() {
             checkCaller()
             return blocking {
                 requireSession(expectedEpoch, expectedGeneration, accountKey)
-                publishNative(AppleRuntimeNative.snapshot(true), expectedGeneration)
+                publishNative(AppleRuntimeNative.accountSnapshot(), expectedGeneration)
                 requireSession(expectedEpoch, expectedGeneration, accountKey)
                 JSONObject().apply {
                     put("accountId", current().accountKey)
                     put("storefront", nativeState.getString("storefront"))
-                    put("developerToken", nativeState.getString("developerToken"))
                     put("musicUserToken", nativeState.getString("musicUserToken"))
-                    put("developerTokenStage", nativeState.optInt("developerTokenStage", 0))
                     put("musicTokenStage", nativeState.optInt("musicTokenStage", 0))
                 }.toString()
             }
@@ -476,7 +474,7 @@ class AppleRuntimeService : Service() {
         val g = invalidateLogin()
         actor.execute {
             if (initialized && generation.get() == g && !destroyed.get()) {
-                try { publishNative(AppleRuntimeNative.snapshot(false), g) }
+                try { publishNative(AppleRuntimeNative.accountSnapshot(), g) }
                 catch (_: Exception) { synchronized(lock) { if (generation.get() == g) fail("native_snapshot_failed") } }
             }
         }

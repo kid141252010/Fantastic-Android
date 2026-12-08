@@ -44,11 +44,19 @@ internal class AppleDeviceHttp(
             val builder = Request.Builder().url(url)
                 .header("Authorization", "Bearer ${identity.developerToken}")
                 .header("Origin", "https://music.apple.com")
-            if (identity.musicUserToken.isNotBlank()) builder.header(when {
-                playback -> "X-Apple-Music-User-Token"
-                url.host == "api.music.apple.com" -> "Music-User-Token"
-                else -> "media-user-token"
-            }, identity.musicUserToken)
+                .header("Accept", "application/json")
+                .header("User-Agent", "Music/5.7 Android/10")
+            if (identity.musicUserToken.isNotBlank()) {
+                // Cadence sends both spellings on catalogue calls: `media-user-token` is the one
+                // the web wrapper reads and `Music-User-Token` is the MusicKit spelling. Playback
+                // licensing goes to MZPlay, which takes `X-Apple-Music-User-Token` instead.
+                if (playback) {
+                    builder.header("X-Apple-Music-User-Token", identity.musicUserToken)
+                } else {
+                    builder.header("media-user-token", identity.musicUserToken)
+                    builder.header("Music-User-Token", identity.musicUserToken)
+                }
+            }
             if (body != null) builder.post(body.toRequestBody(JSON_TYPE))
             val reply = execute(builder.build())
             runtime.requireCurrent(identity)
@@ -95,7 +103,7 @@ internal class AppleDeviceHttp(
     private companion object {
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
-        val CATALOG_HOSTS = setOf("amp-api-edge.music.apple.com", "amp-api.music.apple.com", "api.music.apple.com")
+        val CATALOG_HOSTS = setOf("api.music.apple.com")
         val PLAYBACK_HOSTS = setOf("play.music.apple.com", "play.itunes.apple.com")
         val PLAYBACK_PATHS = setOf("/WebObjects/MZPlay.woa/wa/webPlayback", "/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
         val JSON_TYPE = "application/json; charset=utf-8".toMediaType()

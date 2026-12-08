@@ -55,7 +55,15 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     }
 
     private inner class CancellationTarget(val link: Link?, val requestId: String?, val epoch: Long, val generation: Long)
-    private data class TransportTrace(val musicTokenStage: Int, val developerTokenStage: Int, val catalogTokenSource: Int)
+    private data class TransportTrace(
+        val musicTokenStage: Int,
+        val catalogTokenStage: Int,
+        val pageHttp: Int,
+        val scriptHttp: Int,
+        val redirect: Int,
+        val bytes: Int,
+        val candidates: Int,
+    )
     private var activeLogin: LoginAttempt? = null
     private var traceLogin: LoginAttempt? = null
     private var transportTrace: TransportTrace? = null
@@ -93,8 +101,12 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
             appendLine("prompt_kind=${pending?.kind?.wire ?: 0}")
             transportTrace?.let {
                 appendLine("music_token_stage=${it.musicTokenStage}")
-                appendLine("developer_token_stage=${it.developerTokenStage}")
-                appendLine("catalog_token_source=${it.catalogTokenSource}")
+                appendLine("catalog_token_stage=${it.catalogTokenStage}")
+                appendLine("catalog_token_page_http=${it.pageHttp}")
+                appendLine("catalog_token_script_http=${it.scriptHttp}")
+                appendLine("catalog_token_redirect=${it.redirect}")
+                appendLine("catalog_token_bytes=${it.bytes}")
+                appendLine("catalog_token_candidates=${it.candidates}")
             }
             _loginTrace.value.forEach { appendLine("${it.stage}=${it.value}") }
         }
@@ -428,17 +440,17 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
         catch (_: Exception) { throw IllegalStateException("invalid_account_transport") }
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
-        val nativeDeveloper = json.optString("developerToken")
-        val fallbackDeveloper = if (nativeDeveloper.isBlank()) AppleCatalogToken.ensure().orEmpty() else ""
-        val developerToken = nativeDeveloper.ifBlank { fallbackDeveloper }
-        val catalogTokenSource = when {
-            nativeDeveloper.isNotBlank() -> 1
-            fallbackDeveloper.isNotBlank() -> 2
-            else -> 0
-        }
+        val developerToken = AppleDeveloperToken.ensure(appContext).orEmpty()
         synchronized(lock) {
-            transportTrace = TransportTrace(json.optInt("musicTokenStage", 0),
-                json.optInt("developerTokenStage", 0), catalogTokenSource)
+            transportTrace = TransportTrace(
+                musicTokenStage = json.optInt("musicTokenStage", 0),
+                catalogTokenStage = AppleDeveloperToken.stage,
+                pageHttp = AppleDeveloperToken.pageHttp,
+                scriptHttp = AppleDeveloperToken.scriptHttp,
+                redirect = AppleDeveloperToken.redirect,
+                bytes = AppleDeveloperToken.bytes,
+                candidates = AppleDeveloperToken.candidates,
+            )
         }
         AppleDeviceTransport(json.optString("accountId"), json.optString("storefront"),
             developerToken,
