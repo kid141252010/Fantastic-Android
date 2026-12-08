@@ -30,6 +30,9 @@ import io.github.kid141252010.fantastic.playback.OfflineDownloads
 import io.github.kid141252010.fantastic.playback.PlaybackCache
 import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.createMotionArtworkDataSource
+import io.github.kid141252010.fantastic.playback.AppleReplayCache
+import io.github.kid141252010.fantastic.playback.AppleResolvedTrack
+import android.util.Log
 import okhttp3.Dispatcher
 import java.io.File
 
@@ -53,6 +56,12 @@ class FantasticApp : Application() {
     private val audioTransfer by lazy { AudioFileTransfer(audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
+    internal val appleReplayCache by lazy {
+        AppleReplayCache<AppleResolvedTrack> { event, values ->
+            if (BuildConfig.DEBUG) Log.d("FantasticPlayback", "apple-replay event=$event hits=${values.hits} " +
+                "misses=${values.misses} cachedBytes=${values.cachedBytes} evictions=${values.evictions} intervals=${values.intervals}")
+        }
+    }
     val apple by lazy {
         AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json"), appleRuntime).apply {
             deviceAccountKey = { appleRuntime.state.value.accountKey }

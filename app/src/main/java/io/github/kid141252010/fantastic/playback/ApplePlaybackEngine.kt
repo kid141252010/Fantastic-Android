@@ -217,7 +217,7 @@ internal class ApplePlaybackEngine(
         require(songs.all { it.track.source == Source.Apple })
         val previous = _state.value
         val serial = ++requestSerial
-        cancelActive(releasePlayer = false)
+        cancelActive(releasePlayer = false, keepDeviceLease = input is ApplePlaybackInput.Device)
         activeInput = input
         this.songs = if (quality == null || selected.quality == quality) songs.toList()
             else songs.toMutableList().apply { this[index] = selected.copy(quality = quality) }
@@ -284,9 +284,11 @@ internal class ApplePlaybackEngine(
                 requestJob = scope.launch {
                     try {
                         val runtime = (appContext as FantasticApp).appleRuntime
-                        val lease = "playback:${java.util.UUID.randomUUID()}"
-                        deviceLease = lease
-                        runtime.retainLease(lease)
+                        if (deviceLease == null) {
+                            val lease = "playback:${java.util.UUID.randomUUID()}"
+                            deviceLease = lease
+                            runtime.retainLease(lease)
+                        }
                         val deviceSession = runtime.playbackSession()
                         if (input.accountKey.isNotEmpty() && input.accountKey != deviceSession.accountKey) {
                             throw IOException(BackendText.appleCacheSourceMismatch)
@@ -304,7 +306,6 @@ internal class ApplePlaybackEngine(
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
                         runtime.requireCurrent(deviceSession)
-                        decrypt.bindPlayback(resolved)
                         val source = AppleResolvedSource(resolved, decrypt, key)
                         activeResolvedSource = source
                         activeTrack = resolved
@@ -1267,7 +1268,7 @@ internal class ApplePlaybackEngine(
             buffering = false, error = displayMessage)
     }
 
-    private fun cancelActive(releasePlayer: Boolean) {
+    private fun cancelActive(releasePlayer: Boolean, keepDeviceLease: Boolean = false) {
         requestJob?.cancel()
         requestJob = null
         sessionMonitorJob?.cancel()
@@ -1292,8 +1293,10 @@ internal class ApplePlaybackEngine(
         cancelAlacRun()
         releaseDownloadedPin(activeDownloadSerial)
         abandonAlacAudioFocus()
-        deviceLease?.let { (appContext as FantasticApp).appleRuntime.releaseLease(it) }
-        deviceLease = null
+        if (!keepDeviceLease) {
+            deviceLease?.let { (appContext as FantasticApp).appleRuntime.releaseLease(it) }
+            deviceLease = null
+        }
     }
 
     private fun releaseMediaPlayer() {

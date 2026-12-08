@@ -139,7 +139,6 @@ internal class AppleSegmentWindow(
             queuedBytes -= pending.length
             setUrgentSegment(queued.peekFirst()?.index ?: -1)
             hold(index, bytes)
-            if (priority == AppleSegmentPriority.Playback) decrypt.rememberPlaybackSegment(track, index, bytes)
             fill()
             decrypt.ensureSegmentHealthy(track)
             return bytes

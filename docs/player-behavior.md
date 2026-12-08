@@ -42,7 +42,7 @@
 ## Apple 完整 ALAC 预缓存与复用
 
 - 仅当前实际输出的原生 ALAC 变体，在 sink 输出时钟首次真实推进后加入既有整曲缓存 worker；首响不等整曲下载。解析结果和 decrypt 仅在进程内传递，不再 prepare 第二次，不将 URL、密钥、模板或 cookie 写入索引和 MediaSession。入队身份使用全局队列 uid，不使用 Apple 连续 run 的局部 index。
-- 从第 0 片到末片按顺序封装原始压缩 packet 为完整 M4A，不先生成整曲 PCM、不重编码、不额外请求另一份 ALAC。共用 Apple 有界分片窗口，后台待消费与当前消费分片合计最多 8 MiB 声明 range，超大单片独占；并发宽度及 Range 条件见下节。decrypt 的完成 LRU 最多 4 片且不超过 8 MiB，在线播放与缓存共享在途结果，取消一个等待者不取消另一个消费者。
+- 从第 0 片到末片按顺序封装原始压缩 packet 为完整 M4A，不先生成整曲 PCM、不重编码、不额外请求另一份 ALAC。共用 Apple 有界分片窗口，后台待消费与当前消费分片合计最多 8 MiB 声明 range，超大单片独占；并发宽度及 Range 条件见下节。设备端已解密分片另外进入进程共享重听缓存，不受单个窗口关闭影响。
 - 单文件 `.part` 直接写入 ftyp/64 位 mdat，追加样本表 moov 并同步关闭后，沿用 `.part → .audio` 原子移动及 AtomicFile 索引。逐次 reserve 计入该文件实际累计大小，没有未计预算的 ALAC payload spool。已知时长大于 10 秒且输出少于期望超过 5 秒的预览不得发布为整曲。
 - 沿用现有 200MB/500MB/1GB/5GB 容量与每曲一个当前变体、完整 profile 匹配、pin/lease 和 LRU 策略。只运行一个整曲 worker；最近播放的 pending 优先，同时间保留插入顺序。已启动任务切歌后继续，停止、清队列和服务释放仍取消；完成缓存只刷新 upcoming，不抢占当前声音或时钟。
 - 再次选歌、重播和恢复队列可优先读取匹配的完整 ALAC 缓存，包括原有完整条目；暂停恢复不打开文件或强制播放。Media3 1.5.1 `Mp4Extractor` 管理 MP4 样本表，用指定音轨的真实 seek point 定位，压缩 packet 交给现有 JNI 解码与 `AudioSink` 输出。在线和缓存共用输出侧 media clock、请求／seek generation 隔离和曲尾排空。
@@ -50,6 +50,16 @@
 - `FantasticPlaybackCache` 的 `apple-cache-start/complete` 记录安全曲目 ID、uid、request、group、真实文件 UUID、字节、时长和耗时；`FantasticPlayback` 的 `path=cache-alac` 只证明已 acquire 本地文件，首输出记录实际 rate/bits/channels。日志本身不证明出声或零网络请求。
 - 依据：[Apple 无损说明（2026-11-12）](https://support.apple.com/en-us/118295) 确认 Android 流播/下载音质分别选择及无损的流量/存储成本；[Media3 1.5.1 Mp4Extractor](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java) 与 [TrackOutput](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/TrackOutput.java) 提供本地 packet/seek 契约。3 槽、8 MiB、4 片和完整性容差均为项目实现值，不是 Apple 公布的缓存参数；不承诺整曲完成时限。
 - 本轮 `adb devices -l` 无设备。首次生成耗时、首尾实际无损输出、同音质二次试听无 prepare/CDN/模板请求、断网重启、本地 90s/180s 歌词定位与暂停恢复、生成中快速定位/切歌、空间不足/断网失败、随机混源 uid 和音质/profile 隔离均未运行真实设备验收；构建或包体核验不能代替这些证据。
+
+## 设备端 Apple 分片重听缓存
+
+- 设备端流播与服务端流式片段采用相同的可用性原则：每片完成校验与解密即写入缓存并可重听，不等待整首下载或导出完成。播放、预取及显式下载经过同一分片入口；下载续传 checkpoint 不属于可淘汰的播放缓存。
+- 重听缓存由应用进程共享，默认保留最多 64 MiB 已解密压缩音频及初始化数据，与 8 MiB 消费窗口和整曲磁盘缓存分开。上限由 `APPLE_REPLAY_CACHE_BYTES` 常量控制。普通切歌、暂停、seek、reader 关闭及播放器实例释放不清空；进程结束不保留。
+- 身份为歌曲、实际音质变体、编码、采样率、位深、声道、码率与精确字节／时间区间，不包含播放器、准备会话或 seek 序号。音质选择与空间音频偏好分别查找准备元数据；不跨变体返回音频。
+- 容量按音频数组与初始化／解码配置的字节数计账，最近真实读取的区间留到最后，预取探测不更新 LRU。超限逐个淘汰最久未用的完整连续分片，不整首清空；单片超过总上限时仍可流播，但不为它清空现有缓存。最后一片淘汰时才移除该变体的初始化元数据。对象、正在消费及生产中的缓冲另计，因此该值不是全进程内存上限。
+- 返回同首同音质时先复用无凭证的初始化与区间元数据；已缓存目标直接读取，不重新请求清单、授权或解密，也不因命中重听而预取缺口。只在目标缺失时恢复该变体的在线来源，核对初始化、编码与完整区间表一致后按需读取，不拼接不同布局。
+- 账号 epoch／generation 或账号身份变化立即清除，并拒绝旧会话的迟到写入。缓存不落盘，不保留 URL、key URI、令牌、密钥、许可证或账号响应；只保留已解密音频和必要解码／区间元数据。Widevine 的加密分片不进入此明文缓存，继续由 Media3 DRM 处理。
+- DEBUG 的 `apple-replay` 只输出固定数值事件、命中／未命中累计、已缓存字节、淘汰累计与区间数，不含音频或凭证。此日志及本地回归不能替代用户端实际播放、切歌、暂停、定位和会话失效验收。
 
 ## Apple 分片有界并发与缓存流水线
 

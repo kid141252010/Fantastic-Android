@@ -7,6 +7,8 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.playback.AppleReplaySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -200,6 +202,13 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             if (closed || connection !== owner) return
             val previous = _state.value
             if (previous.runtimeEpoch == next.runtimeEpoch && next.loginGeneration < previous.loginGeneration) return
+            if (next.runtimeEpoch != 0L) {
+                (appContext as FantasticApp).appleReplayCache.updateSession(
+                    next.accountKey?.takeIf { next.login == AppleLoginState.SignedIn }?.let {
+                        AppleReplaySession(next.runtimeEpoch, next.loginGeneration, it)
+                    },
+                )
+            }
             _state.value = next
             if (next.login != AppleLoginState.Challenge || _challenge.value?.let {
                     it.runtimeEpoch != next.runtimeEpoch || it.loginGeneration != next.loginGeneration
@@ -399,6 +408,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     } }
 
     suspend fun logoutAccount() {
+        (appContext as FantasticApp).appleReplayCache.updateSession(null)
         revision.incrementAndGet()
         _challenge.value = null
         withRemote { it.api.logout() }
