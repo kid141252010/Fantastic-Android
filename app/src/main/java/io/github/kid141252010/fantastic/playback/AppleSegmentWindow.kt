@@ -114,12 +114,14 @@ internal class AppleSegmentWindow(
                 AppleSegmentWindowMemoryBudget.acquire(priority, length)
                 var retained = false
                 try {
-                    val bytes = withContext(Dispatchers.IO) { decrypt.fetchSegment(track, index, priority) }
+                    val read = withContext(Dispatchers.IO) { decrypt.readPlaybackSegment(track, index) }
+                    val bytes = read.bytes
                     decrypt.ensureSegmentHealthy(track)
                     hold(index, bytes)
                     retained = true
                     next = index + 1
-                    fill()
+                    // Restarting on replay must not fetch ahead of the available clear audio.
+                    if (!read.hit) fill()
                     decrypt.ensureSegmentHealthy(track)
                     return bytes
                 } finally {
@@ -137,6 +139,7 @@ internal class AppleSegmentWindow(
             queuedBytes -= pending.length
             setUrgentSegment(queued.peekFirst()?.index ?: -1)
             hold(index, bytes)
+            if (priority == AppleSegmentPriority.Playback) decrypt.rememberPlaybackSegment(track, index, bytes)
             fill()
             decrypt.ensureSegmentHealthy(track)
             return bytes
@@ -179,6 +182,7 @@ internal class AppleSegmentWindow(
         val limit = if (priority != AppleSegmentPriority.Playback && held != null) maxOf(1, lookahead - 1) else lookahead
         setUrgentSegment(queued.peekFirst()?.index ?: -1)
         while (next < track.media.segments.size && queued.size < limit) {
+            if (priority == AppleSegmentPriority.Playback && decrypt.hasReplaySegment(track, next)) break
             currentCoroutineContext().ensureActive()
             scope.coroutineContext.ensureActive()
             val length = declaredLength(next)

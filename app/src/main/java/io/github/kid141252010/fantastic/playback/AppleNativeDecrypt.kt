@@ -384,7 +384,12 @@ internal class AppleNativeDecrypt(
 
     private fun deviceRuntime(expected: AppleDeviceSession): AppleRuntimeClient {
         val runtime = (appContext as FantasticApp).appleRuntime
-        runtime.requireCurrent(expected)
+        try {
+            runtime.requireCurrent(expected)
+        } catch (error: IllegalStateException) {
+            replayCache?.close()
+            throw error
+        }
         return runtime
     }
     private val client = appleMediaClient.newBuilder()
@@ -406,6 +411,8 @@ internal class AppleNativeDecrypt(
     @Volatile private var segmentCache: AppleSegmentCache? = null
     @Volatile private var loggedPrepare = false
     @Volatile private var loggedDecrypt = false
+    @Volatile private var replayTrack: AppleResolvedTrack? = null
+    @Volatile private var replayCache: AppleReplayCache? = null
 
     internal fun bindSegmentCache(cache: AppleSegmentCache) {
         val namespace = cache.namespace
@@ -413,8 +420,23 @@ internal class AppleNativeDecrypt(
             namespace.resourceUrl.isNotBlank())
         segmentCache?.takeIf { it !== cache }?.detachPlayback()
         segmentCache = cache
+        bindPlayback(cache.track)
+    }
+
+    internal fun bindPlayback(track: AppleResolvedTrack) {
+        if (replayTrack === track) return
+        replayCache?.close()
+        replayTrack = track
+        replayCache = if (!track.variant.widevine) {
+            AppleReplayCache(replayKey(track), APPLE_ALAC_SEGMENT_BUFFER_BYTES) { reason, block ->
+                if (BuildConfig.DEBUG) Log.d("FantasticPlayback", "apple-replay hit=${if (reason == 0) 1 else 0} " +
+                    "reason=$reason startByte=${block?.startByte ?: -1L} endByte=${block?.endByte ?: -1L} " +
+                    "startMs=${block?.startMs ?: -1L} endMs=${block?.endMs ?: -1L}")
+            }
+        } else null
     }
     internal fun detachSegmentCache() {
+        replayCache?.close()
         segmentCache?.detachPlayback()
     }
 
@@ -575,6 +597,40 @@ internal class AppleNativeDecrypt(
 
     suspend fun fetchInit(track: AppleResolvedTrack): ByteArray = track.initBytes.copyOf()
 
+    private fun replayKey(track: AppleResolvedTrack): AppleReplayKey = track.variant.let {
+        AppleReplayKey(track.media.adamId, it.groupId, it.codecs, it.sampleRate, it.bitDepth, preparationId)
+    }
+
+    private fun replayBlock(track: AppleResolvedTrack, index: Int): AppleReplayBlock? {
+        val segment = track.media.segments.getOrNull(index) ?: return null
+        if (track.variant.widevine || segment.keyKind == KeyKind.WIDEVINE) return null
+        return AppleReplayBlock(segment.range.start, segment.range.end + 1L,
+            segment.startMs, segment.startMs + segment.durationMs)
+    }
+
+    internal fun hasReplaySegment(track: AppleResolvedTrack, index: Int): Boolean {
+        val replay = replayCache ?: return false
+        val block = replayBlock(track, index) ?: return false
+        return replayTrack === track && replay.contains(replayKey(track), block)
+    }
+
+    internal fun rememberPlaybackSegment(track: AppleResolvedTrack, index: Int, bytes: ByteArray) {
+        val replay = replayCache ?: return
+        val block = replayBlock(track, index) ?: return
+        replay.remember(replayKey(track), block, bytes)
+    }
+
+    internal suspend fun readPlaybackSegment(track: AppleResolvedTrack, index: Int): AppleReplayRead {
+        currentCoroutineContext().ensureActive()
+        ensureSegmentHealthy(track)
+        val replay = replayCache
+        val block = replayBlock(track, index)
+        val read = if (replay == null || block == null) AppleReplayRead(fetchSegment(track, index), hit = false)
+        else replay.readOrLoad(replayKey(track), block) { fetchSegment(track, index) }
+        ensureSegmentHealthy(track)
+        return read
+    }
+
     suspend fun fetchSegment(
         track: AppleResolvedTrack,
         index: Int,
@@ -705,6 +761,7 @@ internal class AppleNativeDecrypt(
     private fun ensureRangeHealthy(resource: HttpUrl) {
         val failed = synchronized(rangeLock) { rangeIdentities[resource]?.mode == AppleRangeMode.Failed }
         if (failed) {
+            replayCache?.close()
             segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
             throw IOException(BackendText.appleSegmentFailed(502))
         }
@@ -731,6 +788,7 @@ internal class AppleNativeDecrypt(
                         Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
                 } catch (error: Exception) {
                     if (error !is CancellationException) {
+                        replayCache?.close()
                         PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
                             "decrypt", "failed", businessCode = 2)
                     }
@@ -946,16 +1004,20 @@ internal class AppleNativeDecrypt(
         return try { JSONObject(text) } catch (error: Exception) { throw IOException(failureMessage(502), error) }
     }
 
-    private suspend fun getApiText(url: HttpUrl, failureMessage: (Int) -> String): String {
+    private suspend fun getApiText(url: HttpUrl, failureMessage: (Int) -> String, authorizing: Boolean = false): String {
         val firstRequest = Request.Builder().url(url).get().build()
         val first = apiRequest(firstRequest)
-        if (first.first == 403) {
-            val retry = apiRequest(firstRequest.newBuilder().header("User-Agent", APPLE_USER_AGENT).build())
-            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
-            return retry.second
+        val (code, body) = if (first.first == 403) {
+            apiRequest(firstRequest.newBuilder().header("User-Agent", APPLE_USER_AGENT).build())
+        } else first
+        if (code !in 200..299) {
+            if (authorizing && (code == 401 || code == 403)) {
+                replayCache?.close()
+                segmentCache?.invalidate()
+            }
+            throw IOException(failureMessage(code))
         }
-        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
-        return first.second
+        return body
     }
 
     private suspend fun getText(url: HttpUrl, failureMessage: (Int) -> String): String {
@@ -1242,6 +1304,7 @@ internal class AppleNativeDecrypt(
 
     private fun failRangeIdentity(resource: HttpUrl) {
         synchronized(rangeLock) { rangeIdentities[resource] = AppleRangeIdentity(AppleRangeMode.Failed) }
+        replayCache?.close()
         segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
     }
 
@@ -1249,7 +1312,7 @@ internal class AppleNativeDecrypt(
         val key = "$adamId\n$uri"
         templateHandles[key]?.let { return@withLock it }
         val endpoint = checkNotNull(server).newBuilder().addPathSegment("key").addQueryParameter("adamId", adamId).addQueryParameter("uri", uri).build()
-        val payload = getApiText(endpoint, BackendText::appleDecryptFailed)
+        val payload = getApiText(endpoint, BackendText::appleDecryptFailed, authorizing = true)
         if (payload.isBlank()) throw IOException(BackendText.appleDecryptFailed(200))
         val handle = Temari.openSafe(payload.toByteArray(Charsets.UTF_8))
         if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))

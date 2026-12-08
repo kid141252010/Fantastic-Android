@@ -355,6 +355,7 @@ internal class ApplePlaybackEngine(
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
                         if (deviceSession != null) (appContext as FantasticApp).appleRuntime.requireCurrent(deviceSession)
+                        decrypt.bindPlayback(resolved)
                         val source = AppleResolvedSource(resolved, decrypt, key)
                         if (accountKey == null) decrypt.bindSegmentCache(cache.openAppleSegments(source.key, source.track))
                         activeResolvedSource = source
@@ -424,12 +425,21 @@ internal class ApplePlaybackEngine(
         activeCacheSource = null
         pendingSeekStartedAtMs = SystemClock.elapsedRealtime()
         loggedSeekStages.clear()
-        var source = activeAlacSource
-        if (source is AlacSource.Online) {
-            val resolved = source.source
-            val completed = resolved.completedCache?.takeIf { it.isCompleteAppleAlac && it.key == resolved.key }
-            if (completed != null) source = AlacSource.Cached(completed, resolved)
+        val currentAlac = activeAlacSource
+        val resolved = when (currentAlac) {
+            is AlacSource.Online -> currentAlac.source
+            is AlacSource.Cached -> currentAlac.fallback
+            else -> null
         }
+        val source = if (resolved != null) {
+            val index = appleAlacSegmentIndex(resolved.track, pendingPositionMs)
+            val completed = resolved.completedCache?.takeIf { it.isCompleteAppleAlac && it.key == resolved.key }
+            when {
+                resolved.decrypt.hasReplaySegment(resolved.track, index) -> AlacSource.Online(resolved)
+                currentAlac is AlacSource.Online && completed != null -> AlacSource.Cached(completed, resolved)
+                else -> currentAlac
+            }
+        } else currentAlac
         val alac = source != null
         val readyTimeline = !alac && timelineInstalled && hasRealMedia3Timeline(activeSerial)
         _state.value = state.copy(ended = false, seekGeneration = seek.seekGeneration,
