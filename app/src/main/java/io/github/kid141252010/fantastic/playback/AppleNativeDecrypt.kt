@@ -393,6 +393,7 @@ internal class AppleNativeDecrypt(
     private val replaySession = AppleReplaySession(deviceSession.epoch, deviceSession.generation, deviceSession.accountKey)
     private var replayPreparation: AppleReplayPreparation<AppleResolvedTrack>? = null
     private var preparationProfile: ApplePlaybackProfile? = null
+    private var preparationSelection: AppleReplaySelection? = null
     private var preparationDownload = false
     private val originMutex = Mutex()
     @Volatile private var restoredOrigin: AppleResolvedTrack? = null
@@ -409,8 +410,9 @@ internal class AppleNativeDecrypt(
         reportMediaFailure(error)
         val next = AppleNativeDecrypt(appContext, client, deviceSession)
         val profile = checkNotNull(preparationProfile)
-        val selection = checkNotNull(replayPreparation).selection
+        val selection = checkNotNull(preparationSelection)
         next.preparationProfile = profile
+        next.preparationSelection = selection
         next.preparationDownload = preparationDownload
         val cursor = qualitySelection
         val resolved = if (cursor != null) {
@@ -459,6 +461,7 @@ internal class AppleNativeDecrypt(
         preparationProfile = profile
         preparationDownload = download
         val selection = AppleReplaySelection(adamId, wanted ?: profile.quality, profile.spatial)
+        preparationSelection = selection
         if (!download) {
             replayCache.prepared(replaySession, selection)?.let { cached ->
                 // A downgraded preparation must not suppress the next play's preferred-tier lookup.

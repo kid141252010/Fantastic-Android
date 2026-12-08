@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.kid141252010.fantastic.data.appleCatalogRequest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -17,7 +18,8 @@ internal class AppleSessionValidator(
     private val developerToken: () -> String?,
     private val client: OkHttpClient = http,
 ) {
-    constructor(context: Context) : this({ AppleDeveloperToken.ensure(context) })
+    // Recovery runs on the service's serialized native actor, never an app/UI coroutine.
+    constructor(context: Context) : this({ runBlocking { AppleDeveloperToken.ensure(context) } })
 
     fun validate(session: ApplePersistedSession): AppleSessionValidation {
         if (session.musicUserToken.isBlank()) return AppleSessionValidation.Unauthorized
