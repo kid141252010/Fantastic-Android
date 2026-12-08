@@ -105,6 +105,7 @@ import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import io.github.kid141252010.fantastic.data.providerRequest
+import io.github.kid141252010.fantastic.data.appleLegacyEditorialLink
 /** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1044,11 +1045,11 @@ private fun AppleCatalogResource.toDiscoveryTarget(fallbackCountry: String?): Br
     "apple-curators", "curators" -> BrowseTarget("curator", id, name, catalogCountry(fallbackCountry))
     "editorial-items", "activities" -> attributes.text("url").ifBlank {
         attributes.obj("link")?.text("url").orEmpty()
-    }.toDiscoveryTarget()
+    }.toDiscoveryTarget(fallbackCountry)
     else -> null
 }
 
-private fun String.toDiscoveryTarget(): BrowseTarget? {
+private fun String.toDiscoveryTarget(fallbackCountry: String? = null): BrowseTarget? {
     if (isBlank()) return null
     val uri = try {
         URI(if (startsWith("/")) "https://music.apple.com$this" else this)
@@ -1056,6 +1057,11 @@ private fun String.toDiscoveryTarget(): BrowseTarget? {
         return null
     }
     if (uri.scheme != "https" || uri.host?.lowercase(Locale.ROOT) !in setOf("music.apple.com", "itunes.apple.com") || uri.userInfo != null) return null
+    appleLegacyEditorialLink(uri, fallbackCountry)?.let { link ->
+        val title = if (link.kind == "charts") AppText.get(R.string.catalog_discovery_target_charts)
+            else AppText.get(R.string.catalog_discovery_target_grouping)
+        return BrowseTarget(link.kind, link.id, title, link.country)
+    }
     val parts = uri.path.split('/').filter(String::isNotBlank)
     val cc = parts.firstOrNull()?.takeIf { it.matches(Regex("[a-zA-Z]{2}")) }?.lowercase(Locale.ROOT) ?: return null
     if (cc.length != 2) return null

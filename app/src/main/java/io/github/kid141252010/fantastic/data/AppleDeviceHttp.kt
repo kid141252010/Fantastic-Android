@@ -60,7 +60,9 @@ internal fun appleCatalogRoute(url: HttpUrl): Int = when {
 /** Catalogue credentials and their web origin are constructed in one place. */
 internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUserToken: String? = null): Request.Builder {
     val token = appleTransportToken(developerToken) ?: throw AppleCatalogTokenMissingException()
-    require("platform" !in url.queryParameterNames) { BackendText.appleCatalogPathInvalid }
+    require(url.host == appleCatalogHost(url.encodedPath) &&
+        if (appleCatalogWebEndpoint(url.encodedPath)) url.queryParameterValues("platform") == listOf("web")
+        else "platform" !in url.queryParameterNames) { BackendText.appleCatalogPathInvalid }
     return Request.Builder().url(url)
         .header("Authorization", "Bearer $token")
         .header("Origin", "https://music.apple.com")
@@ -190,7 +192,7 @@ internal class AppleDeviceHttp(
     private companion object {
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
-        val CATALOG_HOSTS = setOf("api.music.apple.com")
+        val CATALOG_HOSTS = setOf("api.music.apple.com", "amp-api.music.apple.com", "amp-api-edge.music.apple.com")
         val PLAYBACK_HOSTS = setOf("play.music.apple.com", "play.itunes.apple.com")
         val PLAYBACK_PATHS = setOf("/WebObjects/MZPlay.woa/wa/webPlayback", "/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
         val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
