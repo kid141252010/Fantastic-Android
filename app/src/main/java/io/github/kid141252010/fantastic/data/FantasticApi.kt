@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -86,6 +87,42 @@ class FantasticApi(private val prefs: Prefs) {
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
             val payload = r.body?.string().orEmpty().ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
             QqLyricsDocument(req.url, payload)
+        }
+    }
+
+    /** Direct server TTML; cancellation stops this source without affecting parallel backups. */
+    internal suspend fun appleLyrics(id: String, language: String, script: String): String? {
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
+        require(isValidAppleLyricsTag(language) && isValidAppleLyricsTag(script)) { BackendText.appleLyricsTagsInvalid }
+        val url = prefs.baseUrl.trimEnd('/').toHttpUrl().newBuilder()
+            .addPathSegments("lyrics/$id")
+            .addQueryParameter("language", language)
+            .addQueryParameter("script", script)
+            .build()
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(Request.Builder().url(url)
+                .header("Accept", "application/ttml+xml, text/plain;q=0.9, */*;q=0.1").build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!continuation.isCancelled) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val value = response.use {
+                            when {
+                                it.code == 404 || it.code == 204 -> null
+                                !it.isSuccessful -> throw AppleCatalogHttpException(it.code)
+                                else -> it.body?.string()?.takeIf(String::isNotBlank)
+                            }
+                        }
+                        if (!continuation.isCancelled) continuation.resume(value)
+                    } catch (e: IOException) {
+                        if (!continuation.isCancelled) continuation.resumeWithException(e)
+                    }
+                }
+            })
         }
     }
 
