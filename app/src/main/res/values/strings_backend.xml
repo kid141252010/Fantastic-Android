@@ -35,6 +35,7 @@
     <string name="backend_ttml_invalid_time">无效的时间：%1$s</string>
     <string name="backend_ttml_body_missing">TTML 缺少 body</string>
     <string name="backend_alac_quality_missing">该曲目没有所选音质</string>
+    <string name="backend_apple_qualities_unavailable">该曲目没有可用的音质，已尝试所选音质及全部较低档位</string>
     <string name="backend_alac_config_invalid">ALAC 配置无效</string>
     <string name="backend_alac_playlist_empty">ALAC 播放列表为空</string>
     <string name="backend_alac_segments_empty">ALAC 音频分片为空</string>
@@ -51,11 +52,14 @@
     <string name="backend_apple_segment_length_mismatch">Apple 分片长度不符</string>
     <string name="backend_apple_playlist_failed_http">Apple 播放列表获取失败：HTTP %1$d</string>
     <string name="backend_apple_segment_failed_http">Apple 分片获取失败：HTTP %1$d</string>
+    <string name="backend_apple_local_verification_failed">Apple 本地媒体校验失败（校验点 %1$d），并非服务器返回 HTTP 错误</string>
     <string name="backend_apple_decrypt_failed_http">Apple 解密模板获取失败：HTTP %1$d</string>
     <string name="backend_apple_track_id_invalid">Apple 曲目 ID 无效</string>
     <string name="backend_widevine_unavailable">该设备没有 Widevine，不能播放这首仅 AAC-LC 的歌曲</string>
     <string name="backend_atmos_unsupported">该设备不能解码杜比全景声</string>
     <string name="backend_apple_cache_source_mismatch">Apple 缓存音源与请求国家不一致</string>
+    <string name="backend_apple_catalog_token_missing">无法获取 Apple Music 目录令牌，请检查网络后重试</string>
+    <string name="backend_apple_account_token_missing">Apple 账号令牌尚未就绪，请在设置中重新登录后再试</string>
     <string name="backend_download_file_too_large">下载文件过大</string>
     <string name="backend_apple_audio_track_empty">Apple 音频轨道为空</string>
     <string name="backend_apple_cache_quality_changed">Apple 缓存音质已变更</string>
@@ -126,6 +130,8 @@
     <string name="backend_cache_index_commit_failed">播放缓存索引提交失败</string>
     <string name="backend_player_connection_failed">播放器连接失败</string>
     <string name="backend_apple_playback_failed">Apple 播放失败</string>
+    <string name="backend_apple_device_runtime_unavailable">本机 Apple 运行时不可用，未连接服务器音源</string>
+    <string name="backend_apple_device_streaming_only">本机 Apple 模式仅支持在线播放，不下载或导出音频</string>
     <string name="backend_audio_focus_unavailable">音频焦点不可用</string>
     <string name="backend_offline_audio_format_invalid">离线音频格式无效</string>
     <string name="backend_alac_decoder_init_failed">ALAC 解码器初始化失败</string>
@@ -244,6 +250,7 @@
     <string name="backend_apple_lyrics_tags_invalid">歌词语言或文字系统标签无效</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music 目录路径无效</string>
     <string name="backend_apple_storefront_invalid">Apple Music 地区无效</string>
+    <string name="backend_apple_account_storefront_missing">Apple 账号未返回有效地区，搜索已停止</string>
     <string name="backend_apple_resource_id_invalid">Apple Music 资源 ID 无效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>

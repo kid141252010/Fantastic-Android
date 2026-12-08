@@ -101,8 +101,14 @@
     <string name="player_automatic_translation">Automatically created translation</string>
     <string name="player_automatic_pronunciation">Automatically created pronunciation</string>
     <string name="player_a11y_separator">", "</string>
-    <string name="home_sign_in_hint">Sign in to QQ Music or NetEase Cloud Music in Settings to show a mixed personalized feed here.</string>
+    <string name="home_sign_in_hint">Sign in to QQ Music, NetEase Cloud Music, or Apple Music in Settings to show a mixed personalized feed here.</string>
     <string name="home_recommendations_failed">Some recommendations could not be loaded. Refresh to try again.</string>
     <string name="home_recommended_songs">Recommended Songs</string>
     <string name="home_recommended_playlists">Recommended Playlists</string>
+    <string name="home_apple_recommended">Made for You</string>
+    <string name="home_apple_storefront_missing">The Apple Music account region is unavailable. Sign in again in Settings.</string>
+    <string name="home_apple_token_missing">The Apple Music account token is not ready. Sign in again in Settings.</string>
+    <string name="home_apple_failed_http">Apple Music recommendations could not be loaded (HTTP %1$d).</string>
+    <string name="home_apple_failed">Apple Music recommendations are unavailable right now.</string>
+    <string name="home_apple_empty">This account has no Apple Music recommendations yet.</string>
 </resources>

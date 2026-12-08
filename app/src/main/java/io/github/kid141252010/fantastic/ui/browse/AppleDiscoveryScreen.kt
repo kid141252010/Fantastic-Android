@@ -103,13 +103,17 @@ import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.localization.AppText
-/** Native Apple editorial catalogue, using only the configured Fantastic server. */
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
+import io.github.kid141252010.fantastic.data.providerRequest
+import io.github.kid141252010.fantastic.data.appleLegacyEditorialLink
+/** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier) {
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val appleSourceIdentity = rememberAppleSourceIdentity(app)
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
-    val downloads by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val player by app.player.state.collectAsStateWithLifecycle()
     val favoriteSongIds = remember(librarySnapshot) {
         librarySnapshot.items.asSequence()
@@ -176,21 +180,42 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     val requestCountry = target?.country ?: chartCountry ?: storefront
-    LaunchedEffect(radio, requestCountry, area, target, chartKind, genreId, retry) {
+    LaunchedEffect(radio, requestCountry, area, target, chartKind, genreId, retry, appleSourceIdentity) {
+        val requestIdentity = appleSourceIdentity
         moreJob?.cancel()
         loading = true
         loadingMore = false
         error = null
         model = null
         try {
-            model = loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            val loaded = providerRequest(chain = 5, source = 1) {
+                loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            }
+            currentCoroutineContext().ensureActive()
+            if (app.apple.originCacheKey() == requestIdentity) model = loaded
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
+            if (app.apple.originCacheKey() == requestIdentity) {
+                error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
+            }
         } finally {
-            loading = false
+            if (app.apple.originCacheKey() == requestIdentity) loading = false
         }
+    }
+
+    LaunchedEffect(model?.country, chartKind, appleSourceIdentity, retry) {
+        val current = model ?: return@LaunchedEffect
+        val kind = chartKind?.takeIf { it in GENRE_CHARTS } ?: return@LaunchedEffect
+        val country = current.country ?: return@LaunchedEffect
+        try {
+            val genres = providerRequest(chain = 5, source = 1) { app.apple.genres(country).data.mapNotNull { resource ->
+                resource.attributes.text("name").takeIf(String::isNotBlank)?.let { DiscoveryGenre(resource.id, it) }
+            } }
+            if (model?.country == country && chartKind == kind) model = model?.copy(
+                genres = listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) + genres.filterNot { it.id == ALL_GENRES })
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { /* The optional genre picker never clears a successful chart. */ }
     }
 
 
@@ -230,16 +255,17 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     fun playSong(entry: DiscoveryEntry) {
-        appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
+        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
     }
 
     fun queueSong(entry: DiscoveryEntry, insertion: QueueInsertion) {
-        appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
+        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
     }
 
     fun showSongOptions(entry: DiscoveryEntry) {
-        if (appleSongHitForCurrentCountry(entry, storefront)?.track != null) songOptionsEntry = entry
+        if (app.apple.originCacheKey() == appleSourceIdentity && appleSongHitForCurrentCountry(entry, storefront)?.track != null) songOptionsEntry = entry
     }
+
 
     val title = when {
         target != null -> target.title
@@ -400,6 +426,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         try {
                                             val response = app.apple.page(cursor, params = TRACK_PAGE_PARAMS)
                                             currentCoroutineContext().ensureActive()
+                                            if (app.apple.originCacheKey() != appleSourceIdentity) return@launch
                                             val chart = pageModel.nextChartKind
                                             val page = if (chart != null) response.charts(chart).firstOrNull() else null
                                             val more = page?.data ?: response.data
@@ -421,9 +448,11 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
-                                            error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
+                                            if (app.apple.originCacheKey() == appleSourceIdentity) {
+                                                error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
+                                            }
                                         } finally {
-                                            loadingMore = false
+                                            if (app.apple.originCacheKey() == appleSourceIdentity) loadingMore = false
                                         }
                                     }
                                 }
@@ -438,7 +467,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     val menuEntry = songOptionsEntry
     val menuHit = menuEntry?.let { appleSongHitForCurrentCountry(it, storefront) }
     val menuTrack = menuHit?.track
-    LaunchedEffect(menuEntry, storefront) {
+    LaunchedEffect(menuEntry, storefront, appleSourceIdentity) {
         if (menuEntry != null && menuHit == null) songOptionsEntry = null
     }
     BackHandler(enabled = menuEntry != null) { songOptionsEntry = null }
@@ -835,21 +864,11 @@ private suspend fun loadDiscovery(
         AREA_CHARTS -> {
             if (chartKind == null) loadChartShelves(api.charts(storefront = storefront), storefront)
             else {
-                val response = api.charts(genre = genreId, limit = 50, storefront = storefront)
+                val response = api.charts(genre = genreId, limit = 25, storefront = storefront)
                 val country = response.requestStorefront ?: storefront
                 val page = response.charts(chartKind).firstOrNull() ?: return DiscoveryModel(emptyList(), country = country)
-                val genres = if (chartKind in GENRE_CHARTS) {
-                    val available = try {
-                        api.genres(country).data.mapNotNull { resource ->
-                            resource.attributes.text("name").takeIf { it.isNotBlank() }?.let { DiscoveryGenre(resource.id, it) }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) + available.filterNot { it.id == ALL_GENRES }
-                } else emptyList()
+                val genres = if (chartKind in GENRE_CHARTS)
+                    listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) else emptyList()
                 DiscoveryModel(
                     sections = listOf(DiscoverySection(
                         key = "chart-$chartKind", title = page.name ?: chartLabel(chartKind),
@@ -1026,11 +1045,11 @@ private fun AppleCatalogResource.toDiscoveryTarget(fallbackCountry: String?): Br
     "apple-curators", "curators" -> BrowseTarget("curator", id, name, catalogCountry(fallbackCountry))
     "editorial-items", "activities" -> attributes.text("url").ifBlank {
         attributes.obj("link")?.text("url").orEmpty()
-    }.toDiscoveryTarget()
+    }.toDiscoveryTarget(fallbackCountry)
     else -> null
 }
 
-private fun String.toDiscoveryTarget(): BrowseTarget? {
+private fun String.toDiscoveryTarget(fallbackCountry: String? = null): BrowseTarget? {
     if (isBlank()) return null
     val uri = try {
         URI(if (startsWith("/")) "https://music.apple.com$this" else this)
@@ -1038,6 +1057,11 @@ private fun String.toDiscoveryTarget(): BrowseTarget? {
         return null
     }
     if (uri.scheme != "https" || uri.host?.lowercase(Locale.ROOT) !in setOf("music.apple.com", "itunes.apple.com") || uri.userInfo != null) return null
+    appleLegacyEditorialLink(uri, fallbackCountry)?.let { link ->
+        val title = if (link.kind == "charts") AppText.get(R.string.catalog_discovery_target_charts)
+            else AppText.get(R.string.catalog_discovery_target_grouping)
+        return BrowseTarget(link.kind, link.id, title, link.country)
+    }
     val parts = uri.path.split('/').filter(String::isNotBlank)
     val cc = parts.firstOrNull()?.takeIf { it.matches(Regex("[a-zA-Z]{2}")) }?.lowercase(Locale.ROOT) ?: return null
     if (cc.length != 2) return null

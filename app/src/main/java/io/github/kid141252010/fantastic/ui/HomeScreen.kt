@@ -45,6 +45,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
+import io.github.kid141252010.fantastic.data.AppleHomeDiagnosticSnapshot
+import io.github.kid141252010.fantastic.data.AppleHomeDiagnostics
+import io.github.kid141252010.fantastic.data.AppleHomeRecommendationException
+import io.github.kid141252010.fantastic.data.AppleHomeRecommendationFailure
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.MusicProvider
 import io.github.kid141252010.fantastic.data.Source
@@ -53,14 +58,21 @@ import io.github.kid141252010.fantastic.data.ProviderRecommendations
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
+import io.github.kid141252010.fantastic.data.providerRequest
 
 @Composable
-internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSettings: () -> Unit) {
+internal fun HomeScreen(
+    app: FantasticApp,
+    rootNavigationRequest: Int,
+    onSettings: () -> Unit,
+    onOpenApple: (CatalogHit) -> Unit,
+) {
     val summaries by app.providerAccounts.summaries.collectAsStateWithLifecycle()
     val owners = remember(summaries) { summaries.mapValues { it.value.sessionId } }
     var recommendations by remember(owners) { mutableStateOf(ProviderRecommendations()) }
+    var providerFeeds by remember(owners) { mutableStateOf(emptyMap<MusicProvider, ProviderRecommendations>()) }
     var selected by remember(owners, rootNavigationRequest) { mutableStateOf<PersonalizedPlaylist?>(null) }
     var loading by remember(owners) { mutableStateOf(false) }
     var failed by remember(owners) { mutableStateOf(false) }
@@ -70,28 +82,68 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
         loading = true
         failed = false
         try {
-            val results = coroutineScope {
-                owners.keys.map { provider ->
-                    async {
-                        try { app.providerClient(provider).recommendations()
-                        } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) { null }
+            val feeds = providerFeeds.toMutableMap()
+            coroutineScope {
+                owners.keys.forEach { provider -> launch {
+                    val feed = try {
+                        providerRequest(chain = 3, source = provider.ordinal + 2) { app.providerClient(provider).recommendations() }
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (_: Exception) { null }
+                    if (feed == null) failed = true else {
+                        feeds[provider] = feed
+                        providerFeeds = feeds.toMap()
+                        val ranked = owners.keys.mapNotNull { feeds[it] }
+                        // Publish each completed source without waiting for a slow or failed peer.
+                        recommendations = ProviderRecommendations(
+                            songs = (0 until (ranked.maxOfOrNull { it.songs.size } ?: 0)).flatMap { index ->
+                                ranked.mapNotNull { it.songs.getOrNull(index) }
+                            }.distinctBy { it.source to it.id },
+                            playlists = (0 until (ranked.maxOfOrNull { it.playlists.size } ?: 0)).flatMap { index ->
+                                ranked.mapNotNull { it.playlists.getOrNull(index) }
+                            }.distinctBy { it.provider to it.id },
+                        )
                     }
-                }.map { it.await() }
+                } }
             }
-            failed = results.any { it == null }
-            val feeds = results.filterNotNull()
-            // Round-robin preserves each provider's ranking without separate platform shelves.
-            recommendations = ProviderRecommendations(
-                songs = (0 until (feeds.maxOfOrNull { it.songs.size } ?: 0)).flatMap { index ->
-                    feeds.mapNotNull { it.songs.getOrNull(index) }
-                }.distinctBy { it.source to it.id },
-                playlists = (0 until (feeds.maxOfOrNull { it.playlists.size } ?: 0)).flatMap { index ->
-                    feeds.mapNotNull { it.playlists.getOrNull(index) }
-                }.distinctBy { it.provider to it.id },
-            )
         } finally { loading = false }
     }
+    val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val appleSignedIn = appleRuntime.login == AppleLoginState.SignedIn && !appleRuntime.accountKey.isNullOrBlank()
+    var appleFeed by remember(appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront) {
+        mutableStateOf<AppleHomeState>(AppleHomeState.Idle)
+    }
+    LaunchedEffect(appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront, refresh) {
+        if (appleRuntime.login != AppleLoginState.SignedIn || appleRuntime.accountKey.isNullOrBlank()) {
+            appleFeed = AppleHomeState.Failed(AppleHomeRecommendationFailure.SignedOut)
+            AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(signedOut = 1))
+            return@LaunchedEffect
+        }
+        val storefront = appleRuntime.storefront
+        // Replace the previous success before the request so stale cards cannot survive a failure.
+        appleFeed = AppleHomeState.Loading
+        try {
+            val hits = providerRequest(chain = 3, source = 1) { app.apple.homeRecommendations(storefront) }
+            appleFeed = AppleHomeState.Ready(hits)
+            AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(httpStatus = 200, successCount = hits.size))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: AppleHomeRecommendationException) {
+            appleFeed = AppleHomeState.Failed(error.failure, error.httpStatus)
+            AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(
+                noStorefront = if (error.failure == AppleHomeRecommendationFailure.MissingStorefront) 1 else 0,
+                noToken = if (error.failure == AppleHomeRecommendationFailure.MissingToken) 1 else 0,
+                httpStatus = error.httpStatus ?: 0,
+            ))
+        } catch (_: Exception) {
+            appleFeed = AppleHomeState.Failed(AppleHomeRecommendationFailure.Network)
+            AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot())
+        }
+    }
+    val appleHits = (appleFeed as? AppleHomeState.Ready)?.hits.orEmpty()
+    val appleLoading = appleFeed is AppleHomeState.Loading
+    val appleFailure = (appleFeed as? AppleHomeState.Failed)
+        ?.takeIf { it.failure != AppleHomeRecommendationFailure.SignedOut }
+    val anyAccount = owners.isNotEmpty() || appleSignedIn
     val playlist = selected
     if (playlist != null) {
         val accountId = summaries[playlist.provider]?.accountId ?: return
@@ -101,7 +153,7 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             LargeTitle(AppText.get(R.string.player_home), Modifier.weight(1f))
-            if (owners.isNotEmpty()) IconButton(onClick = { refresh++ }, enabled = !loading) {
+            if (anyAccount) IconButton(onClick = { refresh++ }, enabled = !loading && !appleLoading) {
                 Icon(Icons.Rounded.Refresh, AppText.get(R.string.provider_refresh))
             }
             CircularIconButton(onClick = onSettings, modifier = Modifier.padding(end = 8.dp)) {
@@ -114,15 +166,39 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
             contentPadding = LocalBarsPadding.current,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (owners.isEmpty()) item(key = "home-sign-in") { FeedMessage(AppText.get(R.string.home_sign_in_hint)) }
+            if (!anyAccount) item(key = "home-sign-in") { FeedMessage(AppText.get(R.string.home_sign_in_hint)) }
             if (loading) item(key = "home-loading") {
                 CircularProgressIndicator(Modifier.padding(horizontal = Dimens.Page, vertical = 16.dp))
+            }
+            if (appleLoading) item(key = "apple-loading") {
+                CircularProgressIndicator(Modifier.padding(horizontal = Dimens.Page, vertical = 16.dp))
+            }
+            if (appleFailure != null) item(key = "apple-load-error") {
+                FeedMessage(appleFailureText(appleFailure), error = true)
             }
             if (failed) item(key = "home-load-error") {
                 FeedMessage(AppText.get(R.string.home_recommendations_failed), error = true)
             }
-            if (!loading && !failed && owners.isNotEmpty() && recommendations.songs.isEmpty() && recommendations.playlists.isEmpty()) {
+            if (!loading && !failed && !appleLoading && !appleSignedIn && owners.isNotEmpty() &&
+                recommendations.songs.isEmpty() && recommendations.playlists.isEmpty()) {
                 item(key = "home-empty") { FeedMessage(AppText.get(R.string.provider_no_recommendations)) }
+            }
+            if (appleSignedIn && appleFeed is AppleHomeState.Ready && appleHits.isEmpty() &&
+                !loading && !failed && recommendations.songs.isEmpty() && recommendations.playlists.isEmpty()) {
+                item(key = "apple-empty") { FeedMessage(AppText.get(R.string.home_apple_empty)) }
+            }
+            if (appleHits.isNotEmpty()) {
+                item(key = "apple-heading") { FeedHeading(AppText.get(R.string.home_apple_recommended)) }
+                item(key = "apple-shelf") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = Dimens.Page),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(appleHits, key = { "apple:${it.kind}:${it.id}" }) { hit ->
+                            RecommendationCard(hit.title, hit.subtitle, hit.artwork) { onOpenApple(hit) }
+                        }
+                    }
+                }
             }
             if (recommendations.playlists.isNotEmpty()) {
                 item(key = "playlist-heading") { FeedHeading(AppText.get(R.string.home_recommended_playlists)) }
@@ -169,17 +245,41 @@ internal fun HomeScreen(app: FantasticApp, rootNavigationRequest: Int, onSetting
     }
 }
 
+private sealed interface AppleHomeState {
+    data object Idle : AppleHomeState
+    data object Loading : AppleHomeState
+    data class Ready(val hits: List<CatalogHit>) : AppleHomeState
+    data class Failed(
+        val failure: AppleHomeRecommendationFailure,
+        val httpStatus: Int? = null,
+    ) : AppleHomeState
+}
+
+private fun appleFailureText(failed: AppleHomeState.Failed): String = when (failed.failure) {
+    AppleHomeRecommendationFailure.MissingStorefront -> AppText.get(R.string.home_apple_storefront_missing)
+    AppleHomeRecommendationFailure.MissingToken -> AppText.get(R.string.home_apple_token_missing)
+    AppleHomeRecommendationFailure.Http -> failed.httpStatus?.let {
+        AppText.get(R.string.home_apple_failed_http, it)
+    } ?: AppText.get(R.string.home_apple_failed)
+    else -> AppText.get(R.string.home_apple_failed)
+}
+
 @Composable
-private fun RecommendationPlaylistCard(playlist: PersonalizedPlaylist, onClick: () -> Unit) {
+private fun RecommendationCard(title: String, subtitle: String, artworkUrl: String?, onClick: () -> Unit) {
     Column(Modifier.width(168.dp).clickable(role = Role.Button, onClick = onClick)) {
-        Md3MediaArtwork(playlist.artworkUrl, Modifier.fillMaxWidth().aspectRatio(1f), RoundedCornerShape(8.dp))
-        Text(playlist.title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
+        Md3MediaArtwork(artworkUrl, Modifier.fillMaxWidth().aspectRatio(1f), RoundedCornerShape(8.dp))
+        Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (playlist.creator.isNotBlank()) {
-            Text(playlist.creator, Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+@Composable
+private fun RecommendationPlaylistCard(playlist: PersonalizedPlaylist, onClick: () -> Unit) {
+    RecommendationCard(playlist.title, playlist.creator, playlist.artworkUrl, onClick)
 }
 
 @Composable
@@ -201,7 +301,9 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
         error = false
         tracks = emptyList()
         try {
-            tracks = app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+            tracks = providerRequest(chain = 4, source = playlist.provider.ordinal + 2) {
+                app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -248,7 +350,7 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
                     busy = loading,
                     onPlay = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0) } },
                     onShuffle = tracks.takeIf { it.isNotEmpty() }?.let { queue -> { app.player.playQueue(queue, 0, shuffle = true) } },
-                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    onAction = if (downloads.downloadAllowed && downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.catalog_download),
                     actionReady = allReady,
                     onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(playlist.title) }) else null,

@@ -17,15 +17,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -42,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,18 +58,17 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.R
-import io.github.kid141252010.fantastic.data.AppleStorefront
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Source
-import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.LibraryKey
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.ui.library.searchLibrary
@@ -85,6 +82,8 @@ import io.github.kid141252010.fantastic.ui.AmSongRowStyle
 import io.github.kid141252010.fantastic.ui.amListDivider
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.ui.Dimens
+import io.github.kid141252010.fantastic.ui.AppleRegionPicker
+import io.github.kid141252010.fantastic.ui.rememberAppleAccountRegion
 import io.github.kid141252010.fantastic.ui.GlassSheet
 import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.MediaActionContent
@@ -101,6 +100,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
 
 private data class SearchTab(val kind: SearchCatalog.Kind?, @StringRes val labelRes: Int)
 private val searchTabs = listOf(
@@ -144,34 +144,45 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     val term = query.trim()
     val selectedKind = kind
     val appleTopResults = !librarySelected && source == Source.Apple && selectedKind == null
-    val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val regions by app.appleRegions.state.collectAsStateWithLifecycle()
-    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
-    val requestStorefront = if (source == Source.Apple) storefront else ""
-    val server = SourceStatus.normalizeBaseUrl(app.prefs.baseUrl)
-    val regionEntry = regions.entries[server]
-    val storefronts = regionEntry?.storefronts
-    val wrapperRegions = regionEntry?.wrapperRegions
-    val sortedStorefronts = remember(storefronts, wrapperRegions) {
-        storefronts.orEmpty().sortedWith(compareByDescending<AppleStorefront> { it.id in wrapperRegions.orEmpty() }.thenBy { it.id })
+    val runtime = app.appleRuntime
+    val appleAccount by runtime.state.collectAsStateWithLifecycle()
+    val appleSearchActive = source == Source.Apple && !librarySelected
+    val accountConsumer = remember(runtime) { "search:${UUID.randomUUID()}" }
+    DisposableEffect(runtime, appleSearchActive, accountConsumer) {
+        if (appleSearchActive) runtime.retainLease(accountConsumer)
+        onDispose { if (appleSearchActive) runtime.releaseLease(accountConsumer) }
     }
-    var regionsOpen by remember { mutableStateOf(false) }
+    val accountRegion = rememberAppleAccountRegion(app, appleAccount, appleSearchActive)
+    val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
+    var regionPickerOpen by remember { mutableStateOf(false) }
+    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val requestStorefront = if (source == Source.Apple) regionOverride ?: accountRegion.country.orEmpty() else ""
+    val appleSearchBlocked = appleSearchActive && (requestStorefront.isEmpty() ||
+        appleAccount.login != AppleLoginState.SignedIn || appleAccount.availability != AppleRuntimeAvailability.Ready)
+    val regionLoading = appleSearchBlocked && regionOverride == null && accountRegion.loading
+    val regionError = if (appleSearchBlocked) accountRegion.error else null
     val search = remember(app) { SearchCatalog(app.apple, app.netease, app.qq) }
-    val overview = remember(term, source, librarySelected, app.prefs.baseUrl, requestStorefront) { SearchResults() }
-    val category = remember(term, source, librarySelected, selectedKind, app.prefs.baseUrl, requestStorefront) {
+    val requestIdentity = when {
+        librarySelected -> null
+        source == Source.Apple -> appleAccount
+        else -> app.prefs.baseUrl
+    }
+    val overview = remember(term, source, librarySelected, requestIdentity, requestStorefront) { SearchResults() }
+    val category = remember(term, source, librarySelected, selectedKind, requestIdentity, requestStorefront) {
         val seed = selectedKind?.let { selected -> overview.groups.firstOrNull { it.kind == selected } }
         SearchResults(seed?.items.orEmpty(), seed?.next, seed != null)
     }
     val result = if (selectedKind == null) overview else category
     val player by app.player.state.collectAsStateWithLifecycle()
-    val downloadRecords by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloadRecords by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val favoriteKeys = remember(librarySnapshot.items) {
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
-    val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy(OfflineDownload::key) }
+    val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy { it.track.mediaId } }
     val focus = LocalFocusManager.current
     val searchQueryDescription = stringResource(R.string.catalog_search_query_description)
-    val regionDescription = stringResource(R.string.catalog_search_region, storefront.uppercase())
+    val regionDescription = stringResource(R.string.catalog_search_region,
+        requestStorefront.uppercase().ifEmpty { stringResource(R.string.settings_apple_region_follow) })
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
     LaunchedEffect(rootNavigationRequest) {
         if (handledRootNavigationRequest != rootNavigationRequest) {
@@ -182,9 +193,16 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
     }
 
-    LaunchedEffect(result, result.pageRequest, selectedKind, librarySelected,
+    LaunchedEffect(result, result.pageRequest, selectedKind, librarySelected, appleSearchBlocked,
+        regionError, regionLoading,
         if (librarySelected) librarySnapshot.items else null, librarySelected && librarySnapshot.loading) {
         if (term.isEmpty()) return@LaunchedEffect
+        if (appleSearchBlocked) {
+            result.busy = regionLoading
+            result.loaded = false
+            result.error = regionError
+            return@LaunchedEffect
+        }
         if (!librarySelected && result.loaded && result.pageRequest == result.handledPageRequest) return@LaunchedEffect
         if (!librarySelected && result.loaded && (selectedKind != null || appleTopResults) && result.next == null) return@LaunchedEffect
         if (librarySelected && librarySnapshot.loading) return@LaunchedEffect
@@ -211,7 +229,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 }
                 result.loaded = true
             } else if (selectedKind == null && !appleTopResults) {
-                val grouped = search.searchAll(source, term, requestStorefront)
+                val grouped = search.searchAll(source, term, requestStorefront) { partial ->
+                    result.groups = partial.groups
+                    result.failures = partial.failures
+                }
                 result.groups = grouped.groups
                 result.failures = grouped.failures
                 result.loaded = true
@@ -240,7 +261,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     }
 
     LaunchedEffect(result, editing, librarySelected) {
-        if (librarySelected || !editing || term.isEmpty()) return@LaunchedEffect
+        if (librarySelected || !editing || term.isEmpty() || appleSearchBlocked) return@LaunchedEffect
         delay(220)
         try {
             result.suggestions = search.suggestions(source, term, requestStorefront)
@@ -249,6 +270,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         } catch (_: Exception) {
             result.suggestions = emptyList()
         }
+    }
+
+    if (regionPickerOpen && appleSearchActive) {
+        AppleRegionPicker(app, accountRegion.country, onDismiss = { regionPickerOpen = false })
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -287,41 +312,12 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear))
                             }
                         }
-                        if (source == Source.Apple && !librarySelected) {
-                            Box {
-                                TextButton(
-                                    onClick = { focus.clearFocus(); regionsOpen = true },
-                                    modifier = Modifier.semantics { contentDescription = regionDescription },
-                                ) {
-                                    Text(storefront.uppercase())
-                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
-                                }
-                                DropdownMenu(expanded = regionsOpen, onDismissRequest = { regionsOpen = false }) {
-                                    if (sortedStorefronts.isEmpty()) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (regions.loading || regions.refreshingServer == server) stringResource(R.string.catalog_region_loading) else stringResource(R.string.catalog_region_unavailable)) },
-                                            onClick = {}, enabled = false,
-                                        )
-                                    } else {
-                                        if (wrapperRegions == null) {
-                                            DropdownMenuItem(text = { Text(stringResource(R.string.catalog_region_wrapper_unknown)) }, onClick = {}, enabled = false)
-                                        }
-                                        if (storefronts?.none { it.id == storefront } == true) {
-                                            DropdownMenuItem(text = { Text(stringResource(R.string.catalog_region_not_listed)) }, onClick = {}, enabled = false)
-                                        }
-                                        sortedStorefronts.forEach { region ->
-                                            DropdownMenuItem(
-                                                text = { Text(if (region.id in wrapperRegions.orEmpty()) stringResource(R.string.catalog_region_option_wrapper, region.id.uppercase(), region.name) else stringResource(R.string.catalog_region_option, region.id.uppercase(), region.name)) },
-                                                modifier = Modifier.semantics { selected = region.id == storefront },
-                                                trailingIcon = if (region.id == storefront) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
-                                                onClick = {
-                                                    regionsOpen = false
-                                                    if (region.id != app.prefs.storefront) app.prefs.storefront = region.id
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                        if (appleSearchActive) {
+                            TextButton(onClick = { focus.clearFocus(); regionPickerOpen = true },
+                                modifier = Modifier.semantics { contentDescription = regionDescription }) {
+                                Text(requestStorefront.uppercase().ifEmpty { stringResource(R.string.settings_apple_region_short) },
+                                    style = MaterialTheme.typography.labelLarge)
+                                Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -335,7 +331,6 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     selected = !librarySelected && source == option.source,
                     onClick = {
                         if (option.source == Source.Netease && kind == SearchCatalog.Kind.Video) kind = null
-                        regionsOpen = false
                         librarySelected = false
                         source = option.source
                     },
@@ -347,7 +342,6 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 selected = librarySelected,
                 onClick = {
                     if (kind in setOf(SearchCatalog.Kind.Playlist, SearchCatalog.Kind.Video)) kind = null
-                    regionsOpen = false
                     librarySelected = true
                 },
                 shape = SegmentedButtonDefaults.itemShape(sources.size, sources.size + 1),
@@ -373,7 +367,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
         if (term.isEmpty() && !editing && source == Source.Apple && !librarySelected) {
             Box(Modifier.weight(1f)) {
-                key(storefront) {
+                key(app.prefs.storefront) {
                     AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest, onOpen = onOpen, searchLanding = true)
                 }
             }
@@ -422,7 +416,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 },
                                 trailing = if (hit == null) null else ({ Icon(Icons.Rounded.ChevronRight, contentDescription = null) }),
                                 onClick = {
-                                    if (source == Source.Apple && requestStorefront != app.prefs.storefront) return@Md3MediaRow
+                                    if (appleSearchBlocked) return@Md3MediaRow
                                     focus.clearFocus()
                                     if (hit != null) onOpen(hit) else suggestion.query?.let { query = it }
                                 },
@@ -472,7 +466,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                 } else if (error != null) item("error") {
                     Md3EmptyState(stringResource(R.string.catalog_search_failed_title), error, icon = Icons.Rounded.ErrorOutline) {
-                        FilledTonalButton(onClick = { result.pageRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
+                        FilledTonalButton(onClick = {
+                            if (appleSearchBlocked) accountRegion.retry()
+                            else result.pageRequest++
+                        }) { Text(stringResource(R.string.catalog_retry)) }
                     }
                 } else if (result.loaded && noResults && !(librarySelected && librarySnapshot.persistenceError)) item("empty") {
                     Md3EmptyState(stringResource(R.string.catalog_no_search_results_title), stringResource(R.string.catalog_no_search_results_message), icon = Icons.Rounded.Search)
@@ -534,7 +531,7 @@ private fun SearchHitRow(
             modifier = rowModifier,
             showDivider = false,
             onClick = {
-                if (!librarySelected && hit.source == Source.Apple && storefront != app.prefs.storefront) return@AmSongRow
+                if (!librarySelected && hit.source == Source.Apple && storefront.isEmpty()) return@AmSongRow
                 focus.clearFocus()
                 app.player.play(track)
             },
@@ -543,15 +540,15 @@ private fun SearchHitRow(
                     downloadLabel?.let { Text(it, color = amSecondaryLabelColor(), style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     AmSongMoreButton(onClick = {
-                        if (!librarySelected && hit.source == Source.Apple && storefront != app.prefs.storefront) return@AmSongMoreButton
+                        if (!librarySelected && hit.source == Source.Apple && storefront.isEmpty()) return@AmSongMoreButton
                         focus.clearFocus(); actionsOpen = true
-                    }, enabled = librarySelected || hit.source != Source.Apple || storefront == app.prefs.storefront)
+                    }, enabled = librarySelected || hit.source != Source.Apple || storefront.isNotEmpty())
                 }
             },
             queueSwipeActions = queueActions,
             onQueueSwipe = { insertion ->
                 val latest = latestHit
-                if (librarySelected || latest.source != Source.Apple || latestStorefront == app.prefs.storefront) {
+                if (librarySelected || latest.source != Source.Apple || latestStorefront.isNotEmpty()) {
                     latest.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
                 }
             },
@@ -562,7 +559,7 @@ private fun SearchHitRow(
             subtitle = subtitle,
             modifier = rowModifier,
             onClick = {
-                if (!librarySelected && hit.source == Source.Apple && storefront != app.prefs.storefront) return@Md3MediaRow
+                if (!librarySelected && hit.source == Source.Apple && storefront.isEmpty()) return@Md3MediaRow
                 focus.clearFocus()
                 if (librarySelected && hit.kind == "album") onOpenLibraryAlbum(hit) else onOpen(hit)
             },
@@ -573,20 +570,20 @@ private fun SearchHitRow(
             trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
         )
     }
-    if (track != null && actionsOpen && (librarySelected || hit.source != Source.Apple || storefront == app.prefs.storefront)) {
+    if (track != null && actionsOpen && (librarySelected || hit.source != Source.Apple || storefront.isNotEmpty())) {
         GlassSheet(hit.title, onDismissRequest = { actionsOpen = false }, showHeader = false) {
             MediaActionContent(hit, app.library, listOf(track),
                 onPlay = {
                     actionsOpen = false
-                    if (hit.source != Source.Apple || librarySelected || storefront == app.prefs.storefront) app.player.play(track)
+                    if (hit.source != Source.Apple || librarySelected || storefront.isNotEmpty()) app.player.play(track)
                 },
                 onView = {
                     actionsOpen = false
-                    if (hit.source != Source.Apple || librarySelected || storefront == app.prefs.storefront) onOpen(hit)
+                    if (hit.source != Source.Apple || librarySelected || storefront.isNotEmpty()) onOpen(hit)
                 },
                 onOpenRelated = { related ->
                     if (actionsOpen && latestHit == hit && hit.kind == "song" &&
-                        (librarySelected || hit.source != Source.Apple || storefront == app.prefs.storefront)) {
+                        (librarySelected || hit.source != Source.Apple || storefront.isNotEmpty())) {
                         actionsOpen = false
                         latestOnOpen(related)
                     }

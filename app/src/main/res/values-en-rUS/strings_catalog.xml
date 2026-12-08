@@ -16,13 +16,7 @@
     <string name="catalog_search_placeholder">Artists, songs, albums, and more</string>
     <string name="catalog_search_back">Back to Search</string>
     <string name="catalog_search_clear">Clear Search</string>
-    <string name="catalog_search_region">Apple Music search region: %1$s</string>
-    <string name="catalog_region_loading">Reading regions…</string>
-    <string name="catalog_region_unavailable">Region list unavailable. Refresh it in Settings.</string>
-    <string name="catalog_region_wrapper_unknown">Wrapper support status unknown</string>
-    <string name="catalog_region_not_listed">Current region is not in the region list</string>
-    <string name="catalog_region_option">%1$s · %2$s</string>
-    <string name="catalog_region_option_wrapper">%1$s · %2$s · wrapper supported</string>
+    <string name="catalog_search_region">Apple Music search region: %1$s. Tap to change.</string>
     <string name="catalog_library_tab">Library</string>
     <string name="catalog_search_top_results">Top Results</string>
     <string name="catalog_library_search_title">Search Library</string>
@@ -164,8 +158,8 @@
     <string name="catalog_section_audio_extras">More Audio</string>
     <string name="catalog_section_video_extras">More Video</string>
     <string name="catalog_unavailable_resource">Resource unavailable. Return to Search.</string>
-    <string name="catalog_apple_forbidden">Apple Music denied access. Check the server account and storefront settings.</string>
-    <string name="catalog_apple_not_found">This resource was not found in the current storefront. Return to Search or choose another storefront.</string>
+    <string name="catalog_apple_forbidden">Apple Music denied access. Check the current Apple account’s authorization.</string>
+    <string name="catalog_apple_not_found">This resource was not found in the account’s region. Return to Search and open it again.</string>
     <string name="catalog_apple_http_error">Apple Music failed to load (HTTP %1$d). Try again later.</string>
     <string name="catalog_invalid_config">The resource ID or server configuration is invalid. Return to Search and check Settings.</string>
     <string name="catalog_load_failed">Loading failed. Check the network, Fantastic server, and source-account settings, then try again.</string>

@@ -12,10 +12,13 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import io.github.kid141252010.fantastic.BuildConfig
+import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
+import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -24,10 +27,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,20 +36,19 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Response
 import okhttp3.OkHttpClient
-import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.ConcurrentHashMap
 import java.util.LinkedHashMap
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.ceil
 
 internal data class AppleVariant(
-    val url: String,
+    val url: String?,
     val groupId: String,
     val codecs: String,
     val bandwidth: Long,
@@ -75,14 +74,14 @@ internal data class AppleMediaSegment(
 internal enum class KeyKind { PREFETCH, TRACK, WIDEVINE }
 
 internal data class AppleMediaPlaylist(
-    val playlistUrl: HttpUrl,
-    val resourceUrl: HttpUrl,
+    val playlistUrl: HttpUrl?,
+    val resourceUrl: HttpUrl?,
     val adamId: String,
     val init: AppleByteRange,
     val segments: List<AppleMediaSegment>,
     val durationMs: Long,
     val totalBytes: Long,
-    val sourceText: String,
+    val sourceText: String?,
 )
 
 internal data class AppleSampleRange(
@@ -125,16 +124,12 @@ internal data class AppleResolvedSource(val track: AppleResolvedTrack, val decry
 }
 
 private data class AppleSegmentKey(
-    val session: String,
-    val resourceUrl: HttpUrl,
     val adamId: String,
     val groupId: String,
     val codecs: String,
     val sampleRate: Int,
     val bitDepth: Int,
     val range: AppleByteRange,
-    val keyKind: KeyKind?,
-    val keyUri: String?,
 )
 
 internal enum class AppleSegmentPriority { Playback, Download, Background }
@@ -367,11 +362,15 @@ private class AppleSegmentHttpTrace(private val job: Long, private val index: In
 internal class AppleNativeDecrypt(
     context: Context,
     appleMediaClient: OkHttpClient,
-    server: String,
+    private val deviceSession: AppleDeviceSession,
 ) {
     private val appContext = context.applicationContext
-    private val server = SourceStatus.normalizeBaseUrl(server)?.toHttpUrlOrNull()
-        ?: throw IOException(BackendText.serverInvalid)
+
+    private fun deviceRuntime(expected: AppleDeviceSession): AppleRuntimeClient {
+        val runtime = (appContext as FantasticApp).appleRuntime
+        runtime.requireCurrent(expected)
+        return runtime
+    }
     private val client = appleMediaClient.newBuilder()
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -387,8 +386,46 @@ internal class AppleNativeDecrypt(
     private val urgentSegments = mutableSetOf<AppleSegmentKey>()
     private val rangeLock = Any()
     private val rangeIdentities = mutableMapOf<HttpUrl, AppleRangeIdentity>()
-    private val preparationId = UUID.randomUUID().toString()
     @Volatile private var segmentCache: AppleSegmentCache? = null
+    @Volatile private var loggedPrepare = false
+    @Volatile private var loggedDecrypt = false
+    private val replayCache = (appContext as FantasticApp).appleReplayCache
+    private val replaySession = AppleReplaySession(deviceSession.epoch, deviceSession.generation, deviceSession.accountKey)
+    private var replayPreparation: AppleReplayPreparation<AppleResolvedTrack>? = null
+    private var preparationProfile: ApplePlaybackProfile? = null
+    private var preparationSelection: AppleReplaySelection? = null
+    private var preparationDownload = false
+    private val originMutex = Mutex()
+    @Volatile private var restoredOrigin: AppleResolvedTrack? = null
+    private var qualitySelection: AppleQualitySelection? = null
+    internal val authorization: AppleDeviceSession get() = deviceSession
+
+    internal fun canFallBack(track: AppleResolvedTrack, error: IOException): Boolean =
+        error.appleQualityCanFallBack() && (qualitySelection?.canReject(track.variant, error) == true ||
+            qualitySelection == null && replayPreparation?.value === track)
+
+    internal suspend fun fallBack(track: AppleResolvedTrack, error: IOException,
+        priority: AppleSegmentPriority): Pair<AppleNativeDecrypt, AppleResolvedTrack> {
+        check(canFallBack(track, error))
+        reportMediaFailure(error)
+        val next = AppleNativeDecrypt(appContext, client, deviceSession)
+        val profile = checkNotNull(preparationProfile)
+        val selection = checkNotNull(preparationSelection)
+        next.preparationProfile = profile
+        next.preparationSelection = selection
+        next.preparationDownload = preparationDownload
+        val cursor = qualitySelection
+        val resolved = if (cursor != null) {
+            cursor.reject(track.variant, error)
+            next.qualitySelection = cursor
+            next.resolveSelection(track.media.adamId, cursor, priority)
+        } else {
+            next.prepareRemote(track.media.adamId, selection.quality, profile, priority, preparationDownload,
+                rejected = track.variant to error)
+        }
+        next.replayPreparation = resolved.replayPreparation(selection)
+        return next to resolved
+    }
 
     internal fun bindSegmentCache(cache: AppleSegmentCache) {
         val namespace = cache.namespace
@@ -397,114 +434,106 @@ internal class AppleNativeDecrypt(
         segmentCache?.takeIf { it !== cache }?.detachPlayback()
         segmentCache = cache
     }
+
     internal fun detachSegmentCache() {
         segmentCache?.detachPlayback()
     }
 
     internal fun ensureSegmentHealthy(track: AppleResolvedTrack) {
-        ensureRangeHealthy(track.media.resourceUrl)
+        deviceRuntime(deviceSession)
+        (track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl)?.let(::ensureRangeHealthy)
         val cache = segmentCache ?: return
         val namespace = cache.namespace
         if (cache.track !== track || namespace.adamId != track.media.adamId || namespace.groupId != track.variant.groupId ||
             namespace.codecs != track.variant.codecs || namespace.sampleRate != track.variant.sampleRate ||
             namespace.bitDepth != track.variant.bitDepth || namespace.resourceUrl != track.media.resourceUrl.toString() ||
-            cache.isInvalid()) throw IOException(BackendText.appleSegmentFailed(502))
+            cache.isInvalid()) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity)
     }
 
     suspend fun prepare(
         adamId: String,
         wanted: String?,
         profile: ApplePlaybackProfile,
-        requiredGroup: String? = null,
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
+        download: Boolean = false,
+    ): AppleResolvedTrack {
+        deviceRuntime(deviceSession)
+        preparationProfile = profile
+        preparationDownload = download
+        val selection = AppleReplaySelection(adamId, wanted ?: profile.quality, profile.spatial)
+        preparationSelection = selection
+        if (!download) {
+            replayCache.prepared(replaySession, selection)?.let { cached ->
+                // A downgraded preparation must not suppress the next play's preferred-tier lookup.
+                if (cached.value.variant.isPreferredQuality(selection.quality, profile.spatial)) {
+                    replayPreparation = cached
+                    reportQuality(AppleQualityDiagnostic(appleQualityCode(selection.quality),
+                        appleQualityCode(cached.value.variant.qualityTier), appleQualityCode(cached.value.variant.qualityTier), 0, 0, 7))
+                    return cached.value
+                }
+            }
+        }
+        try {
+            val track = prepareRemote(adamId, wanted, profile, priority, download)
+            replayPreparation = track.replayPreparation(selection)
+            return track
+        } catch (error: IOException) {
+            reportMediaFailure(error)
+            throw error
+        }
+    }
+
+    private suspend fun prepareRemote(
+        adamId: String,
+        wanted: String?,
+        profile: ApplePlaybackProfile,
+        priority: AppleSegmentPriority,
+        download: Boolean,
+        retainSelection: Boolean = true,
+        rejected: Pair<AppleVariant, IOException>? = null,
     ): AppleResolvedTrack {
         require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
-        val parseUrl = server.newBuilder().addPathSegment("parse").addPathSegment("song").addPathSegment(adamId).build()
-        val parse = getJson(parseUrl, BackendText::applePlaylistFailed)
-        if (parse.optInt("code", -1) != 0) {
-            throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
+        val masterUrl = deviceRuntime(deviceSession).manifest(adamId, download, deviceSession)
+        if (!loggedPrepare) {
+            loggedPrepare = true
+            PlaybackDebugDiagnostics.audio("Apple", adamId, wanted ?: profile.quality,
+                "authorize", "manifest-ready", businessCode = 1)
         }
-        val masterUrl = parse.optJSONObject("data")?.optString("masterUrl")?.takeIf(String::isNotBlank)
-            ?: throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
-        val variants: List<AppleVariant>
-        val masterMediaUrl: HttpUrl?
-        if (masterUrl.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", ignoreCase = true) == true) {
-            masterMediaUrl = requireHttps(masterUrl)
-            val masterText = getText(masterMediaUrl, BackendText::applePlaylistFailed)
-            variants = parseMaster(masterText, masterMediaUrl)
-            if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
-        } else {
-            masterMediaUrl = null
-            val playbackUrl = server.newBuilder().addPathSegment("mv").addPathSegment("webplayback").addPathSegment(adamId).build()
-            val playback = getJson(playbackUrl, BackendText::applePlaylistFailed)
-            if (playback.optInt("code", -1) != 0) throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
-            val mediaUrl = playback.optJSONObject("data")?.optString("m3u8")?.takeIf(String::isNotBlank)
-                ?: throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
-            variants = listOf(AppleVariant(requireHttps(mediaUrl).newBuilder().fragment("adamId=$adamId").build().toString(),
-                "audio-stereo-256", "mp4a.40.2", 256_000L, "2", 0, 0, widevine = true))
-        }
-        if (variants.singleOrNull()?.widevine == true && !android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-            throw IOException(BackendText.widevineUnavailable)
-        }
+        val masterMediaUrl = requireHttps(masterUrl)
+        val masterText = getText(masterMediaUrl, AppleMediaStage.Master, BackendText::applePlaylistFailed)
+        val variants = parseMaster(masterText, masterMediaUrl)
+        val selection = AppleQualitySelection(variants, wanted?.takeIf(String::isNotBlank) ?: profile.quality,
+            profile.spatial, BackendText.appleQualitiesUnavailable, ::reportQuality)
+        rejected?.let { selection.resumeAfter(it.first, it.second) }
+        if (retainSelection) qualitySelection = selection
+        return resolveSelection(adamId, selection, priority)
+    }
 
-        if (requiredGroup != null) {
-            val exact = variants.filter { it.groupId == requiredGroup }
-            val candidate = exact.firstOrNull { isPlayable(it) }
-                ?: throw IOException(BackendText.alacQualityMissing)
-            return prepareCandidate(candidate, adamId, priority)
-        }
+    private fun reportQuality(value: AppleQualityDiagnostic) {
+        PlaybackDebugDiagnostics.appleQuality(value.requested, value.attempted, value.actual,
+            value.downgrades, value.reason, value.event)
+    }
 
-        val requestedProfile = when (wanted) {
-            "hires", "lossless", "high", "efficient" -> profile.copy(quality = wanted)
-            else -> profile
+    private fun reportMediaFailure(error: IOException) {
+        val event = error.appleMediaDiagnostic() ?: return
+        PlaybackDebugDiagnostics.appleMedia(event.kind, event.stage, event.point, event.http, event.host)
+    }
+
+    private suspend fun resolveSelection(adamId: String, selection: AppleQualitySelection,
+        priority: AppleSegmentPriority): AppleResolvedTrack = selection.resolve { candidate ->
+        try {
+            if (!isPlayable(candidate)) throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable,
+                if (candidate.audioQuality == "atmos") BackendText.atmosUnsupported else BackendText.audioFormatInvalid)
+            prepareCandidate(candidate, adamId, priority)
+        } catch (error: IOException) {
+            reportMediaFailure(error)
+            throw error
         }
-        val explicit = wanted?.takeIf { it.isNotBlank() && it !in APPLE_PROFILE_QUALITIES }
-        if (explicit != null) {
-            val exact = variants.filter { it.groupId == explicit || it.quality == explicit }
-            val choices = exact.ifEmpty { variants.filter { matchesWanted(it, explicit) } }.sortedWith(variantComparator(explicit))
-            if (choices.isEmpty()) throw IOException(BackendText.alacQualityMissing)
-            var unsupportedAtmos = false
-            for (candidate in choices) {
-                if (!isPlayable(candidate)) {
-                    if (explicit == "atmos" && candidate.groupId.contains("atmos", true)) unsupportedAtmos = true
-                    continue
-                }
-                try {
-                    return prepareCandidate(candidate, adamId, priority)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: IOException) {
-                    if (!candidate.groupId.contains("alac", true)) throw error
-                }
-            }
-            if (unsupportedAtmos || explicit == "atmos" && choices.any { it.groupId.contains("atmos", true) }) {
-                throw IOException(BackendText.atmosUnsupported)
-            }
-            throw IOException(BackendText.alacQualityMissing)
-        }
-        val ordered = selectOrder(variants, requestedProfile)
-        var unsupportedAtmos = false
-        for (candidate in ordered) {
-            if (!isPlayable(candidate)) {
-                if (candidate.groupId.contains("atmos", true)) unsupportedAtmos = true
-                continue
-            }
-            try {
-                return prepareCandidate(candidate, adamId, priority)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: IOException) {
-                if (candidate.groupId.contains("alac", true)) continue
-                throw error
-            }
-        }
-        if (unsupportedAtmos) throw IOException(BackendText.atmosUnsupported)
-        throw IOException(BackendText.applePlaylistFailed(502))
     }
 
     private suspend fun prepareCandidate(variant: AppleVariant, adamId: String, priority: AppleSegmentPriority): AppleResolvedTrack {
-        val url = requireHttps(variant.url)
-        val text = getText(url, BackendText::applePlaylistFailed)
+        val url = requireHttps(checkNotNull(variant.url))
+        val text = getText(url, AppleMediaStage.Candidate, BackendText::applePlaylistFailed)
         val media = parseMediaPlaylist(text, url, adamId)
         val rawInit = fetchRange(media, media.init, BackendText::appleSegmentFailed,
             captureResourceIdentity = true, priority = priority).bytes
@@ -512,21 +541,21 @@ internal class AppleNativeDecrypt(
         val isWidevine = variant.widevine || widevineUri != null
         if (isWidevine) {
             if (!android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-                throw IOException(BackendText.widevineUnavailable)
+                throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.widevineUnavailable)
             }
-            val original = widevineUri ?: throw IOException(BackendText.applePlaylistFailed(502))
-            val pssh = appleWidevinePssh(original) ?: throw IOException(BackendText.applePlaylistFailed(502))
+            val original = widevineUri ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WidevineKey)
+            val pssh = appleWidevinePssh(original) ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WidevinePssh)
             return AppleResolvedTrack(variant.copy(widevine = true), media, rawInit, null, null, original, pssh)
         }
-        val alacData = if (variant.groupId.contains("alac", true)) findAlacTrackData(rawInit) else null
+        val alacData = if (variant.isAlac) findAlacTrackData(rawInit) else null
         val alacCookie = alacData?.first
         val alacTiming = alacData?.second
         val alacConfig = alacCookie?.let(::parseAlacConfig)
-        if (variant.groupId.contains("alac", true)) {
-            val cookie = alacCookie ?: throw IOException(BackendText.alacQualityMissing)
-            val config = alacConfig ?: throw IOException(BackendText.alacQualityMissing)
+        if (variant.isAlac) {
+            val cookie = alacCookie ?: throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
+            val config = alacConfig ?: throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
             val decoder = runCatching { AlacDecoder.open(cookie) }.getOrDefault(0L)
-            if (decoder == 0L) throw IOException(BackendText.alacQualityMissing)
+            if (decoder == 0L) throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
             try {
                 val channelMask = when (config.channels) {
                     1 -> AudioFormat.CHANNEL_OUT_MONO
@@ -537,7 +566,7 @@ internal class AppleNativeDecrypt(
                 val sampleRate = variant.sampleRate.takeIf { it > 0 } ?: readU32(cookie, 20).toInt()
                 if (channelMask == AudioFormat.CHANNEL_INVALID || sampleRate <= 0 ||
                     AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT) == AudioTrack.ERROR_BAD_VALUE) {
-                    throw IOException(BackendText.alacQualityMissing)
+                    throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
                 }
             } finally {
                 AlacDecoder.closeSafe(decoder)
@@ -549,10 +578,58 @@ internal class AppleNativeDecrypt(
 
     suspend fun fetchInit(track: AppleResolvedTrack): ByteArray = track.initBytes.copyOf()
 
+
+    private fun replayBlock(track: AppleResolvedTrack, index: Int): AppleReplayBlock? {
+        val segment = track.media.segments.getOrNull(index) ?: return null
+        if (track.variant.widevine || segment.keyKind == KeyKind.WIDEVINE) return null
+        return AppleReplayBlock(segment.range.start, segment.range.end + 1L,
+            segment.startMs, segment.startMs + segment.durationMs)
+    }
+
+    internal fun hasReplaySegment(track: AppleResolvedTrack, index: Int): Boolean {
+        val block = replayBlock(track, index) ?: return false
+        return replayCache.contains(replaySession, track.replayKey(), block)
+    }
+
+
+    internal suspend fun readPlaybackSegment(track: AppleResolvedTrack, index: Int): AppleReplayRead =
+        readSegment(track, index, AppleSegmentPriority.Playback)
+
+    private suspend fun readSegment(track: AppleResolvedTrack, index: Int, priority: AppleSegmentPriority): AppleReplayRead {
+        currentCoroutineContext().ensureActive()
+        ensureSegmentHealthy(track)
+        val block = replayBlock(track, index)
+        val read = if (block == null) AppleReplayRead(fetchSegmentTransport(track, index, priority), hit = false)
+        else replayCache.readOrLoad(replaySession, track.replayKey(), block, replayPreparation) {
+            fetchSegmentTransport(originFor(track, priority), index, priority)
+        }
+        ensureSegmentHealthy(track)
+        return read
+    }
+
+    private suspend fun originFor(track: AppleResolvedTrack, priority: AppleSegmentPriority): AppleResolvedTrack {
+        if (track.media.resourceUrl != null) return track
+        return originMutex.withLock {
+            restoredOrigin ?: prepareRemote(track.media.adamId, track.variant.groupId,
+                checkNotNull(preparationProfile), priority, preparationDownload, retainSelection = false).also { origin ->
+                if (!track.matchesReplayLayout(origin)) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.ReplayLayout)
+                restoredOrigin = origin
+            }
+        }
+    }
+
     suspend fun fetchSegment(
         track: AppleResolvedTrack,
         index: Int,
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
+    ): ByteArray {
+        return readSegment(track, index, priority).bytes
+    }
+
+    private suspend fun fetchSegmentTransport(
+        track: AppleResolvedTrack,
+        index: Int,
+        priority: AppleSegmentPriority,
     ): ByteArray {
         if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
         ensureSegmentHealthy(track)
@@ -631,9 +708,8 @@ internal class AppleNativeDecrypt(
 
     private fun segmentKey(track: AppleResolvedTrack, index: Int): AppleSegmentKey {
         val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
-        return AppleSegmentKey(segmentCache?.namespace?.id ?: preparationId, track.media.resourceUrl,
-            track.media.adamId, track.variant.groupId, track.variant.codecs, track.variant.sampleRate,
-            track.variant.bitDepth, segment.range, segment.keyKind, segment.keyUri)
+        return AppleSegmentKey(track.media.adamId, track.variant.groupId, track.variant.codecs,
+            track.variant.sampleRate, track.variant.bitDepth, segment.range)
     }
 
     private suspend fun produceSegment(track: AppleResolvedTrack, index: Int, ticket: AppleSegmentTicket): AppleFetchedSegment {
@@ -650,6 +726,9 @@ internal class AppleNativeDecrypt(
         } catch (cancelled: CancellationException) {
             status = "cancelled"
             throw cancelled
+        } catch (error: IOException) {
+            reportMediaFailure(error)
+            throw error
         } finally {
             AppleSegmentAdmission.release(ticket)
             AppleSegmentAdmission.trace(ticket, track, index, "end", size, status)
@@ -660,78 +739,68 @@ internal class AppleNativeDecrypt(
     internal fun segmentLookahead(track: AppleResolvedTrack, priority: AppleSegmentPriority): Int {
         ensureSegmentHealthy(track)
         return synchronized(rangeLock) {
-            when (rangeIdentities[track.media.resourceUrl]?.mode ?: AppleRangeMode.Unknown) {
+            when (rangeIdentities[track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl]?.mode ?: AppleRangeMode.Unknown) {
                 AppleRangeMode.Verified -> when (priority) {
                     AppleSegmentPriority.Playback -> AUDIO_LANES
                     AppleSegmentPriority.Download -> APPLE_DOWNLOAD_SEGMENT_LOOKAHEAD
                     AppleSegmentPriority.Background -> 2
                 }
                 AppleRangeMode.Unknown, AppleRangeMode.Serial -> 1
-                AppleRangeMode.Failed -> throw IOException(BackendText.appleSegmentFailed(502))
+                AppleRangeMode.Failed -> throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
             }
         }
     }
 
     internal fun segmentRangeMode(track: AppleResolvedTrack): String = synchronized(rangeLock) {
-        (rangeIdentities[track.media.resourceUrl]?.mode ?: AppleRangeMode.Unknown).name
+        (rangeIdentities[track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl]?.mode ?: AppleRangeMode.Unknown).name
+    }
+
+    internal fun verifiedRangeIdentity(track: AppleResolvedTrack): AppleSegmentRangeIdentity? = synchronized(rangeLock) {
+        rangeIdentities[track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl]
+            ?.takeIf { it.mode == AppleRangeMode.Verified }?.toCacheIdentity()
     }
 
     private fun ensureRangeHealthy(resource: HttpUrl) {
         val failed = synchronized(rangeLock) { rangeIdentities[resource]?.mode == AppleRangeMode.Failed }
         if (failed) {
             segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
-            throw IOException(BackendText.appleSegmentFailed(502))
+            throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
         }
     }
 
     private suspend fun fetchSegmentUncached(track: AppleResolvedTrack, index: Int, job: Long,
-        priority: AppleSegmentPriority): AppleFetchedSegment = supervisorScope {
+        priority: AppleSegmentPriority): AppleFetchedSegment {
         val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
-        val fetched: AppleFetchedRange
-        val handle: Long
-        if (segment.keyKind == KeyKind.TRACK) {
-            val range = async {
-                fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                    job = job, index = index, priority = priority)
-            }
-            val template = async { templateHandle(track.media.adamId, checkNotNull(segment.keyUri)) }
+        val fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
+            job = job, index = index, priority = priority)
+        deviceRuntime(deviceSession)
+        if (segment.keyKind == KeyKind.WIDEVINE) return AppleFetchedSegment(fetched.bytes,
+            fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
+        val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
+        val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming)
+        val bytes = if (encrypted) {
+            val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
+            val uri = checkNotNull(segment.keyUri)
             try {
-                select<Unit> {
-                    range.onAwait { }
-                    template.onAwait { }
+                deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
+                    IntArray(samples.size) { samples[it].end - samples[it].start },
+                    Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+            } catch (error: Exception) {
+                if (error !is CancellationException) {
+                    PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                        "decrypt", "failed", businessCode = 2)
                 }
-                fetched = range.await()
-                handle = template.await()
-            } finally {
-                withContext(NonCancellable) {
-                    range.cancelAndJoin()
-                    template.cancelAndJoin()
-                }
+                throw error
             }
-        } else {
-            fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                job = job, index = index, priority = priority)
-            if (segment.keyKind == KeyKind.WIDEVINE) {
-                return@supervisorScope AppleFetchedSegment(fetched.bytes,
-                    fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
-            }
-            handle = if (segment.keyKind == KeyKind.PREFETCH) prefetchHandle() else 0L
+        } else fetched.bytes
+        if (encrypted && !loggedDecrypt) {
+            loggedDecrypt = true
+            PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                "decrypt", "ready", businessCode = 2, bytes = bytes.size.toLong())
         }
-        val bytes = fetched.bytes
-        val samples = scanFragment(bytes, handle != 0L, track.alacTiming)
-        for (sample in samples) {
-            if (sample.start < 0 || sample.end > bytes.size || sample.end < sample.start) {
-                throw IOException(BackendText.appleSegmentFailed(502))
-            }
-            if (handle != 0L) {
-                val encrypted = bytes.copyOfRange(sample.start, sample.end)
-                val plain = Temari.decryptSafe(handle, encrypted)
-                if (plain.size != encrypted.size) throw IOException(BackendText.appleDecryptFailed(502))
-                plain.copyInto(bytes, sample.start)
-            }
-            track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
-        }
-        AppleFetchedSegment(bytes, fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
+        for (sample in samples) track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
+        return AppleFetchedSegment(bytes,
+            fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
     }
 
     internal fun sampleRanges(fragment: ByteArray, timing: AppleAlacTiming?): List<AppleSampleRange> =
@@ -752,13 +821,15 @@ internal class AppleNativeDecrypt(
         }.toByteArray(Charsets.UTF_8)
     }
     fun generatedWidevinePlaylist(track: AppleResolvedTrack, requestId: Long): ByteArray {
-        val keyUri = track.widevineUri ?: throw IOException(BackendText.applePlaylistFailed(502))
-        val pssh = track.widevinePssh ?: throw IOException(BackendText.applePlaylistFailed(502))
+        val keyUri = track.widevineUri ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WidevineKey)
+        val pssh = track.widevinePssh ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WidevinePssh)
         val psshUri = "data:text/plain;base64," + Base64.encodeToString(pssh, Base64.NO_WRAP)
         val base = "apple-native://$requestId"
-        val output = StringBuilder(track.media.sourceText.length + psshUri.length)
+        val sourceText = track.media.sourceText ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.PlaylistSource)
+        val playlistUrl = track.media.playlistUrl ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.PlaylistBase)
+        val output = StringBuilder(sourceText.length + psshUri.length)
         var segmentIndex = 0
-        for (raw in track.media.sourceText.lineSequence()) {
+        for (raw in sourceText.lineSequence()) {
             val line = raw.trim()
             when {
                 line.startsWith("#EXT-X-KEY:") -> {
@@ -772,8 +843,8 @@ internal class AppleNativeDecrypt(
                 }
                 line.startsWith("#EXT-X-MAP:") -> {
                     val attrs = parseAttributes(line.substringAfter(':'))
-                    val uri = attrs["URI"] ?: throw IOException(BackendText.applePlaylistFailed(502))
-                    val resolved = track.media.playlistUrl.resolve(uri) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                    val uri = attrs["URI"] ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MapUri)
+                    val resolved = playlistUrl.resolve(uri) ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MapResource)
                     if (resolved.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                     output.append("#EXT-X-MAP:")
                     attrs.forEach { (name, value) ->
@@ -783,7 +854,7 @@ internal class AppleNativeDecrypt(
                 }
                 line.startsWith("#EXT-X-BYTERANGE:") -> Unit
                 line.isNotEmpty() && !line.startsWith('#') -> {
-                    val resolved = track.media.playlistUrl.resolve(line) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                    val resolved = playlistUrl.resolve(line) ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.PlaylistSegmentUri)
                     if (resolved.scheme != "https" || segmentIndex !in track.media.segments.indices) {
                         throw IOException(BackendText.appleMediaUriInvalid)
                     }
@@ -792,7 +863,7 @@ internal class AppleNativeDecrypt(
                 else -> output.append(raw).append('\n')
             }
         }
-        if (segmentIndex != track.media.segments.size) throw IOException(BackendText.applePlaylistFailed(502))
+        if (segmentIndex != track.media.segments.size) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.PlaylistSegmentCount)
         return output.toString().toByteArray(Charsets.UTF_8)
     }
 
@@ -808,7 +879,7 @@ internal class AppleNativeDecrypt(
         if (group.contains("atmos") || codec.contains("ec-3") || codec.contains("ec3")) {
             return hasEac3Decoder(variant)
         }
-        return codec.contains("mp4a") || group.contains("stereo") || group.contains("binaural") || group.contains("downmix")
+        return variant.audioQuality != "unknown"
     }
 
     private fun hasEac3Decoder(variant: AppleVariant): Boolean = listOf(MimeTypes.AUDIO_E_AC3, "audio/eac3-joc").any { mime ->
@@ -822,119 +893,44 @@ internal class AppleNativeDecrypt(
         }.getOrDefault(false)
     }
 
-    private fun selectOrder(variants: List<AppleVariant>, profile: ApplePlaybackProfile): List<AppleVariant> {
-        val categories = ArrayList<Pair<String, Int>>()
-        if (profile.quality != "efficient" && profile.spatial == "always") categories += "atmos" to 0
-        when (profile.quality) {
-            "hires" -> categories += listOf("alac" to 192000, "aac" to 0, "he" to 0)
-            "lossless" -> categories += listOf("alac" to 48000, "aac" to 0, "he" to 0)
-            "high" -> categories += listOf("aac" to 0, "he" to 0, "alac" to 48000)
-            "efficient" -> categories += listOf("he" to 0, "aac" to 0, "alac" to 48000)
-            else -> categories += listOf("alac" to 192000, "aac" to 0, "he" to 0)
-        }
-        val ordered = LinkedHashSet<AppleVariant>()
-        for ((kind, maxRate) in categories) {
-            variants.asSequence()
-                .filter { variantKind(it) == kind && (maxRate == 0 || it.sampleRate == 0 || it.sampleRate <= maxRate) }
-                .sortedWith(variantComparator(kind))
-                .forEach(ordered::add)
-        }
-        variants.asSequence().filterNot(ordered::contains).sortedByDescending { it.bandwidth }.forEach(ordered::add)
-        return ordered.toList()
-    }
 
-    private fun matchesWanted(variant: AppleVariant, wanted: String): Boolean {
-        val group = variant.groupId.lowercase()
-        val alac = group.contains("alac")
-        val atmos = group.contains("atmos") && !group.contains("downmix") && !group.contains("binaural")
-        val binaural = group.contains("binaural")
-        val downmix = group.contains("downmix")
-        val he = group.contains("he-")
-        val capped = group.contains("stereo-128") || group.contains("binaural-128") || group.contains("downmix-128")
-        return when (wanted) {
-            "alac" -> alac
-            "atmos" -> atmos
-            "aac" -> !alac && !atmos && !binaural && !downmix && !he && !capped
-            "aac-128" -> capped && !alac && !binaural && !downmix && !he
-            "aac-he" -> he && !binaural && !downmix
-            "aac-binaural" -> binaural && !capped && !he
-            "aac-binaural-128" -> binaural && capped && !he
-            "he-binaural" -> binaural && he
-            "aac-downmix" -> downmix && !capped && !he
-            "aac-downmix-128" -> downmix && capped && !he
-            "he-downmix" -> downmix && he
-            else -> false
-        }
-    }
 
-    private fun variantComparator(kind: String) = compareByDescending<AppleVariant> {
-        if ((kind == "alac" || it.groupId.contains("alac", true)) && it.sampleRate > 0) it.sampleRate.toLong() * 100 + it.bitDepth
-        else it.bandwidth
-    }
-
-    private fun variantKind(variant: AppleVariant): String {
-        val group = variant.groupId.lowercase()
-        return when {
-            group.contains("alac") -> "alac"
-            group.contains("atmos") && !group.contains("downmix") -> "atmos"
-            group.contains("binaural") || group.contains("downmix") -> "other"
-            group.contains("he-") -> "he"
-            else -> "aac"
-        }
-    }
-    private suspend fun getJson(url: HttpUrl, failureMessage: (Int) -> String): JSONObject {
-        val text = getApiText(url, failureMessage)
-        return try { JSONObject(text) } catch (error: Exception) { throw IOException(failureMessage(502), error) }
-    }
-
-    private suspend fun getApiText(url: HttpUrl, failureMessage: (Int) -> String): String {
-        val firstRequest = Request.Builder().url(url).get().build()
-        val first = apiRequest(firstRequest)
+    private suspend fun getText(url: HttpUrl, stage: AppleMediaStage, failureMessage: (Int) -> String): String {
+        val first = request(url, null, stage)
         if (first.first == 403) {
-            val retry = apiRequest(firstRequest.newBuilder().header("User-Agent", APPLE_USER_AGENT).build())
-            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
-            return retry.second
+            val retry = request(url, APPLE_USER_AGENT, stage)
+            return appleMediaText(retry.first, retry.second, stage, retry.third, failureMessage)
         }
-        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
-        return first.second
+        return appleMediaText(first.first, first.second, stage, first.third, failureMessage)
     }
 
-    private suspend fun getText(url: HttpUrl, failureMessage: (Int) -> String): String {
-        val first = request(url, null)
-        if (first.first == 403) {
-            val retry = request(url, APPLE_USER_AGENT)
-            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
-            return retry.second
-        }
-        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
-        return first.second
-    }
-
-    private suspend fun request(url: HttpUrl, userAgent: String?): Pair<Int, String> {
+    private suspend fun request(url: HttpUrl, userAgent: String?, stage: AppleMediaStage): Triple<Int, String, String> {
         if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException(BackendText.appleMediaUriInvalid)
         val request = Request.Builder().url(url).get().apply { if (userAgent != null) header("User-Agent", userAgent) }.build()
         return withContext(Dispatchers.IO) {
-            apiRequest(request)
+            apiRequest(request, stage)
         }
     }
 
-    private suspend fun apiRequest(request: Request): Pair<Int, String> {
+    private suspend fun apiRequest(request: Request, stage: AppleMediaStage): Triple<Int, String, String> {
         return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             val call = client.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, error: IOException) {
+                    PlaybackDebugDiagnostics.appleMedia(1, stage.code, 0, 0, request.url.host)
                     if (cont.isActive) cont.resumeWith(Result.failure(error))
                 }
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                     response.use { value ->
                         if (cont.isActive) {
                             val finalUrl = value.request.url
+                            PlaybackDebugDiagnostics.appleMedia(1, stage.code, 0, value.code, finalUrl.host)
                             val initialWasHttps = request.url.scheme == "https"
                             if ((initialWasHttps && finalUrl.scheme != "https") || finalUrl.username.isNotEmpty() || finalUrl.password.isNotEmpty()) {
                                 cont.resumeWith(Result.failure(IOException(BackendText.appleMediaUriInvalid)))
                             } else {
-                                try { cont.resumeWith(Result.success(value.code to (value.body?.string().orEmpty()))) }
+                                try { cont.resumeWith(Result.success(Triple(value.code, value.body?.string().orEmpty(), finalUrl.host))) }
                                 catch (error: Exception) { cont.resumeWith(Result.failure(error)) }
                             }
                         }
@@ -955,6 +951,7 @@ internal class AppleNativeDecrypt(
         captureResourceIdentity: Boolean = false,
     ): AppleFetchedRange {
         val length = range.length
+        val resource = checkNotNull(playlist.resourceUrl)
         if (length <= 0 || length > Int.MAX_VALUE || range.start < 0) throw IOException(failureMessage(416))
         val identity = if (segment) synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl] } else null
         val maxChunks = when (priority) {
@@ -992,8 +989,8 @@ internal class AppleNativeDecrypt(
         }
         val expectedIdentity = checkNotNull(identity).toCacheIdentity()
         if (results.any { it.cacheIdentity != expectedIdentity }) {
-            failRangeIdentity(playlist.resourceUrl)
-            throw IOException(failureMessage(502))
+            failRangeIdentity(resource)
+            throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
         }
         return AppleFetchedRange(destination, expectedIdentity)
     }
@@ -1011,15 +1008,16 @@ internal class AppleNativeDecrypt(
         destinationOffset: Int = 0,
     ): AppleFetchedRange {
         val length = range.length
+        val resource = checkNotNull(playlist.resourceUrl)
         var last: IOException? = null
         repeat(4) { attempt ->
             try {
-                if (segment) ensureRangeHealthy(playlist.resourceUrl)
-                val builder = Request.Builder().url(playlist.resourceUrl)
+                if (segment) ensureRangeHealthy(resource)
+                val builder = Request.Builder().url(resource)
                     .header("Range", "bytes=${range.start}-${range.end}").get()
                 if (segment) {
                     val current = synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl] }
-                    if (current?.mode == AppleRangeMode.Failed) throw IOException(failureMessage(502))
+                    if (current?.mode == AppleRangeMode.Failed) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
                     if (current?.mode == AppleRangeMode.Verified) builder.header("If-Range", checkNotNull(current.etag))
                     if (BuildConfig.DEBUG) builder.tag(AppleSegmentHttpTrace::class.java, AppleSegmentHttpTrace(job, index, range))
                 }
@@ -1029,38 +1027,42 @@ internal class AppleNativeDecrypt(
                     requestBytes(request.newBuilder().header("User-Agent", APPLE_USER_AGENT).build(),
                         range, segment, priority, destination, destinationOffset)
                 } else first
-                if (reply.code != 200 && reply.code != 206) throw IOException(failureMessage(reply.code))
+                if (reply.code != 200 && reply.code != 206) throw AppleMediaHttpFailure(reply.code, failureMessage(reply.code),
+                    if (segment) AppleMediaStage.Segment else AppleMediaStage.Init, reply.finalResource.host)
                 val body = reply.body ?: EMPTY_APPLE_RANGE_BODY
                 val result = when {
                     destination != null -> {
                         if (reply.code != 206 || reply.body != null || length + destinationOffset > destination.size) {
-                            throw IOException(failureMessage(502))
+                            throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentResponse else AppleMediaVerifyPoint.InitResponse)
                         }
                         EMPTY_APPLE_RANGE_BODY
                     }
                     reply.code == 200 && body.size.toLong() > length -> {
                         val end = range.end + 1
-                        if (end > body.size) throw IOException(failureMessage(502))
+                        if (end > body.size) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                         body.copyOfRange(range.start.toInt(), end.toInt())
                     }
                     else -> body
                 }
-                if (destination == null && result.size.toLong() != length) throw IOException(failureMessage(502))
+                if (destination == null && result.size.toLong() != length) throw AppleLocalVerificationFailure(
+                    if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                 val accepted = if (segment || captureResourceIdentity) {
-                    acceptRangeIdentity(playlist.resourceUrl,
-                        rangeIdentity(range, reply.code, reply.contentRange, reply.etag, reply.finalResource))
+                    acceptRangeIdentity(resource,
+                        rangeIdentity(range, reply.code, reply.contentRange, reply.etag, reply.finalResource, segment))
                 } else null
                 return AppleFetchedRange(result, accepted?.toCacheIdentity())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: IOException) {
                 last = error
+                reportMediaFailure(error)
+                if (error.appleQualityCanFallBack()) throw error
                 if ((segment || captureResourceIdentity) &&
                     synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl]?.mode == AppleRangeMode.Failed }) throw error
                 if (attempt < 3) kotlinx.coroutines.delay(500L * (1L shl attempt))
             }
         }
-        throw last ?: IOException(failureMessage(502))
+        throw checkNotNull(last)
     }
 
     private suspend fun requestBytes(
@@ -1077,6 +1079,8 @@ internal class AppleNativeDecrypt(
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : okhttp3.Callback {
                     override fun onFailure(call: Call, error: IOException) {
+                        PlaybackDebugDiagnostics.appleMedia(1, (if (segment) AppleMediaStage.Segment else AppleMediaStage.Init).code,
+                            0, 0, request.url.host)
                         if (cont.isActive) cont.resumeWith(Result.failure(error))
                     }
                     override fun onResponse(call: Call, response: Response) {
@@ -1084,6 +1088,8 @@ internal class AppleNativeDecrypt(
                             if (!cont.isActive) return@use
                             try {
                                 val url = value.request.url
+                                PlaybackDebugDiagnostics.appleMedia(1, (if (segment) AppleMediaStage.Segment else AppleMediaStage.Init).code,
+                                    0, value.code, url.host)
                                 if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) {
                                     throw IOException(BackendText.appleMediaUriInvalid)
                                 }
@@ -1091,12 +1097,13 @@ internal class AppleNativeDecrypt(
                                 val etag = value.header("ETag")
                                 val bytes = if (value.code == 200 || value.code == 206) {
                                     if (segment) validateRangeIdentity(request.url, rangeIdentity(range, value.code, contentRange, etag, url))
-                                    val body = value.body ?: throw IOException(BackendText.appleSegmentFailed(502))
+                                    val body = value.body ?: throw AppleLocalVerificationFailure(
+                                        if (segment) AppleMediaVerifyPoint.SegmentBody else AppleMediaVerifyPoint.InitBody)
                                     if (value.code == 206) {
                                         val expected = Math.toIntExact(range.length)
                                         if (body.contentLength() >= 0 && body.contentLength() != range.length ||
                                             destinationOffset < 0 || destination != null && destinationOffset.toLong() + expected > destination.size) {
-                                            throw IOException(BackendText.appleSegmentFailed(502))
+                                            throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                                         }
                                         val output = destination ?: ByteArray(expected)
                                         val input = body.byteStream()
@@ -1104,13 +1111,13 @@ internal class AppleNativeDecrypt(
                                         while (written < expected) {
                                             if (!cont.isActive) return@use
                                             val count = input.read(output, destinationOffset + written, expected - written)
-                                            if (count <= 0) throw IOException(BackendText.appleSegmentFailed(502))
+                                            if (count <= 0) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                                             written += count
                                         }
-                                        if (input.read() != -1) throw IOException(BackendText.appleSegmentFailed(502))
+                                        if (input.read() != -1) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                                         if (destination == null) output else null
                                     } else {
-                                        if (destination != null) throw IOException(BackendText.appleSegmentFailed(502))
+                                        if (destination != null) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.SegmentResponse)
                                         body.bytes()
                                     }
                                 } else ByteArray(0)
@@ -1131,13 +1138,14 @@ internal class AppleNativeDecrypt(
         contentRange: String?,
         etag: String?,
         finalResource: HttpUrl,
+        segment: Boolean = true,
     ): AppleRangeIdentity {
         val fields = appleContentRange.matchEntire(contentRange.orEmpty())?.groupValues
         val start = fields?.getOrNull(1)?.toLongOrNull()
         val end = fields?.getOrNull(2)?.toLongOrNull()
         val total = fields?.getOrNull(3)?.toLongOrNull()
         if (code == 206 && (start != range.start || end != range.end || total == null || total <= end)) {
-            throw IOException(BackendText.appleSegmentFailed(502))
+            throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentContentRange else AppleMediaVerifyPoint.InitContentRange)
         }
         if (code == 206 && etag != null && appleStrongTag.matches(etag) && finalResource.scheme == "https" &&
             finalResource.username.isEmpty() && finalResource.password.isEmpty()) {
@@ -1150,7 +1158,7 @@ internal class AppleNativeDecrypt(
         AppleRangeMode.Verified -> AppleSegmentRangeIdentity(
             AppleSegmentRangeMode.Verified, total, etag, checkNotNull(finalResource).toString())
         AppleRangeMode.Serial -> AppleSegmentRangeIdentity(AppleSegmentRangeMode.Serial)
-        else -> throw IOException(BackendText.appleSegmentFailed(502))
+        else -> throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
     }
 
     private fun validateRangeIdentity(resource: HttpUrl, reply: AppleRangeIdentity) {
@@ -1160,7 +1168,7 @@ internal class AppleNativeDecrypt(
         }
         if (failed) {
             failRangeIdentity(resource)
-            throw IOException(BackendText.appleSegmentFailed(502))
+            throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
         }
     }
 
@@ -1176,7 +1184,7 @@ internal class AppleNativeDecrypt(
         }
         if (accepted == null) {
             failRangeIdentity(resource)
-            throw IOException(BackendText.appleSegmentFailed(502))
+            throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeIdentity)
         }
         return accepted
     }
@@ -1186,26 +1194,7 @@ internal class AppleNativeDecrypt(
         segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
     }
 
-    private suspend fun templateHandle(adamId: String, uri: String): Long = templateMutex.withLock {
-        val key = "$adamId\n$uri"
-        templateHandles[key]?.let { return@withLock it }
-        val endpoint = server.newBuilder().addPathSegment("key").addQueryParameter("adamId", adamId).addQueryParameter("uri", uri).build()
-        val payload = getApiText(endpoint, BackendText::appleDecryptFailed)
-        if (payload.isBlank()) throw IOException(BackendText.appleDecryptFailed(200))
-        val handle = Temari.openSafe(payload.toByteArray(Charsets.UTF_8))
-        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
-        templateHandles[key] = handle
-        handle
-    }
 
-    private suspend fun prefetchHandle(): Long = templateMutex.withLock {
-        prefetchTemplateHandle?.let { return@withLock it }
-        val bytes = appContext.assets.open("apple/prefetch-template.json").use { it.readBytes() }
-        val handle = Temari.openSafe(bytes)
-        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
-        prefetchTemplateHandle = handle
-        handle
-    }
 
     private fun requireHttps(value: String): HttpUrl {
         val url = value.toHttpUrlOrNull() ?: throw IOException(BackendText.appleMediaUriInvalid)
@@ -1215,14 +1204,11 @@ internal class AppleNativeDecrypt(
 
     companion object {
         private const val PREFETCH_URI = "skd://itunes.apple.com/P000000000/s1/e1"
-        private val APPLE_PROFILE_QUALITIES = setOf("hires", "lossless", "high", "efficient")
         private const val WIDEVINE_KEYFORMAT = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
         private const val APPLE_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        private val templateMutex = Mutex()
-        private val templateHandles = ConcurrentHashMap<String, Long>()
-        @Volatile private var prefetchTemplateHandle: Long? = null
 
-        private fun parseMaster(text: String, base: HttpUrl): List<AppleVariant> {
+        internal fun parseMaster(text: String, base: HttpUrl): List<AppleVariant> {
+            if (!text.trimStart().startsWith("#EXTM3U")) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MasterHeader)
             val groups = HashMap<String, Map<String, String>>()
             val variants = ArrayList<AppleVariant>()
             var pending: Map<String, String>? = null
@@ -1239,7 +1225,7 @@ internal class AppleNativeDecrypt(
                         pending = null
                         val group = attrs["AUDIO"].orEmpty()
                         val audio = groups[group]
-                        val target = base.resolve(line) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        val target = base.resolve(line) ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CandidateUri)
                         if (target.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                         variants += AppleVariant(target.toString(), group, attrs["CODECS"].orEmpty(),
                             (attrs["AVERAGE-BANDWIDTH"] ?: attrs["BANDWIDTH"])?.toLongOrNull() ?: 0L,
@@ -1276,7 +1262,8 @@ internal class AppleNativeDecrypt(
             into[key] = value
         }
 
-        private fun parseMediaPlaylist(text: String, playlistUrl: HttpUrl, adamIdHint: String): AppleMediaPlaylist {
+        internal fun parseMediaPlaylist(text: String, playlistUrl: HttpUrl, adamIdHint: String): AppleMediaPlaylist {
+            if (!text.trimStart().startsWith("#EXTM3U")) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MediaHeader)
             var init: AppleByteRange? = null
             var resourceUrl: HttpUrl? = null
             var currentKey: String? = null
@@ -1308,15 +1295,15 @@ internal class AppleNativeDecrypt(
                                 uri == PREFETCH_URI -> KeyKind.PREFETCH
                                 uri.startsWith("data:") -> KeyKind.WIDEVINE
                                 uri.startsWith("skd://") -> KeyKind.TRACK
-                                else -> throw IOException(BackendText.applePlaylistFailed(502))
+                                else -> throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.KeyKind)
                             }
                         }
                     }
                     line.startsWith("#EXT-X-MAP:") -> {
                         val attrs = parseAttributes(line.substringAfter(':'))
-                        val uri = attrs["URI"] ?: throw IOException(BackendText.applePlaylistFailed(502))
-                        val range = attrs["BYTERANGE"] ?: throw IOException(BackendText.applePlaylistFailed(502))
-                        resourceUrl = playlistUrl.resolve(uri) ?: throw IOException(BackendText.applePlaylistFailed(502))
+                        val uri = attrs["URI"] ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MapUri)
+                        val range = attrs["BYTERANGE"] ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MapRange)
+                        resourceUrl = playlistUrl.resolve(uri) ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.MapResource)
                         if (resourceUrl?.scheme != "https") throw IOException(BackendText.appleMediaUriInvalid)
                         val parsed = parseRange(range, 0L)
                         init = parsed
@@ -1335,18 +1322,18 @@ internal class AppleNativeDecrypt(
                     }
                 }
             }
-            val initial = init ?: throw IOException(BackendText.applePlaylistFailed(502))
-            val url = resourceUrl ?: throw IOException(BackendText.applePlaylistFailed(502))
-            if (segments.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
+            val initial = init ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.InitMissing)
+            val url = resourceUrl ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.ResourceMissing)
+            if (segments.isEmpty()) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.SegmentsMissing)
             return AppleMediaPlaylist(playlistUrl, url, adamId, initial, segments, duration.toLong(),
                 maxOf(totalBytes, initial.end + 1), text)
         }
 
         private fun parseRange(value: String, fallbackOffset: Long): AppleByteRange {
             val parts = value.trim().removeSurrounding("\"").split('@', limit = 2)
-            val length = parts[0].toLongOrNull()?.takeIf { it > 0 } ?: throw IOException(BackendText.applePlaylistFailed(502))
+            val length = parts[0].toLongOrNull()?.takeIf { it > 0 } ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeLength)
             val start = if (parts.size > 1) parts[1].toLongOrNull() else fallbackOffset
-            if (start == null || start < 0 || Long.MAX_VALUE - start < length) throw IOException(BackendText.applePlaylistFailed(502))
+            if (start == null || start < 0 || Long.MAX_VALUE - start < length) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.RangeOffset)
             return AppleByteRange(start, start + length - 1)
         }
 
@@ -1431,24 +1418,24 @@ internal class AppleNativeDecrypt(
                         }
                     }
                     val tfhd = trafBoxes.firstOrNull { it.type == "tfhd" }
-                    if (tfhd == null && timing != null) throw IOException(BackendText.appleSegmentFailed(502))
+                    if (tfhd == null && timing != null) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                     var trackId = -1L
                     var defaultSize: Long? = null
                     var defaultDuration: Long? = null
                     if (tfhd != null) {
-                        if (tfhd.body + 8 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
+                        if (tfhd.body + 8 > tfhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                         trackId = readU32(bytes, tfhd.body + 4)
                         val flags = readU24(bytes, tfhd.body + 1)
                         var cursor = tfhd.body + 8
-                        if (flags and 1 != 0) throw IOException(BackendText.appleSegmentFailed(502))
+                        if (flags and 1 != 0) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentOffset)
                         if (flags and 2 != 0) cursor = checkedAdvance(cursor, 4, tfhd.end)
                         if (flags and 8 != 0) {
-                            if (cursor + 4 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
+                            if (cursor + 4 > tfhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                             defaultDuration = readU32(bytes, cursor)
                             cursor += 4
                         }
                         if (flags and 16 != 0) {
-                            if (cursor + 4 > tfhd.end) throw IOException(BackendText.appleSegmentFailed(502))
+                            if (cursor + 4 > tfhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                             defaultSize = readU32(bytes, cursor)
                         }
                     }
@@ -1460,32 +1447,32 @@ internal class AppleNativeDecrypt(
                     } else null
                     for (box in trafBoxes) {
                         if (box.type != "trun") continue
-                        if (box.body + 8 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
+                        if (box.body + 8 > box.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                         val flags = readU24(bytes, box.body + 1)
                         val count = readU32(bytes, box.body + 4)
-                        if (count > bytes.size) throw IOException(BackendText.appleSegmentFailed(502))
+                        if (count > bytes.size) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                         var cursor = box.body + 8
                         var pos = next
                         if (flags and 1 != 0) {
-                            if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
+                            if (cursor + 4 > box.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentOffset)
                             pos = moof.start.toLong() + readU32(bytes, cursor).toInt().toLong()
                             cursor += 4
                         }
                         if (flags and 4 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                         repeat(count.toInt()) {
                             val duration = if (flags and 0x100 != 0) {
-                                if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
+                                if (cursor + 4 > box.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentTiming)
                                 readU32(bytes, cursor).also { cursor += 4 }
                             } else trackDefaultDuration
                             val size = if (flags and 0x200 != 0) {
-                                if (cursor + 4 > box.end) throw IOException(BackendText.appleSegmentFailed(502))
+                                if (cursor + 4 > box.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                                 readU32(bytes, cursor).also { cursor += 4 }
-                            } else defaultSize ?: throw IOException(BackendText.appleSegmentFailed(502))
+                            } else defaultSize ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                             if (flags and 0x400 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                             if (flags and 0x800 != 0) cursor = checkedAdvance(cursor, 4, box.end)
                             if (cursor > box.end || size <= 0L || size > Int.MAX_VALUE || pos < 0L ||
                                 pos > bytes.size.toLong() || size > bytes.size.toLong() - pos) {
-                                throw IOException(BackendText.appleSegmentFailed(502))
+                                throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                             }
                             if (timing == null || selectedTrack) {
                                 val validDuration = duration?.takeIf { it > 0L && it <= Long.MAX_VALUE }
@@ -1505,18 +1492,18 @@ internal class AppleNativeDecrypt(
                 }
             }
             rename.forEach { bytes[it + 4] = 'f'.code.toByte(); bytes[it + 5] = 'r'.code.toByte(); bytes[it + 6] = 'e'.code.toByte(); bytes[it + 7] = 'e'.code.toByte() }
-            if (!foundMoof || timing != null && timedSamples == 0) throw IOException(BackendText.appleSegmentFailed(502))
+            if (!foundMoof || timing != null && timedSamples == 0) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentTiming)
             val sorted = samples.sortedBy { it.start }
             var previous = 0
             for (sample in sorted) {
-                if (sample.start < previous || sample.end > bytes.size) throw IOException(BackendText.appleSegmentFailed(502))
+                if (sample.start < previous || sample.end > bytes.size) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                 previous = sample.end
             }
             return sorted
         }
 
         private fun checkedAdvance(position: Int, amount: Int, end: Int): Int {
-            if (position < 0 || amount < 0 || position > end - amount) throw IOException(BackendText.appleSegmentFailed(502))
+            if (position < 0 || amount < 0 || position > end - amount) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentOffset)
             return position + amount
         }
 
@@ -1630,25 +1617,6 @@ internal class AppleNativeDecrypt(
     }
 }
 
-/** JNI bridge; library load failure is logged once and never falls back to a WebView. */
-internal object Temari {
-    private val available: Boolean = try {
-        System.loadLibrary("fantastic_temari")
-        true
-    } catch (error: UnsatisfiedLinkError) {
-        Log.e("FantasticPlayback", "Temari native library unavailable", error)
-        false
-    }
-
-    external fun open(json: ByteArray): Long
-    external fun decrypt(handle: Long, sample: ByteArray): ByteArray
-    external fun close(handle: Long)
-
-    fun openSafe(json: ByteArray): Long = if (available) runCatching { open(json) }.getOrDefault(0L) else 0L
-    fun decryptSafe(handle: Long, sample: ByteArray): ByteArray =
-        if (available) runCatching { decrypt(handle, sample) }.getOrDefault(ByteArray(0)) else ByteArray(0)
-    fun closeSafe(handle: Long) { if (available && handle != 0L) runCatching { close(handle) } }
-}
 
 /** ALAC JNI bridge; decoder initialization failures never change the selected rendition. */
 internal object AlacDecoder {

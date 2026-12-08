@@ -573,9 +573,12 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 }
             }
         }
-        val songs = tracksById(ids.distinct(), session)
+        val songs = try {
+            providerRequest(chain = 3, source = 2) { tracksById(ids.distinct(), session) }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { emptyMap() }
         ensureSession(session)
-        return ProviderRecommendations(ids.map(songs::getValue), playlists.toList())
+        return ProviderRecommendations(ids.mapNotNull(songs::get), playlists.toList())
     }
 
     override suspend fun playlistTracks(id: String, accountId: String): List<Track> {

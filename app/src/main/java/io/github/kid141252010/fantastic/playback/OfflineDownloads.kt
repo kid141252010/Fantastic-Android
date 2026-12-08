@@ -12,6 +12,10 @@ import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.FantasticApp
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -55,8 +59,10 @@ internal data class OfflineDownload(
     val status: DownloadStatus = DownloadStatus.Queued,
     val percent: Int? = null,
     val error: String? = null,
+    val appleAccountKey: String? = null,
 ) {
-    val key: String get() = track.mediaId
+    val key: String get() = if (track.source == Source.Apple)
+        "device:${appleAccountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 }
 
 internal data class OfflineAudio(val file: File, val quality: String, val fileId: String, val storefront: String)
@@ -83,6 +89,14 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val lifetimes = mutableMapOf<String, FileLifetime>()
     private val active = mutableMapOf<String, Job>()
     private var workerRunning = false
+    private val runtime get() = (context.applicationContext as FantasticApp).appleRuntime
+    val currentEntries = combine(state, runtime.state) { entries, snapshot ->
+        entries.filter { job -> job.track.source != Source.Apple ||
+            job.appleAccountKey != null && job.appleAccountKey == snapshot.accountKey }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    private fun keyFor(track: Track): String = if (track.source == Source.Apple)
+        "device:${runtime.state.value.accountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 
     private class FileLifetime(val audio: OfflineAudio) {
         var pins = 0
@@ -108,10 +122,17 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 }
             }
         }
+        scope.launch {
+            runtime.state.collect { snapshot ->
+                state.value.filter { it.track.source == Source.Apple && it.status in setOf(DownloadStatus.Downloading, DownloadStatus.Queued) &&
+                    it.appleAccountKey != snapshot.accountKey }
+                    .forEach { cancel(it.key) }
+            }
+        }
     }
 
     fun audio(track: Track, requestedQuality: String?): OfflineAudio? = synchronized(lifetimeLock) {
-        val job = state.value.firstOrNull { it.key == track.mediaId && it.status == DownloadStatus.Ready } ?: return@synchronized null
+        val job = state.value.firstOrNull { it.key == keyFor(track) && it.status == DownloadStatus.Ready } ?: return@synchronized null
         val country = if (track.source == Source.Apple) track.country.normalizedAppleCountry() else null
         if (country != null && job.storefront != country) return@synchronized null
         if (requestedQuality != null && requestedQuality != job.quality &&
@@ -123,6 +144,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     fun pin(fileId: String): OfflineAudioPin? = synchronized(lifetimeLock) {
         if (!FILE_ID.matches(fileId)) return@synchronized null
         val job = state.value.firstOrNull { it.fileId == fileId && it.status == DownloadStatus.Ready } ?: return@synchronized null
+        if (job.track.source == Source.Apple && job.appleAccountKey != runtime.state.value.accountKey) return@synchronized null
         val audio = OfflineAudio(completed(job), job.quality, job.fileId, job.storefront)
         if (!audio.file.isFile) return@synchronized null
         val lifetime = lifetimes.getOrPut(fileId) { FileLifetime(audio) }
@@ -164,12 +186,13 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     fun enqueue(tracks: List<Track>, quality: String? = null) {
+        val requested = tracks.filter { it.source != Source.Apple || runtime.state.value.accountKey != null }
         val existing = state.value.associateBy { it.key }
         fun country(track: Track): String? = if (track.source == Source.Apple)
             track.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else prefs.storefront
-        val new = tracks.distinctBy { it.mediaId }.filter { track ->
+        val new = requested.distinctBy { it.mediaId }.filter { track ->
             val region = country(track) ?: return@filter false
-            val previous = existing[track.mediaId]
+            val previous = existing[keyFor(track)]
             val changedAppleRegion = track.source == Source.Apple && previous != null && previous.storefront != region
             track.source.validSongId(track.id) && (changedAppleRegion || previous?.status !in
                 setOf(DownloadStatus.Queued, DownloadStatus.Downloading, DownloadStatus.Ready))
@@ -177,21 +200,25 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             val selected = quality?.takeIf { q -> track.source.qualities.any { it.id == q } }
                 ?: prefs.preferredQuality(track.source)
             val region = country(track) ?: return@mapNotNull null
-            OfflineDownload(track, UUID.randomUUID().toString(), prefs.baseUrl, region, selected)
+            val apple = track.source == Source.Apple
+            OfflineDownload(track, UUID.randomUUID().toString(), if (apple) "" else prefs.baseUrl, region, selected,
+                appleAccountKey = runtime.state.value.accountKey.takeIf { apple })
         }
         if (new.isEmpty()) return
         val replacing = new.mapTo(hashSetOf()) { it.key }
         publish(state.value.filter { it.key !in replacing } + new)
-        launchService()
+        if (new.any { it.status == DownloadStatus.Queued }) launchService()
     }
 
     fun retry(key: String) {
         val job = find(key) ?: return
+        if (job.key != keyFor(job.track)) return
         if (job.status !in setOf(DownloadStatus.Failed, DownloadStatus.Cancelled)) return
         val quality = job.quality.takeIf { q -> job.track.source.qualities.any { it.id == q } }
             ?: prefs.preferredQuality(job.track.source)
-        val queued = job.copy(fileId = UUID.randomUUID().toString(), status = DownloadStatus.Queued,
-            error = null, percent = null, server = prefs.baseUrl, quality = quality)
+        val apple = job.track.source == Source.Apple
+        val queued = job.copy(fileId = if (apple) job.fileId else UUID.randomUUID().toString(), status = DownloadStatus.Queued,
+            error = null, percent = null, server = if (apple) "" else prefs.baseUrl, quality = quality)
         publish(state.value.map { if (it.key == key) queued else it })
         launchService()
     }
@@ -262,21 +289,33 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     }
 
     private suspend fun transfer(job: OfflineDownload) {
+        val attempt = kotlinx.coroutines.currentCoroutineContext()[Job]
         val partial = File(directory, job.fileId + ".part")
         update(job.copy(status = DownloadStatus.Downloading), durable = false)
         try {
-            withContext(Dispatchers.IO) { directory.mkdirs(); partial.delete() }
+            val apple = job.track.source == Source.Apple
+            val appleKey = if (apple) job.appleAccountKey?.let {
+                PlaybackCacheKey.device(it, job.storefront, job.track.id)
+            } ?: throw IOException(BackendText.appleCacheSourceMismatch) else null
+            withContext(Dispatchers.IO) {
+                directory.mkdirs()
+                if (!apple) partial.delete()
+                else if (!partial.exists() && completed(job).isFile && File(partial.path + ".checkpoint").isFile) {
+                    Files.move(completed(job).toPath(), partial.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                }
+            }
             val report: (Int?) -> Unit = { percent ->
                 scope.launch {
                     val current = find(job.key)
-                    if (current?.fileId == job.fileId && current.status == DownloadStatus.Downloading && current.percent != percent) {
+                    if (attempt?.isActive == true && current?.fileId == job.fileId &&
+                        current.status == DownloadStatus.Downloading && current.percent != percent) {
                         update(current.copy(percent = percent), durable = false)
                     }
                 }
             }
             val info = transfer.transfer(
                 FullAudioRequest(job.track, job.server, job.storefront, job.quality, MAX_AUDIO_BYTES,
-                    appleSegmentPriority = AppleSegmentPriority.Download),
+                    appleSegmentPriority = AppleSegmentPriority.Download, appleKey = appleKey),
                 partial,
                 reserve = {},
                 progress = report,
@@ -293,7 +332,15 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         } finally {
             val saved = find(job.key)?.let { it.fileId == job.fileId && it.status == DownloadStatus.Ready } == true
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                partial.delete()
+                val current = find(job.key)
+                val keepCheckpoint = job.track.source == Source.Apple && current?.fileId == job.fileId && !saved
+                if (keepCheckpoint && !partial.exists() && completed(job).isFile) {
+                    Files.move(completed(job).toPath(), partial.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                }
+                if (!keepCheckpoint) {
+                    partial.delete()
+                    File(partial.path + ".checkpoint").delete()
+                }
                 if (!saved) completed(job).delete()
             }
         }
@@ -318,6 +365,15 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             val retained = list.asSequence().filter { it.status == DownloadStatus.Ready }.mapTo(hashSetOf()) { it.fileId }
             old.filter { it.status == DownloadStatus.Ready && it.fileId !in retained }.forEach(::retireLocked)
             state.value = list
+            val fileIds = list.mapTo(hashSetOf()) { it.fileId }
+            old.filter { it.fileId !in fileIds && it.status != DownloadStatus.Ready }.forEach { removed ->
+                scope.launch(Dispatchers.IO) {
+                    val running = synchronized(lifetimeLock) { active[removed.fileId] }
+                    running?.join()
+                    File(directory, removed.fileId + ".part").delete()
+                    File(directory, removed.fileId + ".part.checkpoint").delete()
+                }
+            }
             if (durable) updates.trySend(list)
         }
     }
@@ -355,7 +411,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                 job.status == DownloadStatus.Ready && completed(job).isFile -> job
                 job.status == DownloadStatus.Ready -> job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.offlineFileMissing)
                 job.status == DownloadStatus.Downloading || job.status == DownloadStatus.Queued -> {
-                    File(directory, job.fileId + ".part").delete()
+                    if (job.track.source != Source.Apple) File(directory, job.fileId + ".part").delete()
                     job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.downloadInterruptedRetry)
                 }
                 else -> job

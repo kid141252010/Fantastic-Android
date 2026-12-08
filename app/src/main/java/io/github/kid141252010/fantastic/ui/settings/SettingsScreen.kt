@@ -71,6 +71,7 @@ import io.github.kid141252010.fantastic.ui.LocalBarsPadding
 import io.github.kid141252010.fantastic.ui.Md3PreferenceRow
 import io.github.kid141252010.fantastic.ui.Md3SectionHeader
 import io.github.kid141252010.fantastic.ui.ProviderAccountsSection
+import io.github.kid141252010.fantastic.ui.AppleRuntimeSection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -88,11 +89,11 @@ fun SettingsScreen(
     val activity = context as Activity
     val selectedLanguage = AppLanguages.selected(context)
     val diag by lyrics.diag.collectAsStateWithLifecycle()
+    val motionDiag by app.apple.motionDiagnostics.report.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     var diagnosticsFilter by remember { mutableStateOf(PlaybackDebugDiagnostics.Filter.All) }
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
-    val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
@@ -100,15 +101,6 @@ fun SettingsScreen(
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
     val phraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val regions by app.appleRegions.state.collectAsStateWithLifecycle()
-    var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
-    var storefrontEdited by remember { mutableStateOf(false) }
-    val storefront = if (storefrontEdited) storefrontDraft else savedStorefront
-    val savedServer = SourceStatus.normalizeBaseUrl(prefs.baseUrl)
-    val regionEntry = regions.entries[savedServer]
-    val cachedWrapper = regionEntry?.wrapperRegions
-    val selectedStorefront = storefront.trim().lowercase()
-    val storefrontValidationError = storefrontErrorFor(selectedStorefront, cachedWrapper)
     var qqQuality by remember { mutableStateOf(prefs.qqQuality) }
     var neteaseQuality by remember { mutableStateOf(prefs.neteaseQuality) }
     var appleDownloadQuality by remember { mutableStateOf(prefs.appleQuality) }
@@ -135,12 +127,6 @@ fun SettingsScreen(
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
-    fun saveStorefrontIfValid(value: String, wrapperRegions: List<String>?) {
-        val normalized = value.trim().lowercase()
-        if (storefrontErrorFor(normalized, wrapperRegions) == null) {
-            prefs.storefront = normalized
-        }
-    }
 
     fun checkServer() {
         if (serverRequestBusy) return
@@ -172,29 +158,13 @@ fun SettingsScreen(
                 }
                 prefs.baseUrl = normalized
                 checkedAddress = normalized
-                app.appleRegions.refreshAfterStatusInBackground(normalized, status) { refreshResult ->
-                    scope.launch regionsUi@ {
-                        if (SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized) return@regionsUi
-                        if (serverRequestGeneration == requestGeneration) {
-                            refreshResult.exceptionOrNull()?.let {
-                                saveError = AppText.get(R.string.settings_regions_refresh_error, it.message ?: AppText.get(R.string.settings_unknown_error))
-                            }
-                        }
-                        if (storefrontEdited) {
-                            val supported = app.appleRegions.state.value.entries[normalized]?.wrapperRegions
-                            saveStorefrontIfValid(storefrontDraft, supported)
-                        }
-                    }
-                    val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
-                    scope.launch capabilitiesUi@ {
-                        if (serverRequestGeneration != requestGeneration ||
-                            SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized
-                        ) return@capabilitiesUi
-                        capabilitiesResult.fold(
-                            onSuccess = { neteaseCapabilities = it },
-                            onFailure = { neteaseError = it.message ?: AppText.get(R.string.settings_capabilities_unreadable) },
-                        )
-                    }
+                val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
+                if (serverRequestGeneration == requestGeneration &&
+                    SourceStatus.normalizeBaseUrl(prefs.baseUrl) == normalized) {
+                    capabilitiesResult.fold(
+                        onSuccess = { neteaseCapabilities = it },
+                        onFailure = { neteaseError = it.message ?: AppText.get(R.string.settings_capabilities_unreadable) },
+                    )
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -256,6 +226,7 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Server) {
                         Md3SectionHeader(AppText.get(R.string.settings_server))
+                        AppleRuntimeSection(app)
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = {
@@ -273,29 +244,7 @@ fun SettingsScreen(
                                 { Text(AppText.get(R.string.settings_http_warning)) }
                             } else null,
                         )
-                        OutlinedTextField(
-                            value = storefront,
-                            onValueChange = {
-                                storefrontDraft = it
-                                storefrontEdited = true
-                                saveStorefrontIfValid(it, cachedWrapper)
-                            },
-                            label = { Text(AppText.get(R.string.settings_apple_region)) },
-                            singleLine = true,
-                            enabled = !checking,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                            isError = storefrontValidationError != null,
-                            supportingText = if (storefrontValidationError != null) {
-                                { Text(storefrontValidationError) }
-                            } else null,
-                        )
-                        regions.persistenceError?.let { StatusMessage(it, isError = true) }
-                        StatusMessage(AppText.get(R.string.settings_cached_regions, cachedWrapper?.joinToString()?.ifEmpty { AppText.get(R.string.settings_none) } ?: AppText.get(R.string.settings_unknown)))
-                        regionEntry?.wrapperError?.let { StatusMessage(AppText.get(R.string.settings_wrapper_region, it), isError = true) }
-                        if (regionEntry?.wrapperError != null) {
-                            StatusMessage(if (cachedWrapper != null) AppText.get(R.string.settings_region_refresh_failed) else AppText.get(R.string.settings_region_not_loaded), isError = true)
-                            if (cachedWrapper != null) StatusMessage(AppText.get(R.string.settings_wrapper_cached))
-                        }
+
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -476,7 +425,13 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Diagnostics) {
                         Md3SectionHeader(AppText.get(R.string.settings_diagnostics))
-                        val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) + diag.ifEmpty { AppText.get(R.string.settings_no_playback) }
+                        val details = when {
+                            diag.isBlank() -> motionDiag
+                            motionDiag.isBlank() -> diag
+                            else -> "$diag\n$motionDiag"
+                        }
+                        val report = AppText.get(R.string.settings_version, BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA) +
+                            details.ifBlank { AppText.get(R.string.settings_no_playback) }
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clickable {
                                 clipboard.setText(AnnotatedString(report))
@@ -672,13 +627,6 @@ private suspend fun <T> sourceResult(block: suspend () -> T): Result<T> = try {
     Result.failure(e)
 }
 
-private fun storefrontErrorFor(value: String, wrapperRegions: List<String>?): String? = when {
-    !value.matches(Regex("[a-z]{2}")) ->
-        AppText.get(R.string.settings_region_format)
-    wrapperRegions != null && value !in wrapperRegions ->
-        AppText.get(R.string.settings_region_unsupported, value)
-    else -> null
-}
 
 @Composable
 private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, onChange: (Int) -> Unit) {

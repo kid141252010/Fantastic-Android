@@ -10,7 +10,31 @@ val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets"
 android {
     namespace = "io.github.kid141252010.fantastic"
     compileSdk = 35
+    ndkVersion = "26.3.11579264"
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
+    // Explicit local Debug input only; private runtime binaries never enter Git or public builds.
+    val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
+    providers.gradleProperty("privateAppleRuntimeJniDir").orNull?.let { path ->
+        require(privateRuntimeAssetsPath != null) { "Private Apple runtime assets directory is required" }
+        val privateJni = rootProject.file(path)
+        require(privateJni.isDirectory) { "Private Apple runtime JNI directory is missing" }
+        val libraries = privateJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
+        require(libraries.isNotEmpty()) { "Private Apple runtime JNI directory is empty" }
+        sourceSets.getByName("debug").jniLibs.srcDir(privateJni)
+        packaging.jniLibs.keepDebugSymbols += libraries.map {
+            "**/${it.relativeTo(privateJni).invariantSeparatorsPath}"
+        }
+    }
+    privateRuntimeAssetsPath?.let { path ->
+        val privateAssets = rootProject.file(path)
+        require(privateAssets.resolve("apple-runtime/Certificates.pem").isFile) {
+            "Private Apple runtime certificate bundle is missing"
+        }
+        require(privateAssets.resolve("apple-runtime/client.json").isFile) {
+            "Private Apple runtime client profile is missing"
+        }
+        sourceSets.getByName("debug").assets.srcDir(privateAssets)
+    }
     // Optional private fonts exist only in this checkout; CI without them uses Android fonts.
     val localAmFontAssets = rootProject.file(".work/local-am-fonts/assets")
     val includeLocalAmFonts = providers.gradleProperty("includeLocalAmFonts").orNull
@@ -77,6 +101,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 }
 

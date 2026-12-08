@@ -10,6 +10,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -212,29 +214,41 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     override suspend fun recommendations(): ProviderRecommendations = withContext(Dispatchers.IO) {
         val account = authenticatedAccount()
-        val songs = accountRequest(
-            account, "/api/v3/discovery/recommend/songs", JsonObject(emptyMap()), Mode.Weapi,
-        ).objectField("data").arrayField("dailySongs").map { it.objectValue().track(account.session.accountId) }
-        // /recommend/resource has a top-level recommend[], not data.dailySongs.
-        val playlists = accountRequest(
-            account, "/api/v1/discovery/recommend/resource", JsonObject(emptyMap()), Mode.Weapi,
-        ).arrayField("recommend").map { entry ->
-            val item = entry.objectValue()
-            PersonalizedPlaylist(
-                provider = provider,
-                id = validId(item.text("id")),
-                title = item.requiredName("name"),
-                artworkUrl = artwork(item.optionalText("picUrl")),
-                trackCount = item.nonnegativeLong("trackCount"),
-                creator = when (val creator = item["creator"]) {
-                    null, JsonNull -> ""
-                    is JsonObject -> creator.optionalText("nickname").orEmpty()
-                    else -> protocolError()
-                },
-            )
+        supervisorScope {
+            val songsRequest = async {
+                try {
+                    providerRequest(chain = 3, source = 3) {
+                        accountRequest(account, "/api/v3/discovery/recommend/songs", JsonObject(emptyMap()), Mode.Weapi)
+                            .objectField("data").arrayField("dailySongs").map { it.objectValue().track(account.session.accountId) }
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) { emptyList() }
+            }
+            val playlists = try {
+                providerRequest(chain = 3, source = 3) {
+                    accountRequest(account, "/api/v1/discovery/recommend/resource", JsonObject(emptyMap()), Mode.Weapi)
+                        .arrayField("recommend").map { entry ->
+                            val item = entry.objectValue()
+                            PersonalizedPlaylist(
+                                provider = provider,
+                                id = validId(item.text("id")),
+                                title = item.requiredName("name"),
+                                artworkUrl = artwork(item.optionalText("picUrl")),
+                                trackCount = item.nonnegativeLong("trackCount"),
+                                creator = when (val creator = item["creator"]) {
+                                    null, JsonNull -> ""
+                                    is JsonObject -> creator.optionalText("nickname").orEmpty()
+                                    else -> protocolError()
+                                },
+                            )
+                        }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { emptyList() }
+            val songs = songsRequest.await()
+            ensureCurrent(account.session)
+            ProviderRecommendations(songs, playlists)
         }
-        ensureCurrent(account.session)
-        ProviderRecommendations(songs, playlists)
     }
 
     override suspend fun playlistTracks(id: String, accountId: String): List<Track> = withContext(Dispatchers.IO) {

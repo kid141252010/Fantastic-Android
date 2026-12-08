@@ -60,6 +60,7 @@ internal data class CollectionDownloads(
     val activeCount: Int,
     val pendingCount: Int,
     val unavailableCount: Int,
+    val downloadAllowed: Boolean,
 ) {
     fun status(track: Track): DownloadStatus? = matchingStatus(track, records, selectedStorefront)
     fun removalRequest(title: String): CollectionDownloadRemoval =
@@ -83,13 +84,15 @@ internal fun rememberCollectionDownloads(
     tracks: List<Track>,
     storefront: String = app.prefs.storefrontState.collectAsStateWithLifecycle().value,
 ): CollectionDownloads {
-    val entries by app.downloads.entries.collectAsStateWithLifecycle()
+    val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val device by app.appleRuntime.state.collectAsStateWithLifecycle()
     val selectedStorefront = storefront.normalizedAppleCountry()
-    val records = remember(entries) { entries.associateBy(OfflineDownload::key) }
+    val records = remember(entries) { entries.associateBy { it.track.mediaId } }
     val unique = remember(tracks) { tracks.distinctBy { it.mediaId } }
-    val eligible = remember(unique, selectedStorefront) {
+    val eligible = remember(unique, selectedStorefront, device.accountKey) {
         unique.filter { track -> track.source.validSongId(track.id) &&
-            (track.source != Source.Apple || track.country.normalizedAppleCountry() != null || selectedStorefront != null) }
+            (track.source != Source.Apple || device.accountKey != null &&
+                (track.country.normalizedAppleCountry() != null || selectedStorefront != null)) }
     }
     val unavailable = unique.size - eligible.size
     return remember(eligible, records, selectedStorefront, unavailable) {
@@ -103,7 +106,8 @@ internal fun rememberCollectionDownloads(
                 else -> pending++
             }
         }
-        CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable)
+        CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable,
+            eligible.isNotEmpty())
     }
 }
 

@@ -55,7 +55,9 @@
     <string name="backend_apple_track_id_invalid">Apple 曲目 ID 無效</string>
     <string name="backend_widevine_unavailable">此裝置沒有 Widevine，無法播放這首僅有 AAC-LC 的歌曲</string>
     <string name="backend_atmos_unsupported">此裝置無法解碼 Dolby Atmos</string>
-    <string name="backend_apple_cache_source_mismatch">Apple 快取音源與請求國家不相符</string>
+    <string name="backend_apple_cache_source_mismatch">Apple 快取音源與請求國家不一致</string>
+    <string name="backend_apple_catalog_token_missing">無法取得 Apple Music 目錄權杖，請檢查網路後重試</string>
+    <string name="backend_apple_account_token_missing">Apple 帳號權杖尚未就緒，請在設定中重新登入後再試</string>
     <string name="backend_download_file_too_large">下載檔案過大</string>
     <string name="backend_apple_audio_track_empty">Apple 音訊軌道為空</string>
     <string name="backend_apple_cache_quality_changed">Apple 快取音質已變更</string>
@@ -115,6 +117,8 @@
     <string name="backend_cache_index_commit_failed">播放快取索引提交失敗</string>
     <string name="backend_player_connection_failed">播放器連線失敗</string>
     <string name="backend_apple_playback_failed">Apple 播放失敗</string>
+    <string name="backend_apple_device_runtime_unavailable">本機 Apple 執行階段無法使用，未連接伺服器音源</string>
+    <string name="backend_apple_device_streaming_only">本機 Apple 模式僅支援串流播放，不下載或匯出音訊</string>
     <string name="backend_audio_focus_unavailable">音訊焦點不可用</string>
     <string name="backend_offline_audio_format_invalid">離線音訊格式無效</string>
     <string name="backend_alac_decoder_init_failed">ALAC 解碼器初始化失敗</string>
@@ -221,6 +225,7 @@
     <string name="backend_apple_lyrics_tags_invalid">歌詞語言或文字系統標籤無效</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music 目錄路徑無效</string>
     <string name="backend_apple_storefront_invalid">Apple Music 地區無效</string>
+    <string name="backend_apple_account_storefront_missing">Apple 帳號未返回有效地區，搜尋已停止</string>
     <string name="backend_apple_resource_id_invalid">Apple Music 資源 ID 無效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>

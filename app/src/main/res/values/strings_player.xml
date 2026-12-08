@@ -101,8 +101,14 @@
     <string name="player_automatic_translation">自动生成的翻译</string>
     <string name="player_automatic_pronunciation">自动生成的发音</string>
     <string name="player_a11y_separator">"，"</string>
-    <string name="home_sign_in_hint">在设置中登录 QQ 音乐或网易云音乐后，这里会显示混合个性化推荐。</string>
+    <string name="home_sign_in_hint">在设置中登录 QQ 音乐、网易云音乐或 Apple Music 后，这里会显示混合个性化推荐。</string>
     <string name="home_recommendations_failed">部分推荐暂时无法加载，可刷新重试。</string>
     <string name="home_recommended_songs">为你推荐的歌曲</string>
     <string name="home_recommended_playlists">为你推荐的歌单</string>
+    <string name="home_apple_recommended">Apple Music 为你推荐</string>
+    <string name="home_apple_storefront_missing">Apple Music 账号区域不可用，请在设置中重新登录。</string>
+    <string name="home_apple_token_missing">Apple Music 账号令牌未就绪，请在设置中重新登录。</string>
+    <string name="home_apple_failed_http">Apple Music 推荐加载失败（HTTP %1$d）。</string>
+    <string name="home_apple_failed">Apple Music 推荐暂时无法加载。</string>
+    <string name="home_apple_empty">该账号暂时没有 Apple Music 推荐。</string>
 </resources>

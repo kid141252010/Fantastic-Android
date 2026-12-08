@@ -226,7 +226,7 @@ fun AppShell(app: FantasticApp) {
                         Tab.Radio -> key(storefront) {
                             AppleDiscoveryScreen(app, radio = true, rootNavigationRequest = rootNavigationRequest, onOpen = ::openCatalog)
                         }
-                        Tab.Home -> HomeScreen(app, rootNavigationRequest, onSettings = { settings = true })
+                        Tab.Home -> HomeScreen(app, rootNavigationRequest, onSettings = { settings = true }, onOpenApple = ::openCatalog)
                     }
                 }
                 val albumEntry = librarySearchAlbum?.let { target -> libraryAlbumEntries.firstOrNull {

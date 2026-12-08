@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic
 
+import android.os.Build
+import android.os.Process
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import android.app.Application
 import android.app.Activity
 import android.os.Bundle
@@ -7,7 +10,7 @@ import android.content.res.Configuration
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
-import io.github.kid141252010.fantastic.data.AppleRegions
+import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.MusicProvider
@@ -27,6 +30,9 @@ import io.github.kid141252010.fantastic.playback.OfflineDownloads
 import io.github.kid141252010.fantastic.playback.PlaybackCache
 import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.createMotionArtworkDataSource
+import io.github.kid141252010.fantastic.playback.AppleReplayCache
+import io.github.kid141252010.fantastic.playback.AppleResolvedTrack
+import android.util.Log
 import okhttp3.Dispatcher
 import java.io.File
 
@@ -39,6 +45,7 @@ class FantasticApp : Application() {
     internal lateinit var fonts: FontRepository
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
+    internal val appleRuntime by lazy { AppleRuntimeClient(this) }
     internal val appleMediaClient by lazy {
         api.client.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
@@ -46,11 +53,21 @@ class FantasticApp : Application() {
         }).build()
     }
     internal val audioHttp by lazy { NativeAudioHttp(api.client) }
-    private val audioTransfer by lazy { AudioFileTransfer(this, api, appleMediaClient, audioHttp, netease) }
+    private val audioTransfer by lazy { AudioFileTransfer(this, prefs, appleMediaClient, audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
-    val apple by lazy { AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json")) }
-    internal val appleRegions by lazy { AppleRegions(this, apple, api.client) }
+    internal val appleReplayCache by lazy {
+        AppleReplayCache<AppleResolvedTrack> { event, values ->
+            if (BuildConfig.DEBUG) Log.d("FantasticPlayback", "apple-replay event=$event hits=${values.hits} " +
+                "misses=${values.misses} cachedBytes=${values.cachedBytes} evictions=${values.evictions} intervals=${values.intervals}")
+        }
+    }
+    val apple by lazy {
+        AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json"), appleRuntime).apply {
+            deviceAccountKey = { appleRuntime.state.value.accountKey }
+            deviceHttp = AppleDeviceHttp(appleRuntime)
+        }
+    }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
     val netease by lazy { NeteaseApi(api, prefs) }
     internal val providerAccounts by lazy { ProviderAccountStore(this) }
@@ -74,6 +91,7 @@ class FantasticApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isAppleRuntimeProcess()) return
         AppLanguages.initialize(this)
         AppText.refresh(this)
         prefs = Prefs(this)
@@ -93,11 +111,16 @@ class FantasticApp : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
-        appleRegions.start(prefs.baseUrl)
     }
 
+    private fun isAppleRuntimeProcess(): Boolean {
+        val processName = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else runCatching { File("/proc/${Process.myPid()}/cmdline").readText().trim('\u0000') }.getOrNull()
+        return processName == "$packageName:apple_runtime"
+    }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isAppleRuntimeProcess()) return
         AppText.refresh(this)
         onAppLanguageChanged()
     }

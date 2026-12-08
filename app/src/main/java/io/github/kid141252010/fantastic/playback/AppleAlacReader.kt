@@ -72,7 +72,7 @@ internal class AppleAlacStreamReader(
         index = -1
         window.reset()
         if (track.media.segments.isEmpty()) throw IOException(BackendText.alacPlaylistEmpty)
-        index = track.media.segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
+        index = appleAlacSegmentIndex(track, positionMs)
         install(window.read(index))
         return timedPacketPositionUs(positionMs, track.media.segments[index].startMs)
             ?: Math.multiplyExact(track.media.segments[index].startMs, 1000L)
@@ -140,6 +140,9 @@ internal class AppleAlacStreamReader(
         window.close()
     }
 }
+
+internal fun appleAlacSegmentIndex(track: AppleResolvedTrack, positionMs: Long): Int =
+    track.media.segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
 
 /** Media3 owns the MP4 sample tables; only the current compressed packet is buffered here. */
 @UnstableApi

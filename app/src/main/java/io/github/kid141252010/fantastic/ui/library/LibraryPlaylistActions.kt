@@ -61,7 +61,7 @@ internal fun LibraryPlaylistActions(
         SheetAction(AppText.get(R.string.library_menu_rename), Icons.Outlined.Edit, onClick = onRename)
         SheetAction(AppText.get(R.string.library_menu_move_to_folder), Icons.Outlined.Folder, onClick = onMove)
     }
-    if (downloads.pendingCount > 0) {
+    if (downloads.downloadAllowed && downloads.pendingCount > 0) {
         SheetAction(AppText.get(R.string.library_action_download), Icons.Outlined.Download, detail = AppText.get(R.string.library_download_incomplete_detail), onClick = {
             app.downloads.enqueue(downloads.tracks)
             onDismiss()

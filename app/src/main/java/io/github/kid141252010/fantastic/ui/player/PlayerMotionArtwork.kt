@@ -36,6 +36,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -92,7 +93,13 @@ internal fun PlayerMotionArtwork(
             val notifyFrame by rememberUpdatedState(onMotionFrame)
             val notifyError by rememberUpdatedState(onMotionError)
             val shapeName by rememberUpdatedState(if (videoAspectRatio < 1f) "tall" else "square")
-            val motionEnabled = playing && showMotion && !failed && android.animation.ValueAnimator.areAnimatorsEnabled()
+            val animatorsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled()
+            val motionEnabled = playing && showMotion && !failed && animatorsEnabled
+            LaunchedEffect(hlsMasterUrl, showMotion, playing, animatorsEnabled) {
+                app.apple.motionDiagnostics.record(
+                    "gate variant=$shapeName visible=$showMotion playing=$playing animations=$animatorsEnabled",
+                )
+            }
             val firstFrameAlpha by key(player) {
                 animateFloatAsState(
                     targetValue = if (firstFrame) 1f else 0f,
@@ -108,14 +115,27 @@ internal fun PlayerMotionArtwork(
                     override fun onRenderedFirstFrame() {
                         if (firstFrame || failed) return
                         firstFrame = true
-                        if (BuildConfig.DEBUG) Log.d("FantasticMotion", "Artwork first frame: $shapeName")
+                        app.apple.motionDiagnostics.record("hls first_frame variant=$shapeName")
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        val state = when (playbackState) {
+                            Player.STATE_BUFFERING -> "buffering"
+                            Player.STATE_READY -> "ready"
+                            Player.STATE_ENDED -> "ended"
+                            else -> return
+                        }
+                        app.apple.motionDiagnostics.record("hls state=$state variant=$shapeName")
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (failed) return
                         failed = true
                         notifyFrame(null)
-                        Log.w("FantasticMotion", "Apple motion playback failed ($shapeName, ${error.errorCodeName})")
+                        val httpStatus = error.motionHttpStatusCode()?.let { " http=$it" }.orEmpty()
+                        app.apple.motionDiagnostics.record(
+                            "hls error variant=$shapeName code=${error.errorCodeName}$httpStatus",
+                        )
                         notifyError(hlsMasterUrl)
                     }
                 }
@@ -131,7 +151,10 @@ internal fun PlayerMotionArtwork(
                 } else {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         try {
-                            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            if (player.playbackState == Player.STATE_IDLE) {
+                                app.apple.motionDiagnostics.record("hls prepare variant=$shapeName")
+                                player.prepare()
+                            }
                             player.playWhenReady = true
                             awaitCancellation()
                         } finally {
@@ -251,3 +274,13 @@ private fun motionPlayerView(context: Context, player: ExoPlayer): PlayerView =
         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
         this.player = player
     }
+private fun PlaybackException.motionHttpStatusCode(): Int? {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth++ < 8) {
+        val response = current as? HttpDataSource.InvalidResponseCodeException
+        if (response != null) return response.responseCode
+        current = current.cause
+    }
+    return null
+}

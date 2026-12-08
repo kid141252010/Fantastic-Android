@@ -49,7 +49,7 @@ internal class AppleNativeDataSource(
             dataSpec.uri.encodedPath?.startsWith("/segment/") == true -> {
                 contentType = "video/mp4"
                 val index = dataSpec.uri.lastPathSegment?.toIntOrNull() ?: throw IOException(BackendText.appleSegmentUriInvalid)
-                await { decrypt.fetchSegment(track, index) }
+                await { decrypt.readPlaybackSegment(track, index).bytes }
             }
             else -> throw IOException(BackendText.appleSegmentUriInvalid)
         }

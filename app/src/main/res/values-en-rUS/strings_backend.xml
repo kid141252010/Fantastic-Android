@@ -56,6 +56,8 @@
     <string name="backend_widevine_unavailable">This device has no Widevine support and cannot play this AAC-LC-only song</string>
     <string name="backend_atmos_unsupported">This device cannot decode Dolby Atmos</string>
     <string name="backend_apple_cache_source_mismatch">Apple cached audio does not match the requested country</string>
+    <string name="backend_apple_catalog_token_missing">Could not obtain an Apple Music catalog token. Check the network and try again.</string>
+    <string name="backend_apple_account_token_missing">The Apple account token is not ready. Sign in again in Settings and retry.</string>
     <string name="backend_download_file_too_large">Downloaded file is too large</string>
     <string name="backend_apple_audio_track_empty">Apple audio track is empty</string>
     <string name="backend_apple_cache_quality_changed">Apple cached audio quality has changed</string>
@@ -115,6 +117,8 @@
     <string name="backend_cache_index_commit_failed">Could not commit playback cache index</string>
     <string name="backend_player_connection_failed">Player connection failed</string>
     <string name="backend_apple_playback_failed">Apple playback failed</string>
+    <string name="backend_apple_device_runtime_unavailable">The on-device Apple runtime is unavailable. The app did not use the server audio source.</string>
+    <string name="backend_apple_device_streaming_only">On-device Apple mode supports streaming playback only, not audio downloads or exports.</string>
     <string name="backend_audio_focus_unavailable">Audio focus is unavailable</string>
     <string name="backend_offline_audio_format_invalid">Offline audio format is invalid</string>
     <string name="backend_alac_decoder_init_failed">Could not initialize the ALAC decoder</string>
@@ -221,6 +225,7 @@
     <string name="backend_apple_lyrics_tags_invalid">Lyric language or script tag is invalid</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music catalog path is invalid</string>
     <string name="backend_apple_storefront_invalid">Apple Music storefront is invalid</string>
+    <string name="backend_apple_account_storefront_missing">The Apple account did not return a valid storefront. Search stopped.</string>
     <string name="backend_apple_resource_id_invalid">Apple Music resource ID is invalid</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d: %2$s</string>

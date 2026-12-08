@@ -34,6 +34,7 @@ internal fun qualityPresentation(source: Source?, qualityLabel: String?, audioDe
     val badgeLabel = when (title) {
         "无损", "高解析度无损" -> if (lossless) localizedTitle else ""
         "杜比全景声" -> ""
+        "AAC", "AAC-LC", "HE-AAC", "HE-AAC v2" -> localizedTitle
         else -> if (source == Source.QQ || source == Source.Netease) localizedTitle else ""
     }
     return QualityPresentation(badgeLabel, localizedTitle, lossless, dolbyAtmos)

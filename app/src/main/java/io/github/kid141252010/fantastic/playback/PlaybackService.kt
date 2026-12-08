@@ -154,7 +154,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        val apple = ApplePlaybackEngine(this, app.api, app.prefs, app.appleMediaClient, cache, app.downloads)
+        val apple = ApplePlaybackEngine(this, app.prefs, app.appleMediaClient, cache, app.downloads)
         val player = FantasticSessionPlayer(this, native, apple, app.prefs, app.downloads, cache, requests, app.providerAccounts)
         val open = PendingIntent.getActivity(
             this, 0,
@@ -178,7 +178,6 @@ class PlaybackService : MediaSessionService() {
             })
         }
         player.restore()
-        apple.prewarm(app.prefs.baseUrl)
     }
 
     /**

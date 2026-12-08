@@ -4,8 +4,8 @@ import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -39,23 +39,34 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
     data class GroupedPage(val groups: List<Group>, val failures: List<GroupFailure>)
     private data class GroupOutcome(val kind: Kind, val page: Page? = null, val error: Exception? = null)
 
-    suspend fun searchAll(source: Source, query: String, storefront: String): GroupedPage {
+    suspend fun searchAll(source: Source, query: String, storefront: String,
+        onPartial: (GroupedPage) -> Unit = {}): GroupedPage {
         val term = query.trim()
         require(term.isNotEmpty())
         require(source != Source.Apple)
-
         val kinds = Kind.entries.filter { source != Source.Netease || it != Kind.Video }
-        val outcomes = supervisorScope {
-            kinds.map { kind -> async {
-                try {
+        val outcomes = mutableListOf<GroupOutcome>()
+        supervisorScope {
+            val results = Channel<GroupOutcome>(kinds.size)
+            kinds.forEach { kind -> launch {
+                val outcome = try {
                     GroupOutcome(kind, page = search(source, kind, term, storefront))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     GroupOutcome(kind, error = e)
                 }
-            } }.awaitAll()
+                results.send(outcome)
+            } }
+            repeat(kinds.size) {
+                outcomes += results.receive()
+                onPartial(groupedPage(outcomes.sortedBy { it.kind.ordinal }))
+            }
         }
+        return groupedPage(outcomes.sortedBy { it.kind.ordinal })
+    }
+
+    private fun groupedPage(outcomes: List<GroupOutcome>): GroupedPage {
         val groups = mutableListOf<Group>()
         val failures = mutableListOf<GroupFailure>()
         for (outcome in outcomes) {
@@ -72,16 +83,24 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
 
     suspend fun more(cursor: Cursor): Page = load(cursor)
 
-    private suspend fun load(cursor: Cursor): Page {
+    private suspend fun load(cursor: Cursor): Page = providerRequest(chain = 2, source = cursor.source.ordinal + 1) {
+        loadSource(cursor)
+    }
+
+    private suspend fun loadSource(cursor: Cursor): Page {
         require(cursor.query.isNotEmpty() && cursor.offset >= 0)
         val source = cursor.source
         val kind = cursor.kind
-        val limit = if (source == Source.QQ && kind != Kind.Song) 20 else 30
+        val limit = when {
+            source == Source.Apple -> AppleCatalogApi.SEARCH_LIMIT
+            source == Source.QQ && kind != Kind.Song -> 20
+            else -> 30
+        }
         if (source == Source.Apple) {
             val response = when {
                 kind == null -> apple.searchTop(cursor.query, cursor.offset, limit, cursor.storefront, cursor.next)
                 cursor.next == null -> apple.search(cursor.query, listOf(kind.appleType), limit, storefront = cursor.storefront)
-                else -> apple.searchPage(cursor.next)
+                else -> apple.searchPage(cursor.next, cursor.storefront)
             }
             val page = if (kind == null) response.groups.firstOrNull { it.key == "top" }?.page
             else response.groups.firstOrNull { appleKind(it.key) == kind }?.page
@@ -130,7 +149,10 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         return Page(items, if (rawCount > 0 && hasMore && offset <= 10_000) cursor.copy(offset = offset) else null)
     }
 
-    suspend fun suggestions(source: Source, query: String, storefront: String): List<Suggestion> {
+    suspend fun suggestions(source: Source, query: String, storefront: String): List<Suggestion> =
+        providerRequest(chain = 6, source = source.ordinal + 1) { suggestionsSource(source, query, storefront) }
+
+    private suspend fun suggestionsSource(source: Source, query: String, storefront: String): List<Suggestion> {
         if (query.isBlank()) return emptyList()
         val values = when (source) {
             Source.Apple -> apple.suggestions(query, storefront = storefront).mapNotNull { item ->

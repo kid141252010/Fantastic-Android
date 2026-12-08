@@ -68,7 +68,13 @@ internal data class PlaybackRendition(
 )
 
 @Serializable
-internal data class PlaybackCacheKey(val server: String, val storefront: String, val source: Source, val trackId: String) {
+internal data class PlaybackCacheKey(
+    val server: String,
+    val storefront: String,
+    val source: Source,
+    val trackId: String,
+    val appleAccountKey: String? = null,
+) {
     companion object {
         fun from(server: String, storefront: String, source: Source, id: String): PlaybackCacheKey? {
             val base = SourceStatus.normalizeBaseUrl(server) ?: return null
@@ -77,6 +83,12 @@ internal data class PlaybackCacheKey(val server: String, val storefront: String,
                 storefront.lowercase().takeIf { it.length == 2 && it.all { c -> c in 'a'..'z' } } ?: return null
             } else ""
             return PlaybackCacheKey(base, region, source, id)
+        }
+
+        fun device(accountKey: String, storefront: String, id: String): PlaybackCacheKey? {
+            if (!Regex("[0-9a-f]{64}").matches(accountKey) || !Source.Apple.validSongId(id)) return null
+            val region = storefront.lowercase().takeIf { it.length == 2 && it.all { c -> c in 'a'..'z' } } ?: return null
+            return PlaybackCacheKey("", region, Source.Apple, id, accountKey)
         }
     }
 }
@@ -256,6 +268,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun find(key: PlaybackCacheKey, requestedQuality: String, appleProfile: ApplePlaybackProfile? = null): PlaybackCacheEntry? =
         synchronized(lock) {
+            if (key.source == Source.Apple) return@synchronized null
             val record = byKey[key] ?: return@synchronized null
             val entry = record.entry
             val matches = if (key.source == Source.Apple) {
@@ -277,6 +290,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun openAppleSegments(key: PlaybackCacheKey, track: AppleResolvedTrack): AppleSegmentCache {
         require(key.source == Source.Apple && key.trackId == track.media.adamId)
+        require(key.appleAccountKey == null) { BackendText.appleDeviceStreamingOnly }
         val namespace = AppleSegmentNamespace(
             id = UUID.randomUUID().toString(),
             key = key,
@@ -611,6 +625,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun enqueue(rendition: PlaybackRendition) = synchronized(lock) {
         val key = rendition.key
+        if (key.source == Source.Apple) return@synchronized
         val latest = lastMark?.takeIf { it.first == key }?.second ?: serial
         val running = active?.takeIf { it.first.rendition.key == key && !it.second.isCancelled }
         val queued = pending[key]
@@ -660,7 +675,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             prefs.playbackCacheLimit.bytes, appleGroup = rendition.appleGroup, appleCodecs = rendition.appleCodecs,
             resolvedNetease = rendition.resolvedNetease, strict = true, expectedDurationMs = rendition.durationMs,
             requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple,
-            appleSegmentPriority = AppleSegmentPriority.Background)
+            appleSegmentPriority = AppleSegmentPriority.Background, appleKey = key.takeIf { it.source == Source.Apple })
         val started = SystemClock.elapsedRealtime()
         if (rendition.resolvedApple != null) {
             Log.i(TAG, "apple-cache-start id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
@@ -875,7 +890,11 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     private fun valid(entry: PlaybackCacheEntry): Boolean {
         val (server, storefront, source, id) = entry.key
-        if (PlaybackCacheKey.from(server, storefront, source, id) != entry.key || !FILE_ID.matches(entry.fileId) ||
+        val expected = if (entry.key.appleAccountKey != null) {
+            if (source != Source.Apple || server.isNotEmpty()) return false
+            PlaybackCacheKey.device(entry.key.appleAccountKey.orEmpty(), storefront, id)
+        } else PlaybackCacheKey.from(server, storefront, source, id)
+        if (expected != entry.key || !FILE_ID.matches(entry.fileId) ||
             entry.sizeBytes !in 1L..PlaybackCacheLimit.Gb5.bytes || entry.lastUsed !in 1L until Long.MAX_VALUE ||
             entry.durationMs <= 0L || !entry.mime.startsWith("audio/") || entry.sampleRate?.let { it <= 0 } == true ||
             source.qualities.none { it.id == entry.actualQuality }) return false
