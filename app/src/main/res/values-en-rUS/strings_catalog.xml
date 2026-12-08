@@ -16,7 +16,7 @@
     <string name="catalog_search_placeholder">Artists, songs, albums, and more</string>
     <string name="catalog_search_back">Back to Search</string>
     <string name="catalog_search_clear">Clear Search</string>
-    <string name="catalog_search_region">Apple Music account region: %1$s</string>
+    <string name="catalog_search_region">Apple Music search region: %1$s. Tap to change.</string>
     <string name="catalog_library_tab">Library</string>
     <string name="catalog_search_top_results">Top Results</string>
     <string name="catalog_library_search_title">Search Library</string>

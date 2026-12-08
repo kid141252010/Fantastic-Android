@@ -62,6 +62,9 @@ class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
     private val _storefrontState = MutableStateFlow(sp.getString("storefront", DEFAULT_STOREFRONT)!!)
     val storefrontState: StateFlow<String> = _storefrontState.asStateFlow()
+    private val _appleSearchRegionOverrideState = MutableStateFlow(
+        sp.getString("appleSearchRegionOverride", null).normalizedAppleCountry())
+    internal val appleSearchRegionOverrideState: StateFlow<String?> = _appleSearchRegionOverrideState.asStateFlow()
     private val _fontWeightsState = MutableStateFlow(FontWeights(
         body = savedFontWeight("bodyFontWeight"),
         title = savedFontWeight("titleFontWeight"),
@@ -147,13 +150,25 @@ class Prefs(context: Context) {
         get() = sp.getString("baseUrl", DEFAULT_BASE_URL)!!.trimEnd('/')
         set(value) = sp.edit { putString("baseUrl", value.trim().trimEnd('/')) }
 
-    /** Apple Music 地区；未保存时使用 ca，保留已有选择。 */
+    /** Existing browse/playback region; search has a separate account-following preference. */
     var storefront: String
         get() = _storefrontState.value
         set(value) {
             val normalized = value.trim().lowercase()
             sp.edit { putString("storefront", normalized) }
             _storefrontState.value = normalized
+        }
+
+    /** Null follows the signed-in account; only an explicit region choice overrides search. */
+    internal var appleSearchRegionOverride: String?
+        get() = _appleSearchRegionOverrideState.value
+        set(value) {
+            val country = value.normalizedAppleCountry()
+            sp.edit {
+                if (country == null) remove("appleSearchRegionOverride")
+                else putString("appleSearchRegionOverride", country)
+            }
+            _appleSearchRegionOverrideState.value = country
         }
 
     /** QQ 音乐首选音质，对应 /qq/song/:mid/play?quality=。 */

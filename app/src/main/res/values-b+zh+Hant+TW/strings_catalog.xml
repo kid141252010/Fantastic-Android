@@ -16,7 +16,7 @@
     <string name="catalog_search_placeholder">藝人、歌曲、專輯及更多內容</string>
     <string name="catalog_search_back">返回搜尋</string>
     <string name="catalog_search_clear">清除搜尋</string>
-    <string name="catalog_search_region">Apple Music 帳號地區：%1$s</string>
+    <string name="catalog_search_region">Apple Music 搜尋地區：%1$s，點按更改</string>
     <string name="catalog_library_tab">資料庫</string>
     <string name="catalog_search_top_results">最佳結果</string>
     <string name="catalog_library_search_title">搜尋資料庫</string>

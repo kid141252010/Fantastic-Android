@@ -1,13 +1,14 @@
 package io.github.kid141252010.fantastic.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -60,9 +61,10 @@ internal fun rememberAppleSourceIdentity(app: FantasticApp, active: Boolean = tr
 internal fun AppleRuntimeSection(app: FantasticApp) {
     val runtime = app.appleRuntime
     val state by runtime.state.collectAsStateWithLifecycle()
+    val accountRegion = rememberAppleAccountRegion(app, state)
+    val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
+    var regionPickerOpen by remember { mutableStateOf(false) }
     val challenge by runtime.challenge.collectAsStateWithLifecycle()
-    val loginTrace by runtime.loginTrace.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     // Credentials/challenge answers deliberately never use rememberSaveable or preferences.
     var username by remember { mutableStateOf("") }
@@ -78,45 +80,25 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
 
     Md3SectionHeader(AppText.get(R.string.settings_apple_runtime))
     Text(AppText.get(R.string.settings_apple_runtime_summary),
-        Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        Modifier.padding(horizontal = Dimens.Page, vertical = 4.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(runtimeStateLabel(state), style = MaterialTheme.typography.bodyLarge)
-            Text(AppText.get(when (state.login) {
-                AppleLoginState.SignedIn -> R.string.settings_apple_runtime_signed_in
-                AppleLoginState.Authenticating -> R.string.settings_apple_runtime_authenticating
-                AppleLoginState.Challenge -> R.string.settings_apple_runtime_challenge
-                AppleLoginState.Invalidating -> R.string.settings_apple_runtime_invalidating
-                else -> R.string.settings_apple_runtime_signed_out
-            }), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            state.displayName?.let { Text(it) }
-            state.accountKey?.let {
-                Text(AppText.get(R.string.settings_apple_runtime_account_key, it), style = MaterialTheme.typography.bodySmall)
-            }
-            state.diagnostic?.let {
-                val loginError = when {
-                    it == "apple_auth_rejected_response_4" -> R.string.settings_apple_runtime_error_response4
-                    it == "apple_auth_rejected" || it.startsWith("apple_auth_rejected_") -> R.string.settings_apple_runtime_error_rejected
-                    it == "apple_auth_flow_unavailable" -> R.string.settings_apple_runtime_error_unavailable
-                    it == "apple_login_cancelled" -> R.string.settings_apple_runtime_error_cancelled
-                    it == "apple_verification_invalid" -> R.string.settings_apple_runtime_error_verification
-                    it == "apple_auth_account_missing" -> R.string.settings_apple_runtime_error_account
-                    it == "apple_login_failed" -> R.string.settings_apple_runtime_error_generic
-                    else -> null
+    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(accountStateLabel(state), style = MaterialTheme.typography.titleMedium)
+                if (state.login == AppleLoginState.SignedIn) {
+                    state.displayName?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                    accountRegion.country?.let {
+                        Text(AppText.get(R.string.settings_apple_region_account, appleRegionName(it)),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                if (loginError != null) Text(AppText.get(loginError), color = MaterialTheme.colorScheme.error)
-                val rejectionCode = it.removePrefix("apple_auth_rejected_")
-                    .takeIf { value -> Regex("(?:-?\\d+|response_-?\\d+)").matches(value) }
-                if (rejectionCode != null) Text(AppText.get(R.string.settings_apple_runtime_error_native_code, rejectionCode),
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (rejectionCode == null)
-                    Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
+            accountErrorLabel(state)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (failed && state.login != AppleLoginState.Failed)
                 Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = username, onValueChange = { username = it },
                     modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                     label = { Text(AppText.get(R.string.settings_apple_runtime_username)) },
@@ -128,7 +110,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 Text(AppText.get(R.string.settings_apple_runtime_login_privacy),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                TextButton(enabled = !busy && state.availability == AppleRuntimeAvailability.Ready &&
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && state.availability == AppleRuntimeAvailability.Ready &&
                     username.isNotBlank() && password.isNotEmpty(), onClick = {
                     val name = username.trim()
                     val secret = password
@@ -142,6 +124,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         finally { busy = false }
                     }
                 }) { Text(AppText.get(R.string.settings_apple_runtime_login)) }
+                }
             }
             if (authenticating || busy) {
                 Text(AppText.get(if (loginInProgress) R.string.settings_apple_runtime_login_progress else R.string.settings_apple_runtime_action_progress),
@@ -153,40 +136,37 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     catch (_: Exception) { failed = true }
                 } }) { Text(AppText.get(R.string.settings_apple_runtime_cancel)) }
             }
-            if (state.login == AppleLoginState.SignedIn) {
-                TextButton(enabled = !busy, onClick = {
-                    busy = true
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(enabled = !busy && !authenticating, onClick = {
                     failed = false
-                    scope.launch {
-                        try { runtime.logoutAccount() }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { failed = true }
-                        finally { busy = false }
-                    }
-                }) { Text(AppText.get(R.string.settings_apple_runtime_logout)) }
-            }
-            TextButton(enabled = !busy && !authenticating, onClick = runtime::probe) {
-                Text(AppText.get(R.string.settings_apple_runtime_check))
-            }
-            if (BuildConfig.DEBUG && (loginTrace.isNotEmpty() || state.login == AppleLoginState.SignedIn)) {
-                Text(AppText.get(R.string.settings_apple_runtime_trace_title), style = MaterialTheme.typography.titleSmall)
-                Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Text(AppText.get(when {
-                    loginTrace.any { it.stage == "challenge_submitted" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
-                    loginTrace.any { it.stage == "needs_code" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
-                    else -> R.string.settings_apple_runtime_code_not_requested
-                }), style = MaterialTheme.typography.bodySmall)
-                Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(buildString {
-                        appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
-                        append(runtime.loginDiagnostics())
-                    }))
-                }) { Text(AppText.get(R.string.settings_playback_copy)) }
+                    runtime.probe()
+                    accountRegion.retry()
+                }) { Text(AppText.get(R.string.settings_apple_runtime_check)) }
+                if (state.login == AppleLoginState.SignedIn) {
+                    TextButton(enabled = !busy, onClick = {
+                        busy = true
+                        failed = false
+                        scope.launch {
+                            try { runtime.logoutAccount() }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { failed = true }
+                            finally { busy = false }
+                        }
+                    }) { Text(AppText.get(R.string.settings_apple_runtime_logout)) }
+                }
             }
         }
     }
+    Md3PreferenceRow(
+        title = AppText.get(R.string.settings_apple_region),
+        summary = regionOverride?.let { AppText.get(R.string.settings_apple_region_manual, appleRegionName(it)) }
+            ?: accountRegion.country?.let { AppText.get(R.string.settings_apple_region_follow_account, appleRegionName(it)) }
+            ?: AppText.get(R.string.settings_apple_region_follow),
+        onClick = { regionPickerOpen = true },
+    )
+    if (regionPickerOpen) AppleRegionPicker(app, accountRegion.country, onDismiss = { regionPickerOpen = false })
+    if (BuildConfig.DEBUG) AppleLoginDiagnostics(app, state)
     challenge?.let { pending ->
         var values by remember(pending) { mutableStateOf(pending.fields.map { it.initialValue }) }
         var answering by remember(pending) { mutableStateOf(false) }
@@ -262,10 +242,67 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     }
 }
 
-private fun runtimeStateLabel(state: AppleRuntimeSnapshot): String = AppText.get(when (state.availability) {
+private fun accountStateLabel(state: AppleRuntimeSnapshot): String = AppText.get(when (state.availability) {
     AppleRuntimeAvailability.Unsupported -> R.string.settings_apple_runtime_unsupported
     AppleRuntimeAvailability.Starting -> R.string.settings_apple_runtime_starting
-    AppleRuntimeAvailability.Ready -> R.string.settings_apple_runtime_ready
     AppleRuntimeAvailability.Disconnected -> R.string.settings_apple_runtime_disconnected
     AppleRuntimeAvailability.Failed -> R.string.settings_apple_runtime_failed
+    AppleRuntimeAvailability.Ready -> when (state.login) {
+        AppleLoginState.SignedIn -> R.string.settings_apple_runtime_signed_in
+        AppleLoginState.Authenticating -> R.string.settings_apple_runtime_authenticating
+        AppleLoginState.Challenge -> R.string.settings_apple_runtime_challenge
+        AppleLoginState.Invalidating -> R.string.settings_apple_runtime_invalidating
+        else -> R.string.settings_apple_runtime_signed_out
+    }
 })
+
+private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
+    val diagnostic = state.diagnostic ?: return null
+    val message = when {
+        diagnostic == "apple_auth_rejected_response_4" -> R.string.settings_apple_runtime_error_response4
+        diagnostic == "apple_auth_rejected" || diagnostic.startsWith("apple_auth_rejected_") -> R.string.settings_apple_runtime_error_rejected
+        diagnostic == "apple_auth_flow_unavailable" -> R.string.settings_apple_runtime_error_unavailable
+        diagnostic == "apple_login_cancelled" -> R.string.settings_apple_runtime_error_cancelled
+        diagnostic == "apple_verification_invalid" -> R.string.settings_apple_runtime_error_verification
+        diagnostic == "apple_auth_account_missing" -> R.string.settings_apple_runtime_error_account
+        state.login == AppleLoginState.Failed -> R.string.settings_apple_runtime_error_generic
+        else -> return null
+    }
+    return AppText.get(message)
+}
+
+@Composable
+private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot) {
+    val loginTrace by app.appleRuntime.loginTrace.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    var expanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
+        Text(AppText.get(R.string.settings_apple_runtime_debug_details))
+    }
+    if (!expanded) return
+    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            state.accountKey?.let {
+                Text(AppText.get(R.string.settings_apple_runtime_account_key, it), style = MaterialTheme.typography.bodySmall)
+            }
+            state.diagnostic?.let {
+                Text(AppText.get(R.string.settings_apple_runtime_diagnostic, it), style = MaterialTheme.typography.bodySmall)
+            }
+            Text(AppText.get(R.string.settings_apple_runtime_trace_title), style = MaterialTheme.typography.titleSmall)
+            Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(AppText.get(when {
+                loginTrace.any { it.stage == "challenge_submitted" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
+                loginTrace.any { it.stage == "needs_code" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
+                else -> R.string.settings_apple_runtime_code_not_requested
+            }), style = MaterialTheme.typography.bodySmall)
+            Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString(buildString {
+                    appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
+                    append(app.appleRuntime.loginDiagnostics())
+                }))
+            }) { Text(AppText.get(R.string.settings_playback_copy)) }
+        }
+    }
+}
