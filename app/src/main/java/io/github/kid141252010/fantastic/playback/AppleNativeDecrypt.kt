@@ -443,9 +443,10 @@ internal class AppleNativeDecrypt(
         wanted: String?,
         profile: ApplePlaybackProfile,
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
+        download: Boolean = false,
     ): AppleResolvedTrack {
         require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
-        val masterUrl = deviceRuntime(deviceSession).manifest(adamId, false, deviceSession)
+        val masterUrl = deviceRuntime(deviceSession).manifest(adamId, download, deviceSession)
         if (!loggedPrepare) {
             loggedPrepare = true
             PlaybackDebugDiagnostics.audio("Apple", adamId, wanted ?: profile.quality,
@@ -712,6 +713,10 @@ internal class AppleNativeDecrypt(
 
     internal fun segmentRangeMode(track: AppleResolvedTrack): String = synchronized(rangeLock) {
         (rangeIdentities[track.media.resourceUrl]?.mode ?: AppleRangeMode.Unknown).name
+    }
+
+    internal fun verifiedRangeIdentity(track: AppleResolvedTrack): AppleSegmentRangeIdentity? = synchronized(rangeLock) {
+        rangeIdentities[track.media.resourceUrl]?.takeIf { it.mode == AppleRangeMode.Verified }?.toCacheIdentity()
     }
 
     private fun ensureRangeHealthy(resource: HttpUrl) {
