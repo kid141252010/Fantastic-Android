@@ -383,7 +383,6 @@ private fun DetailBody(
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
     val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val attemptedArtists = remember(repository) { mutableSetOf<DetailTarget>() }
     LaunchedEffect(repository, retry) {
         if (page != null) return@LaunchedEffect
@@ -626,10 +625,10 @@ private fun DetailBody(
                     { playCollection(section, firstPlayable, true) }
                 }
                 val onDownload: (() -> Unit)? = when {
-                    interactive && (target.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
+                    interactive && target.source != Source.Apple && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
                          entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
                      })
-                    interactive && (target.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
+                    interactive && target.source != Source.Apple && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
                          if (playableSection != null && loaded.song == null) loadCollection(playableSection) { app.downloads.enqueue(it) }
                          else app.downloads.enqueue(playable)
                      })

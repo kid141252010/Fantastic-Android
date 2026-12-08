@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import io.github.kid141252010.fantastic.BuildConfig
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.BackendText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -33,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal class AppleRuntimeClient(context: Context, private val origin: StateFlow<AppleOrigin>) : AutoCloseable {
+internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -285,7 +284,6 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     suspend fun login(username: String, password: String) = withRemote { link ->
         require(username.isNotBlank() && password.isNotEmpty())
         val attempt = synchronized(lock) {
-            check(origin.value == AppleOrigin.Device) { "apple_device_source_required" }
             check(activeLogin == null) { "apple_login_in_progress" }
             LoginAttempt(link, UUID.randomUUID().toString(), revision.incrementAndGet()).also {
                 activeLogin = it
@@ -307,8 +305,7 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
                     val result = publicRuntimeSnapshot(link.api.login(username, password, attempt.requestId))
                     synchronized(lock) {
                         check(!attempt.cancelled) { "apple_login_cancelled" }
-                        check(revision.get() == attempt.revision && isCurrent(link.owner) &&
-                            origin.value == AppleOrigin.Device) { "apple_login_superseded" }
+                        check(revision.get() == attempt.revision && isCurrent(link.owner)) { "apple_login_superseded" }
                         accept(link.owner, result)
                         finishTraceLocked(attempt, "rpc_returned")
                     }
@@ -409,7 +406,6 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
 
     private fun session(): AppleDeviceSession = synchronized(lock) {
         val value = state.value
-        check(origin.value == AppleOrigin.Device) { "apple_device_source_required" }
         check(value.availability == AppleRuntimeAvailability.Ready && value.login == AppleLoginState.SignedIn &&
             !value.accountKey.isNullOrBlank()) { "apple_login_required" }
         AppleDeviceSession(value.runtimeEpoch, value.loginGeneration, value.accountKey, revision.get())
@@ -417,7 +413,7 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
 
     fun isCurrent(expected: AppleDeviceSession): Boolean = synchronized(lock) {
         val value = state.value
-        origin.value == AppleOrigin.Device && revision.get() == expected.revision &&
+        revision.get() == expected.revision &&
             value.availability == AppleRuntimeAvailability.Ready && value.login == AppleLoginState.SignedIn &&
             value.runtimeEpoch == expected.epoch && value.loginGeneration == expected.generation &&
             value.accountKey == expected.accountKey
@@ -466,7 +462,6 @@ internal class AppleRuntimeClient(context: Context, private val origin: StateFlo
     }
 
     fun requireCurrent(transport: AppleDeviceTransport) {
-        check(origin.value == AppleOrigin.Device) { "apple_device_source_required" }
         val value = state.value
         check(value.availability == AppleRuntimeAvailability.Ready && value.login == AppleLoginState.SignedIn &&
             value.accountKey == transport.accountId && value.runtimeEpoch == transport.runtimeEpoch &&

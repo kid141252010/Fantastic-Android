@@ -62,10 +62,6 @@ class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
     private val _storefrontState = MutableStateFlow(sp.getString("storefront", DEFAULT_STOREFRONT)!!)
     val storefrontState: StateFlow<String> = _storefrontState.asStateFlow()
-    private val _appleOriginState = MutableStateFlow(
-        AppleOrigin.fromStorage(sp.getString("appleOrigin", AppleOrigin.Server.storageKey))
-    )
-    internal val appleOriginState: StateFlow<AppleOrigin> = _appleOriginState.asStateFlow()
     private val _fontWeightsState = MutableStateFlow(FontWeights(
         body = savedFontWeight("bodyFontWeight"),
         title = savedFontWeight("titleFontWeight"),
@@ -158,13 +154,6 @@ class Prefs(context: Context) {
             val normalized = value.trim().lowercase()
             sp.edit { putString("storefront", normalized) }
             _storefrontState.value = normalized
-        }
-    internal var appleOrigin: AppleOrigin
-        get() = _appleOriginState.value
-        set(value) {
-            if (value == _appleOriginState.value) return
-            sp.edit { putString("appleOrigin", value.storageKey) }
-            _appleOriginState.value = value
         }
 
     /** QQ 音乐首选音质，对应 /qq/song/:mid/play?quality=。 */

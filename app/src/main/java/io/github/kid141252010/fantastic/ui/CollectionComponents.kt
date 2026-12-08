@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.Source
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.playback.DownloadStatus
@@ -86,7 +85,6 @@ internal fun rememberCollectionDownloads(
     storefront: String = app.prefs.storefrontState.collectAsStateWithLifecycle().value,
 ): CollectionDownloads {
     val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
-    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val selectedStorefront = storefront.normalizedAppleCountry()
     val records = remember(entries) { entries.associateBy { it.track.mediaId } }
     val unique = remember(tracks) { tracks.distinctBy { it.mediaId } }
@@ -95,7 +93,7 @@ internal fun rememberCollectionDownloads(
             (track.source != Source.Apple || track.country.normalizedAppleCountry() != null || selectedStorefront != null) }
     }
     val unavailable = unique.size - eligible.size
-    return remember(eligible, records, selectedStorefront, unavailable, appleOrigin) {
+    return remember(eligible, records, selectedStorefront, unavailable) {
         var ready = 0
         var active = 0
         var pending = 0
@@ -107,7 +105,7 @@ internal fun rememberCollectionDownloads(
             }
         }
         CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable,
-            appleOrigin != AppleOrigin.Device || eligible.none { it.source == Source.Apple })
+            eligible.none { it.source == Source.Apple })
     }
 }
 

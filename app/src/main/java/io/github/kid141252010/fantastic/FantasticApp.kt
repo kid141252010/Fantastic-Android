@@ -11,8 +11,6 @@ import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
-import io.github.kid141252010.fantastic.data.AppleRegions
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.MusicProvider
@@ -44,7 +42,7 @@ class FantasticApp : Application() {
     internal lateinit var fonts: FontRepository
         private set
     val player: PlayerConnection by lazy { PlayerConnection(this) }
-    internal val appleRuntime by lazy { AppleRuntimeClient(this, prefs.appleOriginState) }
+    internal val appleRuntime by lazy { AppleRuntimeClient(this) }
     internal val appleMediaClient by lazy {
         api.client.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
@@ -52,7 +50,7 @@ class FantasticApp : Application() {
         }).build()
     }
     internal val audioHttp by lazy { NativeAudioHttp(api.client) }
-    private val audioTransfer by lazy { AudioFileTransfer(this, api, appleMediaClient, audioHttp, netease) }
+    private val audioTransfer by lazy { AudioFileTransfer(audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
     val apple by lazy {
@@ -61,7 +59,6 @@ class FantasticApp : Application() {
             deviceHttp = AppleDeviceHttp(appleRuntime)
         }
     }
-    internal val appleRegions by lazy { AppleRegions(this, apple, api.client) }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
     val netease by lazy { NeteaseApi(api, prefs) }
     internal val providerAccounts by lazy { ProviderAccountStore(this) }
@@ -88,7 +85,7 @@ class FantasticApp : Application() {
         if (isAppleRuntimeProcess()) return
         AppLanguages.initialize(this)
         AppText.refresh(this)
-        prefs = Prefs(this).apply { appleOrigin = AppleOrigin.Device }
+        prefs = Prefs(this)
         api = FantasticApi(prefs)
         fonts = FontRepository(this, prefs)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -105,7 +102,6 @@ class FantasticApp : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
-        appleRegions.start(prefs.baseUrl)
     }
 
     private fun isAppleRuntimeProcess(): Boolean {

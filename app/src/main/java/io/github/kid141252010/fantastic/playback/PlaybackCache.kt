@@ -48,7 +48,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import io.github.kid141252010.fantastic.data.AppleOrigin
 
 internal data class PlaybackRendition(
     val track: Track,
@@ -74,7 +73,6 @@ internal data class PlaybackCacheKey(
     val storefront: String,
     val source: Source,
     val trackId: String,
-    val appleOrigin: AppleOrigin = AppleOrigin.Server,
     val appleAccountKey: String? = null,
 ) {
     companion object {
@@ -90,7 +88,7 @@ internal data class PlaybackCacheKey(
         fun device(accountKey: String, storefront: String, id: String): PlaybackCacheKey? {
             if (!Regex("[0-9a-f]{64}").matches(accountKey) || !Source.Apple.validSongId(id)) return null
             val region = storefront.lowercase().takeIf { it.length == 2 && it.all { c -> c in 'a'..'z' } } ?: return null
-            return PlaybackCacheKey("", region, Source.Apple, id, AppleOrigin.Device, accountKey)
+            return PlaybackCacheKey("", region, Source.Apple, id, accountKey)
         }
     }
 }
@@ -270,7 +268,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun find(key: PlaybackCacheKey, requestedQuality: String, appleProfile: ApplePlaybackProfile? = null): PlaybackCacheEntry? =
         synchronized(lock) {
-            if (key.appleOrigin == AppleOrigin.Device) return@synchronized null
+            if (key.source == Source.Apple) return@synchronized null
             val record = byKey[key] ?: return@synchronized null
             val entry = record.entry
             val matches = if (key.source == Source.Apple) {
@@ -292,7 +290,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun openAppleSegments(key: PlaybackCacheKey, track: AppleResolvedTrack): AppleSegmentCache {
         require(key.source == Source.Apple && key.trackId == track.media.adamId)
-        require(key.appleOrigin == AppleOrigin.Server) { BackendText.appleDeviceStreamingOnly }
+        require(key.appleAccountKey == null) { BackendText.appleDeviceStreamingOnly }
         val namespace = AppleSegmentNamespace(
             id = UUID.randomUUID().toString(),
             key = key,
@@ -627,7 +625,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun enqueue(rendition: PlaybackRendition) = synchronized(lock) {
         val key = rendition.key
-        if (key.appleOrigin == AppleOrigin.Device) return@synchronized
+        if (key.source == Source.Apple) return@synchronized
         val latest = lastMark?.takeIf { it.first == key }?.second ?: serial
         val running = active?.takeIf { it.first.rendition.key == key && !it.second.isCancelled }
         val queued = pending[key]
@@ -892,7 +890,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     private fun valid(entry: PlaybackCacheEntry): Boolean {
         val (server, storefront, source, id) = entry.key
-        val expected = if (entry.key.appleOrigin == AppleOrigin.Device) {
+        val expected = if (entry.key.appleAccountKey != null) {
             if (source != Source.Apple || server.isNotEmpty()) return false
             PlaybackCacheKey.device(entry.key.appleAccountKey.orEmpty(), storefront, id)
         } else PlaybackCacheKey.from(server, storefront, source, id)

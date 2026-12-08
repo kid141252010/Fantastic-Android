@@ -105,7 +105,6 @@ internal fun MediaActionContent(
     val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val playerState by app.player.state.collectAsStateWithLifecycle()
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
-    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
     fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
@@ -318,10 +317,10 @@ internal fun MediaActionContent(
             DownloadStatus.Downloading, DownloadStatus.Queued -> SheetAction(stringResource(R.string.library_action_cancel_download), Icons.Outlined.Download, onClick = {
                 app.downloads.cancel(download.key); onDismiss()
             })
-            DownloadStatus.Failed, DownloadStatus.Cancelled -> if (hit.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
+            DownloadStatus.Failed, DownloadStatus.Cancelled -> if (hit.source != Source.Apple) SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
                 app.downloads.retry(download.key); onDismiss()
             })
-            null -> if (hit.source != Source.Apple || appleOrigin != io.github.kid141252010.fantastic.data.AppleOrigin.Device) {
+            null -> if (hit.source != Source.Apple) {
                 if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
                     SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
                         onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))

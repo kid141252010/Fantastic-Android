@@ -17,7 +17,6 @@ import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import kotlinx.coroutines.CancellationException
@@ -28,10 +27,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -40,13 +36,11 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Response
 import okhttp3.OkHttpClient
-import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.ConcurrentHashMap
 import java.util.LinkedHashMap
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
@@ -371,16 +365,9 @@ private class AppleSegmentHttpTrace(private val job: Long, private val index: In
 internal class AppleNativeDecrypt(
     context: Context,
     appleMediaClient: OkHttpClient,
-    server: String,
-    private val deviceSession: AppleDeviceSession? = null,
+    private val deviceSession: AppleDeviceSession,
 ) {
     private val appContext = context.applicationContext
-    private val server = if (deviceSession == null) {
-        SourceStatus.normalizeBaseUrl(server)?.toHttpUrlOrNull() ?: throw IOException(BackendText.serverInvalid)
-    } else {
-        require(server.isEmpty()) { BackendText.appleCacheSourceMismatch }
-        null
-    }
 
     private fun deviceRuntime(expected: AppleDeviceSession): AppleRuntimeClient {
         val runtime = (appContext as FantasticApp).appleRuntime
@@ -441,7 +428,7 @@ internal class AppleNativeDecrypt(
     }
 
     internal fun ensureSegmentHealthy(track: AppleResolvedTrack) {
-        if (deviceSession != null) deviceRuntime(deviceSession)
+        deviceRuntime(deviceSession)
         ensureRangeHealthy(track.media.resourceUrl)
         val cache = segmentCache ?: return
         val namespace = cache.namespace
@@ -455,52 +442,21 @@ internal class AppleNativeDecrypt(
         adamId: String,
         wanted: String?,
         profile: ApplePlaybackProfile,
-        requiredGroup: String? = null,
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
     ): AppleResolvedTrack {
         require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
-        val masterUrl = if (deviceSession != null) {
-            deviceRuntime(deviceSession).manifest(adamId, false, deviceSession)
-        } else {
-            val parseUrl = checkNotNull(server).newBuilder().addPathSegment("parse").addPathSegment("song").addPathSegment(adamId).build()
-            val parse = getJson(parseUrl, BackendText::applePlaylistFailed)
-            if (parse.optInt("code", -1) != 0) throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
-            parse.optJSONObject("data")?.optString("masterUrl")?.takeIf(String::isNotBlank)
-                ?: throw IOException(BackendText.applePlaylistFailed(parse.optInt("code", 502)))
-        }
-        if (deviceSession != null && !loggedPrepare) {
+        val masterUrl = deviceRuntime(deviceSession).manifest(adamId, false, deviceSession)
+        if (!loggedPrepare) {
             loggedPrepare = true
             PlaybackDebugDiagnostics.audio("Apple", adamId, wanted ?: profile.quality,
                 "authorize", "manifest-ready", businessCode = 1)
         }
-        val variants: List<AppleVariant>
-        val masterMediaUrl: HttpUrl?
-        if (masterUrl.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", ignoreCase = true) == true) {
-            masterMediaUrl = requireHttps(masterUrl)
-            val masterText = getText(masterMediaUrl, BackendText::applePlaylistFailed)
-            variants = parseMaster(masterText, masterMediaUrl)
-            if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
-        } else {
-            if (deviceSession != null) throw IOException(BackendText.applePlaylistFailed(502))
-            masterMediaUrl = null
-            val playbackUrl = checkNotNull(server).newBuilder().addPathSegment("mv").addPathSegment("webplayback").addPathSegment(adamId).build()
-            val playback = getJson(playbackUrl, BackendText::applePlaylistFailed)
-            if (playback.optInt("code", -1) != 0) throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
-            val mediaUrl = playback.optJSONObject("data")?.optString("m3u8")?.takeIf(String::isNotBlank)
-                ?: throw IOException(BackendText.applePlaylistFailed(playback.optInt("code", 502)))
-            variants = listOf(AppleVariant(requireHttps(mediaUrl).newBuilder().fragment("adamId=$adamId").build().toString(),
-                "audio-stereo-256", "mp4a.40.2", 256_000L, "2", 0, 0, widevine = true))
-        }
-        if (variants.singleOrNull()?.widevine == true && !android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-            throw IOException(BackendText.widevineUnavailable)
-        }
+        val masterMediaUrl = requireHttps(masterUrl)
+        if (!masterMediaUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) throw IOException(BackendText.applePlaylistFailed(502))
+        val masterText = getText(masterMediaUrl, BackendText::applePlaylistFailed)
+        val variants = parseMaster(masterText, masterMediaUrl)
+        if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
 
-        if (requiredGroup != null) {
-            val exact = variants.filter { it.groupId == requiredGroup }
-            val candidate = exact.firstOrNull { isPlayable(it) }
-                ?: throw IOException(BackendText.alacQualityMissing)
-            return prepareCandidate(candidate, adamId, priority)
-        }
 
         val requestedProfile = when (wanted) {
             "hires", "lossless", "high", "efficient" -> profile.copy(quality = wanted)
@@ -768,87 +724,39 @@ internal class AppleNativeDecrypt(
     }
 
     private suspend fun fetchSegmentUncached(track: AppleResolvedTrack, index: Int, job: Long,
-        priority: AppleSegmentPriority): AppleFetchedSegment = supervisorScope {
+        priority: AppleSegmentPriority): AppleFetchedSegment {
         val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
-        if (deviceSession != null) {
-            val fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                job = job, index = index, priority = priority)
-            deviceRuntime(deviceSession)
-            if (segment.keyKind == KeyKind.WIDEVINE) return@supervisorScope AppleFetchedSegment(fetched.bytes,
-                fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
-            val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
-            val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming)
-            val bytes = if (encrypted) {
-                // Apple's first segment is under the shared prefetch key, exchanged with adamId 0.
-                val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
-                val uri = checkNotNull(segment.keyUri)
-                try {
-                    deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
-                        IntArray(samples.size) { samples[it].end - samples[it].start },
-                        Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
-                } catch (error: Exception) {
-                    if (error !is CancellationException) {
-                        replayCache?.close()
-                        PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
-                            "decrypt", "failed", businessCode = 2)
-                    }
-                    throw error
-                }
-            } else fetched.bytes
-            if (encrypted && !loggedDecrypt) {
-                loggedDecrypt = true
-                PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
-                    "decrypt", "ready", businessCode = 2, bytes = bytes.size.toLong())
-            }
-            for (sample in samples) track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
-            return@supervisorScope AppleFetchedSegment(bytes,
-                fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
-        }
-        val fetched: AppleFetchedRange
-        val handle: Long
-        if (segment.keyKind == KeyKind.TRACK) {
-            val range = async {
-                fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                    job = job, index = index, priority = priority)
-            }
-            val template = async { templateHandle(track.media.adamId, checkNotNull(segment.keyUri)) }
+        val fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
+            job = job, index = index, priority = priority)
+        deviceRuntime(deviceSession)
+        if (segment.keyKind == KeyKind.WIDEVINE) return AppleFetchedSegment(fetched.bytes,
+            fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
+        val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
+        val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming)
+        val bytes = if (encrypted) {
+            val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
+            val uri = checkNotNull(segment.keyUri)
             try {
-                select<Unit> {
-                    range.onAwait { }
-                    template.onAwait { }
+                deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
+                    IntArray(samples.size) { samples[it].end - samples[it].start },
+                    Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+            } catch (error: Exception) {
+                if (error !is CancellationException) {
+                    replayCache?.close()
+                    PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                        "decrypt", "failed", businessCode = 2)
                 }
-                fetched = range.await()
-                handle = template.await()
-            } finally {
-                withContext(NonCancellable) {
-                    range.cancelAndJoin()
-                    template.cancelAndJoin()
-                }
+                throw error
             }
-        } else {
-            fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                job = job, index = index, priority = priority)
-            if (segment.keyKind == KeyKind.WIDEVINE) {
-                return@supervisorScope AppleFetchedSegment(fetched.bytes,
-                    fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
-            }
-            handle = if (segment.keyKind == KeyKind.PREFETCH) prefetchHandle() else 0L
+        } else fetched.bytes
+        if (encrypted && !loggedDecrypt) {
+            loggedDecrypt = true
+            PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
+                "decrypt", "ready", businessCode = 2, bytes = bytes.size.toLong())
         }
-        val bytes = fetched.bytes
-        val samples = scanFragment(bytes, handle != 0L, track.alacTiming)
-        for (sample in samples) {
-            if (sample.start < 0 || sample.end > bytes.size || sample.end < sample.start) {
-                throw IOException(BackendText.appleSegmentFailed(502))
-            }
-            if (handle != 0L) {
-                val encrypted = bytes.copyOfRange(sample.start, sample.end)
-                val plain = Temari.decryptSafe(handle, encrypted)
-                if (plain.size != encrypted.size) throw IOException(BackendText.appleDecryptFailed(502))
-                plain.copyInto(bytes, sample.start)
-            }
-            track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
-        }
-        AppleFetchedSegment(bytes, fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
+        for (sample in samples) track.alacConfig?.let { repairAlacEnd(bytes, sample, it) }
+        return AppleFetchedSegment(bytes,
+            fetched.cacheIdentity ?: throw IOException(BackendText.appleSegmentFailed(502)))
     }
 
     internal fun sampleRanges(fragment: ByteArray, timing: AppleAlacTiming?): List<AppleSampleRange> =
@@ -999,26 +907,7 @@ internal class AppleNativeDecrypt(
             else -> "aac"
         }
     }
-    private suspend fun getJson(url: HttpUrl, failureMessage: (Int) -> String): JSONObject {
-        val text = getApiText(url, failureMessage)
-        return try { JSONObject(text) } catch (error: Exception) { throw IOException(failureMessage(502), error) }
-    }
 
-    private suspend fun getApiText(url: HttpUrl, failureMessage: (Int) -> String, authorizing: Boolean = false): String {
-        val firstRequest = Request.Builder().url(url).get().build()
-        val first = apiRequest(firstRequest)
-        val (code, body) = if (first.first == 403) {
-            apiRequest(firstRequest.newBuilder().header("User-Agent", APPLE_USER_AGENT).build())
-        } else first
-        if (code !in 200..299) {
-            if (authorizing && (code == 401 || code == 403)) {
-                replayCache?.close()
-                segmentCache?.invalidate()
-            }
-            throw IOException(failureMessage(code))
-        }
-        return body
-    }
 
     private suspend fun getText(url: HttpUrl, failureMessage: (Int) -> String): String {
         val first = request(url, null)
@@ -1308,26 +1197,7 @@ internal class AppleNativeDecrypt(
         segmentCache?.takeIf { it.namespace.resourceUrl == resource.toString() }?.invalidate()
     }
 
-    private suspend fun templateHandle(adamId: String, uri: String): Long = templateMutex.withLock {
-        val key = "$adamId\n$uri"
-        templateHandles[key]?.let { return@withLock it }
-        val endpoint = checkNotNull(server).newBuilder().addPathSegment("key").addQueryParameter("adamId", adamId).addQueryParameter("uri", uri).build()
-        val payload = getApiText(endpoint, BackendText::appleDecryptFailed, authorizing = true)
-        if (payload.isBlank()) throw IOException(BackendText.appleDecryptFailed(200))
-        val handle = Temari.openSafe(payload.toByteArray(Charsets.UTF_8))
-        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
-        templateHandles[key] = handle
-        handle
-    }
 
-    private suspend fun prefetchHandle(): Long = templateMutex.withLock {
-        prefetchTemplateHandle?.let { return@withLock it }
-        val bytes = appContext.assets.open("apple/prefetch-template.json").use { it.readBytes() }
-        val handle = Temari.openSafe(bytes)
-        if (handle == 0L) throw IOException(BackendText.appleDecryptFailed(502))
-        prefetchTemplateHandle = handle
-        handle
-    }
 
     private fun requireHttps(value: String): HttpUrl {
         val url = value.toHttpUrlOrNull() ?: throw IOException(BackendText.appleMediaUriInvalid)
@@ -1340,9 +1210,6 @@ internal class AppleNativeDecrypt(
         private val APPLE_PROFILE_QUALITIES = setOf("hires", "lossless", "high", "efficient")
         private const val WIDEVINE_KEYFORMAT = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
         private const val APPLE_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        private val templateMutex = Mutex()
-        private val templateHandles = ConcurrentHashMap<String, Long>()
-        @Volatile private var prefetchTemplateHandle: Long? = null
 
         private fun parseMaster(text: String, base: HttpUrl): List<AppleVariant> {
             val groups = HashMap<String, Map<String, String>>()
@@ -1752,25 +1619,6 @@ internal class AppleNativeDecrypt(
     }
 }
 
-/** JNI bridge; library load failure is logged once and never falls back to a WebView. */
-internal object Temari {
-    private val available: Boolean = try {
-        System.loadLibrary("fantastic_temari")
-        true
-    } catch (error: UnsatisfiedLinkError) {
-        Log.e("FantasticPlayback", "Temari native library unavailable", error)
-        false
-    }
-
-    external fun open(json: ByteArray): Long
-    external fun decrypt(handle: Long, sample: ByteArray): ByteArray
-    external fun close(handle: Long)
-
-    fun openSafe(json: ByteArray): Long = if (available) runCatching { open(json) }.getOrDefault(0L) else 0L
-    fun decryptSafe(handle: Long, sample: ByteArray): ByteArray =
-        if (available) runCatching { decrypt(handle, sample) }.getOrDefault(ByteArray(0)) else ByteArray(0)
-    fun closeSafe(handle: Long) { if (available && handle != 0L) runCatching { close(handle) } }
-}
 
 /** ALAC JNI bridge; decoder initialization failures never change the selected rendition. */
 internal object AlacDecoder {

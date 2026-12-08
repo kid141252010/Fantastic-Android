@@ -17,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +37,6 @@ import io.github.kid141252010.fantastic.apple.runtime.AppleChallengeKind
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -46,21 +44,15 @@ import java.util.UUID
 
 @Composable
 internal fun rememberAppleSourceIdentity(app: FantasticApp, active: Boolean = true): String? {
-    val origin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val runtime by app.appleRuntime.state.collectAsStateWithLifecycle()
     val consumer = remember(app) { "ui:${UUID.randomUUID()}" }
-    LaunchedEffect(origin, runtime.accountKey, runtime.login, app.prefs.baseUrl) {
-        if (origin == AppleOrigin.Server ||
-            (runtime.login == AppleLoginState.SignedIn && !runtime.accountKey.isNullOrBlank())
-        ) app.appleRegions.start(app.prefs.baseUrl)
-    }
-    DisposableEffect(app.appleRuntime, origin, active, consumer) {
-        if (active && origin == AppleOrigin.Device) app.appleRuntime.retainLease(consumer)
+    DisposableEffect(app.appleRuntime, active, consumer) {
+        if (active) app.appleRuntime.retainLease(consumer)
         onDispose {
-            if (active && origin == AppleOrigin.Device) app.appleRuntime.releaseLease(consumer)
+            if (active) app.appleRuntime.releaseLease(consumer)
         }
     }
-    return remember(origin, runtime, app.prefs.baseUrl) { app.apple.originCacheKey() }
+    return remember(runtime) { app.apple.originCacheKey() }
 }
 
 

@@ -50,7 +50,6 @@ import io.github.kid141252010.fantastic.data.AppleHomeDiagnosticSnapshot
 import io.github.kid141252010.fantastic.data.AppleHomeDiagnostics
 import io.github.kid141252010.fantastic.data.AppleHomeRecommendationException
 import io.github.kid141252010.fantastic.data.AppleHomeRecommendationFailure
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.MusicProvider
 import io.github.kid141252010.fantastic.data.Source
@@ -103,18 +102,12 @@ internal fun HomeScreen(
             )
         } finally { loading = false }
     }
-    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
-    val appleSignedIn = appleOrigin == AppleOrigin.Device &&
-        appleRuntime.login == AppleLoginState.SignedIn && !appleRuntime.accountKey.isNullOrBlank()
-    var appleFeed by remember(appleOrigin, appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront) {
+    val appleSignedIn = appleRuntime.login == AppleLoginState.SignedIn && !appleRuntime.accountKey.isNullOrBlank()
+    var appleFeed by remember(appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront) {
         mutableStateOf<AppleHomeState>(AppleHomeState.Idle)
     }
-    LaunchedEffect(appleOrigin, appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront, refresh) {
-        if (appleOrigin != AppleOrigin.Device) {
-            appleFeed = AppleHomeState.Idle
-            return@LaunchedEffect
-        }
+    LaunchedEffect(appleRuntime.login, appleRuntime.accountKey, appleRuntime.storefront, refresh) {
         if (appleRuntime.login != AppleLoginState.SignedIn || appleRuntime.accountKey.isNullOrBlank()) {
             appleFeed = AppleHomeState.Failed(AppleHomeRecommendationFailure.SignedOut)
             AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(signedOut = 1))

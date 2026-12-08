@@ -158,25 +158,13 @@ fun SettingsScreen(
                 }
                 prefs.baseUrl = normalized
                 checkedAddress = normalized
-                app.appleRegions.refreshAfterStatusInBackground(normalized, status) { refreshResult ->
-                    scope.launch regionsUi@ {
-                        if (SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized) return@regionsUi
-                        if (serverRequestGeneration == requestGeneration) {
-                            refreshResult.exceptionOrNull()?.let {
-                                saveError = AppText.get(R.string.settings_regions_refresh_error, it.message ?: AppText.get(R.string.settings_unknown_error))
-                            }
-                        }
-                    }
-                    val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
-                    scope.launch capabilitiesUi@ {
-                        if (serverRequestGeneration != requestGeneration ||
-                            SourceStatus.normalizeBaseUrl(prefs.baseUrl) != normalized
-                        ) return@capabilitiesUi
-                        capabilitiesResult.fold(
-                            onSuccess = { neteaseCapabilities = it },
-                            onFailure = { neteaseError = it.message ?: AppText.get(R.string.settings_capabilities_unreadable) },
-                        )
-                    }
+                val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
+                if (serverRequestGeneration == requestGeneration &&
+                    SourceStatus.normalizeBaseUrl(prefs.baseUrl) == normalized) {
+                    capabilitiesResult.fold(
+                        onSuccess = { neteaseCapabilities = it },
+                        onFailure = { neteaseError = it.message ?: AppText.get(R.string.settings_capabilities_unreadable) },
+                    )
                 }
             } catch (error: CancellationException) {
                 throw error

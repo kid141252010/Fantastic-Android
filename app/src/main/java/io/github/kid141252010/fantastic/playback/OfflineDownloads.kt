@@ -9,7 +9,6 @@ import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.kid141252010.fantastic.data.Prefs
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
@@ -60,10 +59,9 @@ internal data class OfflineDownload(
     val status: DownloadStatus = DownloadStatus.Queued,
     val percent: Int? = null,
     val error: String? = null,
-    val appleOrigin: AppleOrigin = AppleOrigin.Server,
     val appleAccountKey: String? = null,
 ) {
-    val key: String get() = if (track.source == Source.Apple && appleOrigin == AppleOrigin.Device)
+    val key: String get() = if (track.source == Source.Apple)
         "device:${appleAccountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 }
 
@@ -92,12 +90,12 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val active = mutableMapOf<String, Job>()
     private var workerRunning = false
     private val runtime get() = (context.applicationContext as FantasticApp).appleRuntime
-    val currentEntries = combine(state, prefs.appleOriginState, runtime.state) { entries, origin, snapshot ->
-        entries.filter { job -> job.track.source != Source.Apple || job.appleOrigin == origin &&
-            (origin == AppleOrigin.Server || job.appleAccountKey == snapshot.accountKey) }
+    val currentEntries = combine(state, runtime.state) { entries, snapshot ->
+        entries.filter { job -> job.track.source != Source.Apple ||
+            job.appleAccountKey != null && job.appleAccountKey == snapshot.accountKey }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private fun keyFor(track: Track): String = if (track.source == Source.Apple && prefs.appleOrigin == AppleOrigin.Device)
+    private fun keyFor(track: Track): String = if (track.source == Source.Apple)
         "device:${runtime.state.value.accountKey.orEmpty()}:${track.mediaId}" else track.mediaId
 
     private class FileLifetime(val audio: OfflineAudio) {
@@ -125,9 +123,9 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             }
         }
         scope.launch {
-            combine(prefs.appleOriginState, runtime.state) { origin, snapshot -> origin to snapshot.accountKey }.collect { (origin, account) ->
+            runtime.state.collect { snapshot ->
                 state.value.filter { it.track.source == Source.Apple && it.status in setOf(DownloadStatus.Downloading, DownloadStatus.Queued) &&
-                    (it.appleOrigin != origin || origin == AppleOrigin.Device && it.appleAccountKey != account) }
+                    it.appleAccountKey != snapshot.accountKey }
                     .forEach { cancel(it.key) }
             }
         }
@@ -201,12 +199,11 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             val selected = quality?.takeIf { q -> track.source.qualities.any { it.id == q } }
                 ?: prefs.preferredQuality(track.source)
             val region = country(track) ?: return@mapNotNull null
-            val origin = if (track.source == Source.Apple) prefs.appleOrigin else AppleOrigin.Server
-            val streamingOnly = origin == AppleOrigin.Device
+            val streamingOnly = track.source == Source.Apple
             OfflineDownload(track, UUID.randomUUID().toString(), if (streamingOnly) "" else prefs.baseUrl, region, selected,
                 status = if (streamingOnly) DownloadStatus.Failed else DownloadStatus.Queued,
                 error = if (streamingOnly) BackendText.appleDeviceStreamingOnly else null,
-                appleOrigin = origin, appleAccountKey = runtime.state.value.accountKey.takeIf { streamingOnly })
+                appleAccountKey = runtime.state.value.accountKey.takeIf { streamingOnly })
         }
         if (new.isEmpty()) return
         val replacing = new.mapTo(hashSetOf()) { it.key }
@@ -218,14 +215,14 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val job = find(key) ?: return
         if (job.key != keyFor(job.track)) return
         if (job.status !in setOf(DownloadStatus.Failed, DownloadStatus.Cancelled)) return
-        if (job.appleOrigin == AppleOrigin.Device) {
+        if (job.track.source == Source.Apple) {
             update(job.copy(status = DownloadStatus.Failed, error = BackendText.appleDeviceStreamingOnly))
             return
         }
         val quality = job.quality.takeIf { q -> job.track.source.qualities.any { it.id == q } }
             ?: prefs.preferredQuality(job.track.source)
         val queued = job.copy(fileId = UUID.randomUUID().toString(), status = DownloadStatus.Queued,
-            error = null, percent = null, server = if (job.appleOrigin == AppleOrigin.Device) "" else prefs.baseUrl, quality = quality)
+            error = null, percent = null, server = prefs.baseUrl, quality = quality)
         publish(state.value.map { if (it.key == key) queued else it })
         launchService()
     }
@@ -299,7 +296,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val partial = File(directory, job.fileId + ".part")
         update(job.copy(status = DownloadStatus.Downloading), durable = false)
         try {
-            if (job.appleOrigin == AppleOrigin.Device) throw IOException(BackendText.appleDeviceStreamingOnly)
+            if (job.track.source == Source.Apple) throw IOException(BackendText.appleDeviceStreamingOnly)
             val appleKey = if (job.track.source == Source.Apple)
                 PlaybackCacheKey.from(job.server, job.storefront, Source.Apple, job.track.id) else null
             withContext(Dispatchers.IO) { directory.mkdirs(); partial.delete() }

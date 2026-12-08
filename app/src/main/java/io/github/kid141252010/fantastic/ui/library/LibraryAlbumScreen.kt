@@ -106,7 +106,6 @@ internal fun LibraryAlbumScreen(
     fun requestIdentityCurrent(): Boolean = if (album.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == server
     val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val appleOrigin by app.prefs.appleOriginState.collectAsStateWithLifecycle()
     val storefront = if (album.source == Source.Apple) album.country.normalizedAppleCountry() ?: selectedStorefront.normalizedAppleCountry() else null
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val revision = snapshot.albumMetadataRevision(album.source, album.id)
@@ -237,7 +236,7 @@ internal fun LibraryAlbumScreen(
                     }) else null,
                     onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
                     onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
-                    onAction = if (downloads.tracks.isNotEmpty() && !allReady && !(album.source == Source.Apple && appleOrigin == io.github.kid141252010.fantastic.data.AppleOrigin.Device)) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    onAction = if (downloads.tracks.isNotEmpty() && !allReady && album.source != Source.Apple) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
                     onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(album.title) }) else null,
