@@ -385,6 +385,44 @@ class AppleCatalogApi internal constructor(
             "types" to "activities,apple-curators,editorial-items",
         ), language)
 
+    /**
+     * Personal recommendations for the signed-in Apple Music account.
+     *
+     * `/v1/me/recommendations` has no storefront path because the account token scopes it; the
+     * returned catalogue hrefs identify the account's real region, with [accountStorefront] only
+     * as a normalized fallback. [Prefs.storefront] is never substituted and no country is
+     * hardcoded. Server origin is rejected: this path never reads the configured Fantastic server.
+     */
+    suspend fun homeRecommendations(accountStorefront: String? = null): List<CatalogHit> {
+        if (prefs.appleOrigin != AppleOrigin.Device) {
+            throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.SignedOut)
+        }
+        val source = try {
+            captureSource()
+        } catch (error: IOException) {
+            throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.Protocol, cause = error)
+        }
+        val http = deviceHttp
+            ?: throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken)
+        try {
+            http.requireAccountToken()
+        } catch (error: AppleAccountTokenMissingException) {
+            throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken, cause = error)
+        }
+        val response = try {
+            request("/v1/me/recommendations", emptyMap(), null, source)
+        } catch (error: AppleCatalogHttpException) {
+            throw if (error.statusCode == 401 || error.statusCode == 403) {
+                AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken, error.statusCode, error)
+            } else {
+                AppleHomeRecommendationException(AppleHomeRecommendationFailure.Http, error.statusCode, error)
+            }
+        } catch (error: AppleAccountTokenMissingException) {
+            throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken, cause = error)
+        }
+        return response.toAppleHomeRecommendations(accountStorefront)
+    }
+
     /** All storefront pages, following Apple's next URLs within the selected origin. */
     suspend fun storefronts(baseUrl: String? = null): List<AppleStorefront> {
         val source = captureSource(serverBaseUrl = baseUrl)
@@ -734,6 +772,9 @@ class AppleCatalogApi internal constructor(
                         HttpBody(reply.code, reply.body, reply.retryAfter)
                     }
                 }
+            } catch (error: AppleAccountTokenMissingException) {
+                ensureSource(source)
+                throw error
             } catch (error: IOException) {
                 ensureSource(source)
                 if (attempt >= 3) throw error
@@ -892,7 +933,7 @@ class AppleCatalogApi internal constructor(
         private val APPLE_CATALOG_BASE = "https://api.music.apple.com".toHttpUrl()
         private val AMLL_LYRICS_ENDPOINT = "https://api.amll.dev/v1/lyrics/get".toHttpUrl()
         private val HOST_CONFIG = Regex("""(?m)^\s*window\.FANTASTIC_HOST\s*=\s*(\{.*\});?\s*$""")
-        private val ROUTE = Regex("/v1/(?:catalog/[a-z]{2}(?:/[A-Za-z0-9_.,:/-]+)?|editorial/[a-z]{2}/[A-Za-z0-9_.,:/-]+|recommendations/[a-z]{2}|storefronts)")
+        private val ROUTE = Regex("/v1/(?:catalog/[a-z]{2}(?:/[A-Za-z0-9_.,:/-]+)?|editorial/[a-z]{2}/[A-Za-z0-9_.,:/-]+|recommendations/[a-z]{2}|me/recommendations|storefronts)")
         private val REQUEST_COUNTRY = Regex("/(?:amp/)?v1/(?:catalog|editorial|recommendations)/([a-z]{2})(?:/|$)")
         private val NUMERIC_STOREFRONT = Regex("[0-9]+(?:-[0-9,]+)?(?: t:music[0-9]+)?")
         private val RETRY_STATUS = setOf(429, 502, 503, 504)

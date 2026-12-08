@@ -18,6 +18,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 
+internal class AppleAccountTokenMissingException : IOException(BackendText.appleAccountTokenMissing)
+
 /** Account-authorized Apple HTTPS only; no server transport or CDN credentials. */
 internal class AppleDeviceHttp(
     private val runtime: AppleRuntimeClient,
@@ -25,6 +27,11 @@ internal class AppleDeviceHttp(
     private val expectedSession: AppleDeviceSession? = null,
 ) {
     internal data class Reply(val code: Int, val body: String, val retryAfter: String?)
+
+    /** Read-only preflight for subscriber endpoints; performs no network call beyond the runtime transport. */
+    suspend fun requireAccountToken() {
+        if (runtime.transport().musicUserToken.isBlank()) throw AppleAccountTokenMissingException()
+    }
 
     suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount): Reply {
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
@@ -39,7 +46,7 @@ internal class AppleDeviceHttp(
             if (expectedAccount != null && identity.accountId != expectedAccount) throw IOException(BackendText.appleCacheSourceMismatch)
             runtime.requireCurrent(identity)
             if ((playback || subscriber) && identity.musicUserToken.isBlank()) {
-                throw IOException(BackendText.appleAccountTokenMissing)
+                throw AppleAccountTokenMissingException()
             }
             val builder = Request.Builder().url(url)
                 .header("Authorization", "Bearer ${identity.developerToken}")
