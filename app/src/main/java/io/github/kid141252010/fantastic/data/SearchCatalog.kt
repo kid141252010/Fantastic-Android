@@ -81,7 +81,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             val response = when {
                 kind == null -> apple.searchTop(cursor.query, cursor.offset, limit, cursor.storefront, cursor.next)
                 cursor.next == null -> apple.search(cursor.query, listOf(kind.appleType), limit, storefront = cursor.storefront)
-                else -> apple.searchPage(cursor.next)
+                else -> apple.searchPage(cursor.next, cursor.storefront)
             }
             val page = if (kind == null) response.groups.firstOrNull { it.key == "top" }?.page
             else response.groups.firstOrNull { appleKind(it.key) == kind }?.page

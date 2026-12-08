@@ -16,13 +16,7 @@
     <string name="catalog_search_placeholder">藝人、歌曲、專輯及更多內容</string>
     <string name="catalog_search_back">返回搜尋</string>
     <string name="catalog_search_clear">清除搜尋</string>
-    <string name="catalog_search_region">Apple Music 搜尋地區：%1$s</string>
-    <string name="catalog_region_loading">正在讀取地區…</string>
-    <string name="catalog_region_unavailable">地區清單無法使用，請到設定重新整理</string>
-    <string name="catalog_region_wrapper_unknown">wrapper 支援狀態未知</string>
-    <string name="catalog_region_not_listed">目前地區不在地區清單中</string>
-    <string name="catalog_region_option">%1$s · %2$s</string>
-    <string name="catalog_region_option_wrapper">%1$s · %2$s · 支援 wrapper</string>
+    <string name="catalog_search_region">Apple Music 帳號地區：%1$s</string>
     <string name="catalog_library_tab">資料庫</string>
     <string name="catalog_search_top_results">最佳結果</string>
     <string name="catalog_library_search_title">搜尋資料庫</string>
@@ -165,8 +159,8 @@
     <string name="catalog_section_audio_extras">更多音訊</string>
     <string name="catalog_section_video_extras">更多影片</string>
     <string name="catalog_unavailable_resource">資源無法使用，請返回搜尋。</string>
-    <string name="catalog_apple_forbidden">Apple Music 拒絕存取，請檢查伺服器帳户和地區設定。</string>
-    <string name="catalog_apple_not_found">在目前地區中找不到此資源。請返回搜尋，或更換地區後重新開啟。</string>
+    <string name="catalog_apple_forbidden">Apple Music 拒絕存取，請檢查目前 Apple 帳號的授權狀態。</string>
+    <string name="catalog_apple_not_found">目前帳號地區中找不到此資源。請返回搜尋後重新開啟。</string>
     <string name="catalog_apple_http_error">Apple Music 載入失敗（HTTP %1$d），請稍後重試。</string>
     <string name="catalog_invalid_config">資源 ID 或伺服器設定無效，請返回搜尋並檢查設定。</string>
     <string name="catalog_load_failed">載入失敗。請檢查網絡、Fantastic 伺服器和來源帳户設定，然後重試。</string>

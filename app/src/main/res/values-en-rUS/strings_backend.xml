@@ -225,6 +225,7 @@
     <string name="backend_apple_lyrics_tags_invalid">Lyric language or script tag is invalid</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music catalog path is invalid</string>
     <string name="backend_apple_storefront_invalid">Apple Music storefront is invalid</string>
+    <string name="backend_apple_account_storefront_missing">The Apple account did not return a valid storefront. Search stopped.</string>
     <string name="backend_apple_resource_id_invalid">Apple Music resource ID is invalid</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d: %2$s</string>

@@ -118,38 +118,3 @@ data class QqSong(
 @Serializable
 data class QqSearch(val songs: List<QqSong> = emptyList())
 
-// ---- Apple Music：/amp/v1/catalog/{sf}/search ----
-
-@Serializable
-data class AmArtwork(val url: String? = null)
-
-@Serializable
-data class AmSongAttributes(
-    val name: String = "",
-    val artistName: String = "",
-    val albumName: String = "",
-    val albumArtistName: String = "",
-    val durationInMillis: Long = 0,
-    val discNumber: Int = 0,
-    val trackNumber: Int = 0,
-    val artwork: AmArtwork? = null,
-)
-
-@Serializable
-data class AmSong(val id: String, val type: String = "", val attributes: AmSongAttributes? = null) {
-    fun toTrack(country: String): Track {
-        val a = attributes ?: AmSongAttributes()
-        return Track(id, Source.Apple, a.name, a.artistName, a.albumName, a.artwork?.url, a.durationInMillis,
-            albumArtist = a.albumArtistName, discNumber = a.discNumber, trackNumber = a.trackNumber,
-            country = country.normalizedAppleCountry())
-    }
-}
-
-@Serializable
-data class AmSongs(val data: List<AmSong> = emptyList())
-
-@Serializable
-data class AmSearchResults(val songs: AmSongs? = null)
-
-@Serializable
-data class AmSearch(val results: AmSearchResults = AmSearchResults())

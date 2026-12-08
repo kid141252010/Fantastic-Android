@@ -12,6 +12,7 @@ import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import io.github.kid141252010.fantastic.data.AppleRegions
+import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.MusicProvider
@@ -55,7 +56,7 @@ class FantasticApp : Application() {
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
     val apple by lazy {
-        AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json")).apply {
+        AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json"), appleRuntime).apply {
             deviceAccountKey = { appleRuntime.state.value.accountKey }
             deviceHttp = AppleDeviceHttp(appleRuntime)
         }
@@ -87,7 +88,7 @@ class FantasticApp : Application() {
         if (isAppleRuntimeProcess()) return
         AppLanguages.initialize(this)
         AppText.refresh(this)
-        prefs = Prefs(this)
+        prefs = Prefs(this).apply { appleOrigin = AppleOrigin.Device }
         api = FantasticApi(prefs)
         fonts = FontRepository(this, prefs)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

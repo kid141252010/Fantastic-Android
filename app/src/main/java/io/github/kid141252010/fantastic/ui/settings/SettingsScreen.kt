@@ -5,7 +5,6 @@ import android.app.Activity
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import io.github.kid141252010.fantastic.R
-import io.github.kid141252010.fantastic.data.AppleOrigin
 import io.github.kid141252010.fantastic.data.QualityOption
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguage
@@ -73,7 +72,6 @@ import io.github.kid141252010.fantastic.ui.Md3PreferenceRow
 import io.github.kid141252010.fantastic.ui.Md3SectionHeader
 import io.github.kid141252010.fantastic.ui.ProviderAccountsSection
 import io.github.kid141252010.fantastic.ui.AppleRuntimeSection
-import io.github.kid141252010.fantastic.ui.AppleSourcePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -96,8 +94,6 @@ fun SettingsScreen(
     var diagnosticsFilter by remember { mutableStateOf(PlaybackDebugDiagnostics.Filter.All) }
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
-    val savedStorefront by prefs.storefrontState.collectAsStateWithLifecycle()
-    val appleOrigin by prefs.appleOriginState.collectAsStateWithLifecycle()
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
@@ -105,15 +101,6 @@ fun SettingsScreen(
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
     val phraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val regions by app.appleRegions.state.collectAsStateWithLifecycle()
-    var storefrontDraft by remember { mutableStateOf(prefs.storefront) }
-    var storefrontEdited by remember { mutableStateOf(false) }
-    val storefront = if (storefrontEdited) storefrontDraft else savedStorefront
-    val regionKey = app.appleRegions.entryKey(prefs.baseUrl)
-    val regionEntry = regions.entries[regionKey]
-    val cachedWrapper = regionEntry?.wrapperRegions
-    val selectedStorefront = storefront.trim().lowercase()
-    val storefrontValidationError = storefrontErrorFor(selectedStorefront, cachedWrapper)
     var qqQuality by remember { mutableStateOf(prefs.qqQuality) }
     var neteaseQuality by remember { mutableStateOf(prefs.neteaseQuality) }
     var appleDownloadQuality by remember { mutableStateOf(prefs.appleQuality) }
@@ -140,12 +127,6 @@ fun SettingsScreen(
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
-    fun saveStorefrontIfValid(value: String, wrapperRegions: List<String>?) {
-        val normalized = value.trim().lowercase()
-        if (storefrontErrorFor(normalized, wrapperRegions) == null) {
-            prefs.storefront = normalized
-        }
-    }
 
     fun checkServer() {
         if (serverRequestBusy) return
@@ -184,9 +165,6 @@ fun SettingsScreen(
                             refreshResult.exceptionOrNull()?.let {
                                 saveError = AppText.get(R.string.settings_regions_refresh_error, it.message ?: AppText.get(R.string.settings_unknown_error))
                             }
-                        }
-                        if (storefrontEdited) {
-                            val supported = app.appleRegions.state.value.entries[app.appleRegions.entryKey(prefs.baseUrl)]?.wrapperRegions
                         }
                     }
                     val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
@@ -260,13 +238,7 @@ fun SettingsScreen(
                     }
                     if (settingsSection == SettingsSection.Server) {
                         Md3SectionHeader(AppText.get(R.string.settings_server))
-                        AppleSourcePreference(appleOrigin) {
-                            if (prefs.appleOrigin != it) {
-                                app.appleRuntime.invalidate()
-                                prefs.appleOrigin = it
-                            }
-                        }
-                        if (appleOrigin == AppleOrigin.Device) AppleRuntimeSection(app)
+                        AppleRuntimeSection(app)
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = {
@@ -284,29 +256,7 @@ fun SettingsScreen(
                                 { Text(AppText.get(R.string.settings_http_warning)) }
                             } else null,
                         )
-                        OutlinedTextField(
-                            value = storefront,
-                            onValueChange = {
-                                storefrontDraft = it
-                                storefrontEdited = true
-                                saveStorefrontIfValid(it, cachedWrapper)
-                            },
-                            label = { Text(AppText.get(R.string.settings_apple_region)) },
-                            singleLine = true,
-                            enabled = !checking,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                            isError = storefrontValidationError != null,
-                            supportingText = if (storefrontValidationError != null) {
-                                { Text(storefrontValidationError) }
-                            } else null,
-                        )
-                        regions.persistenceError?.let { StatusMessage(it, isError = true) }
-                        StatusMessage(AppText.get(R.string.settings_cached_regions, cachedWrapper?.joinToString()?.ifEmpty { AppText.get(R.string.settings_none) } ?: AppText.get(R.string.settings_unknown)))
-                        regionEntry?.wrapperError?.let { StatusMessage(AppText.get(R.string.settings_wrapper_region, it), isError = true) }
-                        if (regionEntry?.wrapperError != null) {
-                            StatusMessage(if (cachedWrapper != null) AppText.get(R.string.settings_region_refresh_failed) else AppText.get(R.string.settings_region_not_loaded), isError = true)
-                            if (cachedWrapper != null) StatusMessage(AppText.get(R.string.settings_wrapper_cached))
-                        }
+
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -689,13 +639,6 @@ private suspend fun <T> sourceResult(block: suspend () -> T): Result<T> = try {
     Result.failure(e)
 }
 
-private fun storefrontErrorFor(value: String, wrapperRegions: List<String>?): String? = when {
-    !value.matches(Regex("[a-z]{2}")) ->
-        AppText.get(R.string.settings_region_format)
-    wrapperRegions != null && value !in wrapperRegions ->
-        AppText.get(R.string.settings_region_unsupported, value)
-    else -> null
-}
 
 @Composable
 private fun FontWeightPreference(title: String, value: Int, initialWeight: Int, onChange: (Int) -> Unit) {

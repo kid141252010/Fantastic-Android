@@ -248,6 +248,7 @@
     <string name="backend_apple_lyrics_tags_invalid">歌词语言或文字系统标签无效</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music 目录路径无效</string>
     <string name="backend_apple_storefront_invalid">Apple Music 地区无效</string>
+    <string name="backend_apple_account_storefront_missing">Apple 账号未返回有效地区，搜索已停止</string>
     <string name="backend_apple_resource_id_invalid">Apple Music 资源 ID 无效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>

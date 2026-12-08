@@ -4,12 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -52,32 +50,8 @@ class FantasticApi(private val prefs: Prefs) {
             }
         }
 
-    /** /amp 偶尔返回 200 但响应体为空或不是 JSON，和网页端 ampFetch 一样重试最多 3 次。 */
-    private suspend fun <T> getAmp(path: String, de: DeserializationStrategy<T>): T {
-        var last: Exception? = null
-        repeat(3) { attempt ->
-            try {
-                return get(path, de)
-            } catch (e: IOException) {
-                last = e
-            } catch (e: SerializationException) {
-                last = e
-            }
-            delay(300L * (attempt + 1))
-        }
-        throw last!!
-    }
-
     suspend fun qqSearch(query: String): List<Track> =
         get("/qq/search?type=song&q=${enc(query)}", QqSearch.serializer()).songs.map { it.toTrack() }
-
-    suspend fun amSearch(query: String): List<Track> {
-        val storefront = prefs.storefront
-        return getAmp(
-            "/amp/v1/catalog/$storefront/search?types=songs&limit=25&term=${enc(query)}",
-            AmSearch.serializer(),
-        ).results.songs?.data.orEmpty().map { it.toTrack(storefront) }
-    }
 
     /** QQ 歌词候选（QRC / LRC 等，均已转成 TTML），保留原始请求地址供注释补充请求使用。 */
     internal suspend fun qqLyrics(mid: String): QqLyricsDocument = withContext(Dispatchers.IO) {

@@ -225,6 +225,7 @@
     <string name="backend_apple_lyrics_tags_invalid">歌詞語言或文字系統標籤無效</string>
     <string name="backend_apple_catalog_path_invalid">Apple Music 目錄路徑無效</string>
     <string name="backend_apple_storefront_invalid">Apple Music 地區無效</string>
+    <string name="backend_apple_account_storefront_missing">Apple 帳號未返回有效地區，搜尋已停止</string>
     <string name="backend_apple_resource_id_invalid">Apple Music 資源 ID 無效</string>
     <string name="backend_apple_http_code">Apple Music HTTP %1$d</string>
     <string name="backend_apple_http_message">Apple Music HTTP %1$d：%2$s</string>

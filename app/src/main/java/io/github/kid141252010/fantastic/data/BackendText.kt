@@ -214,6 +214,7 @@ internal object BackendText {
     val appleLyricsTagsInvalid get() = AppText.get(R.string.backend_apple_lyrics_tags_invalid)
     val appleCatalogPathInvalid get() = AppText.get(R.string.backend_apple_catalog_path_invalid)
     val appleStorefrontInvalid get() = AppText.get(R.string.backend_apple_storefront_invalid)
+    val appleAccountStorefrontMissing get() = AppText.get(R.string.backend_apple_account_storefront_missing)
     val appleResourceIdInvalid get() = AppText.get(R.string.backend_apple_resource_id_invalid)
     fun communityLyricsNotObject(source: String) = AppText.get(R.string.backend_community_lyrics_not_object, source)
     val qqCreditsResponseInvalid get() = AppText.get(R.string.backend_qq_credits_response_invalid)

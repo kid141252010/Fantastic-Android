@@ -14,12 +14,8 @@
     <string name="settings_server">Server</string>
     <string name="settings_server_address">Fantastic Server Address</string>
     <string name="settings_http_warning">HTTP is unencrypted and recommended for local networks only. The check validates /status and reads NetEase capabilities at this address.</string>
-    <string name="settings_apple_region">Apple Music Region (Default: ca)</string>
     <string name="settings_none">None</string>
     <string name="settings_unknown">Unknown</string>
-    <string name="settings_region_refresh_failed">Refresh failed. Using cached regions.</string>
-    <string name="settings_region_not_loaded">Region information has not been loaded.</string>
-    <string name="settings_wrapper_cached">Wrapper support information is from the last successful fetch.</string>
     <string name="settings_checking">Checking…</string>
     <string name="settings_check_save">Check and Save Server</string>
     <string name="settings_credentials_notice">Only connects to the Fantastic address entered. No credentials are sent.</string>
@@ -61,7 +57,6 @@
     <string name="settings_back">Back to Settings</string>
     <string name="settings_cache_summary">Cache whole songs during playback. When space runs low, songs not played for the longest time are removed first.</string>
     <string name="settings_crossfade_duration">Crossfade Duration</string>
-    <string name="settings_region_format">The Apple Music region must be a two-letter lowercase code, such as ca, tr, or jp.</string>
     <string name="settings_default">Default</string>
     <string name="settings_reset">Reset to Default</string>
     <string name="settings_quality_qq">QQ Music Audio Quality</string>
@@ -74,8 +69,6 @@
     <string name="settings_cache_limit">Playback Cache Limit</string>
     <string name="settings_choose">Choose a Preference</string>
     <string name="settings_regions_refresh_error">Server saved, but the region cache could not be refreshed: %1$s</string>
-    <string name="settings_cached_regions">Cached wrapper-supported regions: %1$s</string>
-    <string name="settings_wrapper_region">Wrapper regions: %1$s</string>
     <string name="settings_saved_server">Server checked and saved: %1$s</string>
     <string name="settings_status_summary">Fantastic: %1$s (HTTP %2$d); Apple wrapper: %3$s: %4$s</string>
     <string name="settings_status_error">Unable to read /status from this Fantastic server: %1$s. Check the address, network, and whether the server allows client access.</string>
@@ -83,7 +76,6 @@
     <string name="settings_capabilities_error">Unable to read NetEase capabilities: %1$s. Use a Fantastic server version that provides /ncm/capabilities.</string>
     <string name="settings_lyrics_tag_error">Enter up to 35 letters, digits, or hyphens, such as %1$s.</string>
     <string name="settings_version">Version %1$s (%2$s)\n</string>
-    <string name="settings_region_unsupported">Region %1$s is not in this server’s cached list of wrapper-supported regions.</string>
     <string name="settings_weight_description">%1$s font weight</string>
     <string name="quality_hires_flac">Hi-Res Lossless · FLAC</string>
     <string name="quality_lossless_flac">Lossless · FLAC</string>
@@ -200,7 +192,7 @@
     <string name="settings_category_playback_title">Playback &amp; Downloads</string>
     <string name="settings_category_appearance_title">Appearance &amp; Lyrics</string>
     <string name="settings_category_application_title">App</string>
-    <string name="settings_category_server_summary">Server address, Apple Music region, and connection status</string>
+    <string name="settings_category_server_summary">Music accounts, server address, and connection status</string>
     <string name="settings_category_playback_summary">Source quality, track transitions, cache, and download quality</string>
     <string name="settings_category_appearance_summary">PingFang downloads, font weights, lyric display, and lyrics language options</string>
     <string name="settings_category_library_summary">Show or hide source labels in the library</string>
@@ -243,14 +235,8 @@
     <string name="phrase_load_error">Could not read the dictionary. The original file is preserved. Import a backup or add phrases to save a new dictionary.</string>
     <string name="phrase_invalid_input">A phrase cannot be empty, start with #, or contain a line break.</string>
     <string name="phrase_invalid_file">Choose UTF-8 TXT or a valid version 1 JSON dictionary.</string>
-    <string name="settings_apple_source">Apple Music Source</string>
-    <string name="settings_apple_source_summary">Choose the Apple Music source explicitly. It never switches automatically.</string>
-    <string name="settings_apple_source_server">Server: Through Fantastic</string>
-    <string name="settings_apple_source_server_summary">Use the existing catalogue, authorization, and playback path.</string>
-    <string name="settings_apple_source_device">Device: On-device Apple runtime</string>
-    <string name="settings_apple_source_device_summary">Sign-in, authorization, and decryption must all be provided locally.</string>
-    <string name="settings_apple_runtime">On-device Apple runtime</string>
-    <string name="settings_apple_runtime_summary">The runtime process owns account state. Device playback fails explicitly when the matching Android native dependency is missing.</string>
+    <string name="settings_apple_runtime">Apple Music Account</string>
+    <string name="settings_apple_runtime_summary">Sign-in and authorization are managed on this device. Search uses the account’s actual region. Missing native dependencies are reported explicitly.</string>
     <string name="settings_apple_runtime_check">Check on-device runtime</string>
     <string name="settings_apple_runtime_unsupported">On-device runtime unavailable</string>
     <string name="settings_apple_runtime_starting">Starting on-device runtime</string>

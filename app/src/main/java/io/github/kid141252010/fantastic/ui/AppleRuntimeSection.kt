@@ -1,6 +1,5 @@
 package io.github.kid141252010.fantastic.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 
 import androidx.compose.foundation.layout.Row
@@ -14,7 +13,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,32 +63,6 @@ internal fun rememberAppleSourceIdentity(app: FantasticApp, active: Boolean = tr
     return remember(origin, runtime, app.prefs.baseUrl) { app.apple.originCacheKey() }
 }
 
-@Composable
-internal fun AppleSourcePreference(origin: AppleOrigin, onChange: (AppleOrigin) -> Unit) {
-    Md3SectionHeader(AppText.get(R.string.settings_apple_source))
-    Text(
-        AppText.get(R.string.settings_apple_source_summary),
-        Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-    )
-    AppleOrigin.entries.forEach { option ->
-        Row(
-            Modifier.fillMaxWidth().clickable { onChange(option) }.padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = origin == option, onClick = { onChange(option) })
-            Column(Modifier.padding(start = 4.dp)) {
-                Text(AppText.get(if (option == AppleOrigin.Server) R.string.settings_apple_source_server else R.string.settings_apple_source_device))
-                Text(
-                    AppText.get(if (option == AppleOrigin.Server) R.string.settings_apple_source_server_summary else R.string.settings_apple_source_device_summary),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun AppleRuntimeSection(app: FantasticApp) {
