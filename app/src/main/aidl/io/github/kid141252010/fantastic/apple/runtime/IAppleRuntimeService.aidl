@@ -8,6 +8,8 @@ interface IAppleRuntimeService {
     void probe();
     void logout();
     int getRuntimeState();
+    int[] sessionDiagnostics();
+    String rejectAccountToken(long epoch, long generation, String accountKey, int status);
     String openLease(String consumer);
     void closeLease(String leaseId);
     String login(String username, String password, String requestId);

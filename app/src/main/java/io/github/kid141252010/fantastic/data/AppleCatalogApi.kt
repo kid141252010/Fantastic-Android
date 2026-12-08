@@ -680,6 +680,8 @@ class AppleCatalogApi internal constructor(
                 PlaybackDebugDiagnostics.appleCatalog(route, step = 5, httpStatus = response.code,
                     appleCode = if (response.code in 200..299) 0 else appleCatalogErrorCode(response.body), limit = limit)
             }
+            if (url.encodedPath.startsWith("/v1/me/") && (response.code == 401 || response.code == 403))
+                accountRuntime.rejectAccountToken(transport, response.code)
             if (response.code in RETRY_STATUS && attempt < 3) {
                 val retryAfter = response.retryAfter?.toLongOrNull()?.coerceIn(0, 32)?.times(1000L) ?: 0L
                 delay(maxOf(500L shl attempt++, retryAfter))

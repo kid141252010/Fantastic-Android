@@ -68,6 +68,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     private var activeLogin: LoginAttempt? = null
     private var traceLogin: LoginAttempt? = null
     private var transportTrace: TransportTrace? = null
+    private var sessionTrace = AppleSessionDiagnostics()
     private data class ManifestRequest(val epoch: Long, val generation: Long, val revision: Long,
         val account: String, val song: String, val download: Boolean)
     private val manifests = AppleAuthorizationMemo<ManifestRequest, String>(scope, 64) { 1L }
@@ -110,6 +111,9 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             appendLine("rpc_diagnostic=${traceLogin?.diagnostic ?: "none"}")
             appendLine("prompt_present=${if (pending == null) 0 else 1}")
             appendLine("prompt_kind=${pending?.kind?.wire ?: 0}")
+            appendLine("session_persistence=${sessionTrace.persistence}")
+            appendLine("session_validation=${sessionTrace.validation}")
+            appendLine("session_invalid_reason=${sessionTrace.reason}")
             transportTrace?.let {
                 appendLine("music_token_stage=${it.musicTokenStage}")
                 appendLine("catalog_token_stage=${it.catalogTokenStage}")
@@ -140,6 +144,13 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                 accept(this@RuntimeConnection, AppleRuntimeSnapshot.fromWire(availability, login,
                     entitlement, mediaCapabilityMask, accountKey, displayName, storefront,
                     runtimeEpoch, loginGeneration, diagnostic?.let(::safeRuntimeDiagnostic)))
+                scope.launch {
+                    val values = try { link?.api?.sessionDiagnostics() } catch (_: Exception) { null }
+                    if (values != null && values.size == 3) synchronized(lock) {
+                        if (connection === this@RuntimeConnection && !closed)
+                            sessionTrace = AppleSessionDiagnostics(values[0], values[1], values[2])
+                    }
+                }
             }
 
             override fun onChallenge(id: Long, kind: Int, title: String?, message: String?, labels: Array<out String>?,
@@ -493,6 +504,15 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             value.loginGeneration == transport.sessionGeneration && revision.get() == transport.requestRevision) {
             "runtime_session_changed"
         }
+    }
+
+    /** Only an account-scoped response may invalidate this exact transport's persisted token. */
+    suspend fun rejectAccountToken(transport: AppleDeviceTransport, status: Int) = withRemote { link ->
+        require(status == 401 || status == 403)
+        requireCurrent(transport)
+        val result = publicRuntimeSnapshot(link.api.rejectAccountToken(transport.runtimeEpoch,
+            transport.sessionGeneration, transport.accountId, status))
+        accept(link.owner, result)
     }
 
     suspend fun playbackSession(): AppleDeviceSession = withRemote { link ->

@@ -1,18 +1,10 @@
 package io.github.kid141252010.fantastic.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.AtomicFile
-import android.util.Base64
 import java.io.File
 import java.io.IOException
-import java.security.KeyStore
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +52,7 @@ internal class ProviderAccountStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
     private val sessions = mutableMapOf<MusicProvider, ProviderAccountSession>()
+    private val cipher = KeystoreAccountCipher(KEY_ALIAS)
     private val generations = mutableMapOf<MusicProvider, Long>()
     private val _summaries = MutableStateFlow<Map<MusicProvider, ProviderAccountSummary>>(emptyMap())
     val summaries: StateFlow<Map<MusicProvider, ProviderAccountSummary>> = _summaries.asStateFlow()
@@ -73,7 +66,7 @@ internal class ProviderAccountStore(context: Context) {
         for (provider in MusicProvider.entries) {
             val encoded = stored[provider.storageKey] ?: continue
             val session = try {
-                json.decodeFromString<ProviderAccountSession>(decrypt(provider, encoded))
+                json.decodeFromString<ProviderAccountSession>(cipher.decrypt(provider.storageKey, encoded))
                     .takeIf { it.provider == provider && it.accountId.isNotBlank() && it.sessionId.isNotBlank() }
             } catch (_: Exception) { null }
             if (session != null) sessions[provider] = session.copy(membership = MembershipState.Unknown, membershipCheckedAtMs = 0)
@@ -120,7 +113,7 @@ internal class ProviderAccountStore(context: Context) {
 
     private fun persist(updated: Map<MusicProvider, ProviderAccountSession>) {
         val encoded = updated.entries.associate { (provider, session) ->
-            provider.storageKey to encrypt(provider, json.encodeToString(session))
+            provider.storageKey to cipher.encrypt(provider.storageKey, json.encodeToString(session))
         }
         val output = file.startWrite()
         try {
@@ -130,32 +123,6 @@ internal class ProviderAccountStore(context: Context) {
             file.failWrite(output)
             throw IOException("Unable to persist provider session", error)
         }
-    }
-
-    private fun encrypt(provider: MusicProvider, text: String): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        cipher.updateAAD(provider.storageKey.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-    }
-
-    private fun decrypt(provider: MusicProvider, value: String): String {
-        val payload = Base64.decode(value, Base64.NO_WRAP)
-        if (payload.size <= 28) throw IOException("Invalid encrypted session")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, payload, 0, 12))
-        cipher.updateAAD(provider.storageKey.toByteArray(Charsets.UTF_8))
-        return cipher.doFinal(payload, 12, payload.size - 12).toString(Charsets.UTF_8)
-    }
-
-    private fun secretKey(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).setRandomizedEncryptionRequired(true).build())
-        }.generateKey()
     }
 
     private companion object { const val KEY_ALIAS = "fantastic.provider-sessions.v1" }

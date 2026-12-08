@@ -14,7 +14,6 @@ import io.github.kid141252010.fantastic.BuildConfig
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -42,6 +41,8 @@ class AppleRuntimeService : Service() {
     @Volatile private var initialized = false // native mutations still actor only
     private var nativeState = JSONObject() // actor only; never emitted to UI
     private var state = AppleRuntimeSnapshot.starting
+    private val sessionRecovery by lazy { AppleSessionRecovery(AppleAccountSessionStore(this)) }
+    private val sessionValidator by lazy { AppleSessionValidator(this) }
     private var challenge: AppleRuntimeChallenge? = null
     private var activeLoginRequest: String? = null
     private var loggingOut = false
@@ -116,13 +117,20 @@ class AppleRuntimeService : Service() {
             actor.execute {
                 try {
                     if (!initialized) publish(current().copy(availability = AppleRuntimeAvailability.Starting))
+                    val wasInitialized = initialized
                     initialize()
-                    if (activeOperationGeneration.get() == 0L) publishNative(AppleRuntimeNative.accountSnapshot(), generation.get())
+                    if (wasInitialized && sessionRecovery.diagnostics.validation == 4 &&
+                        authenticating.get() == 0L && !loggingOut)
+                        restoreSession(AppleRuntimeNative.accountSnapshot(), generation.get())
+                    if (activeOperationGeneration.get() == 0L && authenticating.get() == 0L && !loggingOut)
+                        publishNative(AppleRuntimeNative.accountSnapshot(), generation.get())
                 }
                 catch (_: UnsupportedPageSize) { /* initialize already published the precise unsupported state. */ }
                 catch (_: UnsupportedAbi) { /* initialize already reported the unsupported architecture. */ }
                 catch (_: LinkageError) { fail("native_dependency_missing") }
-                catch (_: Exception) { fail("native_initialize_failed") }
+                catch (_: Exception) { synchronized(lock) {
+                    if (!destroyed.get() && authenticating.get() == 0L && !loggingOut) fail("native_initialize_failed")
+                } }
             }
         }
 
@@ -133,6 +141,7 @@ class AppleRuntimeService : Service() {
             val g = synchronized(lock) {
                 check(!cancelledLoginRequests.remove(requestId)) { "apple_login_cancelled" }
                 check(authenticating.get() == 0L && !loggingOut) { "apple_login_in_progress" }
+                sessionRecovery.clear(7)
                 activeLoginRequest = requestId
                 val next = generation.incrementAndGet().also { authenticating.set(it) }
                 leases.clear()
@@ -146,6 +155,8 @@ class AppleRuntimeService : Service() {
                 blocking {
                     initialize()
                     checkGeneration(g)
+                    // An explicit new login owns the account switch, including any stale native account.
+                    if (nativeState.optBoolean("signedIn")) nativeCall(g) { AppleRuntimeNative.logout() }
                     publishNative(nativeCall(g) { AppleRuntimeNative.login(username, password) }, g, requireSignedIn = true)
                     checkGeneration(g)
                     current().publicJson()
@@ -186,7 +197,10 @@ class AppleRuntimeService : Service() {
         override fun invalidateSession(expectedEpoch: Long, expectedGeneration: Long) {
             checkCaller()
             synchronized(lock) {
-                if (epoch.get() == expectedEpoch && generation.get() == expectedGeneration) cancelAndRefresh()
+                if (epoch.get() == expectedEpoch && generation.get() == expectedGeneration) {
+                    sessionRecovery.clear(8)
+                    cancelAndRefresh()
+                }
             }
         }
 
@@ -203,6 +217,7 @@ class AppleRuntimeService : Service() {
             checkCaller()
             val g = synchronized(lock) {
                 check(!loggingOut) { "apple_login_in_progress" }
+                sessionRecovery.clear(6)
                 loggingOut = true
                 val next = invalidateLogin()
                 epoch.incrementAndGet()
@@ -225,6 +240,24 @@ class AppleRuntimeService : Service() {
 
         override fun getRuntimeState(): Int { checkCaller(); return current().availability.wire }
 
+        override fun sessionDiagnostics(): IntArray { checkCaller(); return sessionRecovery.diagnostics.wire() }
+
+        override fun rejectAccountToken(expectedEpoch: Long, expectedGeneration: Long, accountKey: String?, status: Int): String {
+            checkCaller()
+            require(status == 401 || status == 403)
+            return synchronized(lock) {
+                val snapshot = state
+                if (snapshot.runtimeEpoch == expectedEpoch && snapshot.loginGeneration == expectedGeneration &&
+                    !accountKey.isNullOrBlank() && snapshot.accountKey == accountKey) {
+                    sessionRecovery.clear(status)
+                    val next = invalidateLogin()
+                    publish(AppleRuntimeSnapshot.starting.copy(availability = snapshot.availability,
+                        runtimeEpoch = epoch.get(), loginGeneration = next, diagnostic = "apple_auth_account_missing"))
+                }
+                state.publicJson()
+            }
+        }
+
         override fun openLease(consumer: String?): String {
             checkCaller()
             require(!consumer.isNullOrBlank())
@@ -245,8 +278,10 @@ class AppleRuntimeService : Service() {
                 JSONObject().apply {
                     put("accountId", current().accountKey)
                     put("storefront", nativeState.getString("storefront"))
-                    put("musicUserToken", nativeState.getString("musicUserToken"))
-                    put("musicTokenStage", nativeState.optInt("musicTokenStage", 0))
+                    val identity = nativeIdentity(nativeState) ?: error("missing_account_identity")
+                    put("musicUserToken", sessionRecovery.current(identity)?.musicUserToken
+                        ?: error("apple_auth_account_missing"))
+                    put("musicTokenStage", 1)
                 }.toString()
             }
         }
@@ -395,37 +430,77 @@ class AppleRuntimeService : Service() {
             ), events)
         }
         initialized = true
-        publishNative(result, g)
+        // Keep the native identity even when a concurrent new login cancels HTTP restoration.
+        nativeState = JSONObject(result)
+        if (authenticating.get() == 0L && !loggingOut) restoreSession(result, g)
+    }
+
+    private fun nativeIdentity(native: JSONObject): AppleAccountIdentity? {
+        if (!native.optBoolean("signedIn")) return null
+        val account = native.optString("accountId").takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val storefront = native.optString("storefront").takeIf { it.isNotBlank() && it != "null" } ?: return null
+        return AppleAccountIdentity(account, storefront)
+    }
+
+    private fun restoreSession(json: String, expectedGeneration: Long) {
+        val next = synchronized(lock) {
+            if (authenticating.get() != 0L || loggingOut) return
+            checkGeneration(expectedGeneration)
+            generation.incrementAndGet().also {
+                publish(AppleRuntimeSnapshot.starting.copy(runtimeEpoch = epoch.get(), loginGeneration = it))
+            }
+        }
+        sessionRecovery.restore(nativeIdentity(JSONObject(json))) { session ->
+            checkGeneration(next)
+            sessionValidator.validate(session).also { checkGeneration(next) }
+        }
+        checkGeneration(next)
+        publishNative(json, next)
     }
 
     private fun publishNative(json: String, expectedGeneration: Long, requireSignedIn: Boolean = false) {
         checkGeneration(expectedGeneration)
         val native = JSONObject(json)
-        val signedIn = native.getBoolean("signedIn")
-        check(!requireSignedIn || signedIn) { "apple_auth_account_missing" }
-        val identity = native.optString("accountId").takeIf { it.isNotBlank() && it != "null" }
-        check(!signedIn || identity != null) { "missing_account_identity" }
-        val key = if (signedIn) MessageDigest.getInstance("SHA-256").digest(identity!!.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) } else null
-        nativeState = native
-        publish(AppleRuntimeSnapshot(
-            availability = AppleRuntimeAvailability.Ready,
-            login = if (signedIn) AppleLoginState.SignedIn else AppleLoginState.SignedOut,
-            entitlement = when (native.optString("entitlement")) {
-                "active" -> AppleEntitlementState.Active
-                "inactive" -> AppleEntitlementState.Inactive
-                else -> AppleEntitlementState.Unknown
-            },
-            mediaCapabilityMask = native.optInt("mediaCapabilityMask", 0),
-            accountKey = key,
-            displayName = native.optString("displayName").takeIf { signedIn && it.isNotBlank() && it != "null" },
-            storefront = native.optString("storefront").takeIf { signedIn && it.isNotBlank() && it != "null" },
-            runtimeEpoch = epoch.get(), loginGeneration = expectedGeneration,
-            diagnostic = safeRuntimeDiagnostic(native.optString("diagnostic", "native_runtime_ready")),
-        ))
+        val nativeSignedIn = native.getBoolean("signedIn")
+        check(!requireSignedIn || nativeSignedIn) { "apple_auth_account_missing" }
+        val identity = nativeIdentity(native)
+        check(!nativeSignedIn || identity != null) { "missing_account_identity" }
+        synchronized(lock) {
+            checkGeneration(expectedGeneration)
+            val previousIdentity = nativeIdentity(nativeState)
+            if (previousIdentity != null && previousIdentity != identity && sessionRecovery.current(previousIdentity) != null)
+                sessionRecovery.clear(8)
+            if (requireSignedIn) sessionRecovery.minted(requireNotNull(identity), native.optString("musicUserToken"))
+            val signedIn = identity != null && sessionRecovery.current(identity) != null
+            val deferred = nativeSignedIn && !signedIn && sessionRecovery.diagnostics.validation == 4
+            nativeState = native
+            publish(AppleRuntimeSnapshot(
+                availability = AppleRuntimeAvailability.Ready,
+                login = if (signedIn) AppleLoginState.SignedIn else if (deferred) AppleLoginState.Failed else AppleLoginState.SignedOut,
+                entitlement = if (!signedIn) AppleEntitlementState.Unknown else when (native.optString("entitlement")) {
+                    "active" -> AppleEntitlementState.Active
+                    "inactive" -> AppleEntitlementState.Inactive
+                    else -> AppleEntitlementState.Unknown
+                },
+                mediaCapabilityMask = if (signedIn) native.optInt("mediaCapabilityMask", 0) else 0,
+                accountKey = identity?.accountKey?.takeIf { signedIn },
+                displayName = native.optString("displayName").takeIf { signedIn && it.isNotBlank() && it != "null" },
+                storefront = native.optString("storefront").takeIf { signedIn && it.isNotBlank() && it != "null" },
+                runtimeEpoch = epoch.get(), loginGeneration = expectedGeneration,
+                diagnostic = when {
+                    deferred -> "apple_session_validation_deferred"
+                    !signedIn && (nativeSignedIn || when (sessionRecovery.diagnostics.reason) {
+                        2, 3, 4, 8, 401, 403 -> true
+                        else -> false
+                    }) -> "apple_auth_account_missing"
+                    else -> safeRuntimeDiagnostic(native.optString("diagnostic", "native_runtime_ready"))
+                },
+            ))
+        }
     }
 
     private fun invalidateLogin(): Long = synchronized(lock) {
+        if (authenticating.get() != 0L) sessionRecovery.clear(8)
         val g = generation.incrementAndGet()
         challenge = null
         leases.clear()

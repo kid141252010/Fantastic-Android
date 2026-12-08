@@ -117,6 +117,7 @@ internal class AppleDeviceHttp(
                 PlaybackDebugDiagnostics.appleCatalog(route, step = 5, httpStatus = reply.code,
                     appleCode = if (reply.code in 200..299) 0 else appleCatalogErrorCode(reply.body))
             }
+            if (subscriber && (reply.code == 401 || reply.code == 403)) runtime.rejectAccountToken(identity, reply.code)
             return reply
         } finally {
             runtime.releaseLease(consumer)
