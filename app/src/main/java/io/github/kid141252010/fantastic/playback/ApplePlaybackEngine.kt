@@ -311,8 +311,11 @@ internal class ApplePlaybackEngine(
                         activeTrack = resolved
                         activeSerial = serial
                         val duration = resolved.media.durationMs.takeIf { it > 0L } ?: selected.track.durationMs
-                        _state.value = _state.value.copy(connected = true, buffering = _state.value.playWhenReady, durationMs = duration)
-                        if (resolved.variant.groupId.contains("alac", true) && !resolved.variant.widevine) {
+                        _state.value = _state.value.copy(connected = true, buffering = _state.value.playWhenReady, durationMs = duration,
+                            quality = resolved.variant.audioQuality, qualityLabel = resolved.variant.audioQualityLabel(),
+                            audioDetails = reportedAudioDetails(resolved.variant.codecs, resolved.variant.sampleRate,
+                                resolved.variant.bitDepth, resolved.variant.channels, resolved.variant.bandwidth, "变体带宽"))
+                        if (resolved.variant.isAlac && !resolved.variant.widevine) {
                             releaseMediaPlayer()
                             val alac = AlacSource.Online(source)
                             activeAlacSource = alac
@@ -1153,7 +1156,7 @@ internal class ApplePlaybackEngine(
         val variant = activeTrack?.variant
         val cached = (activeAlacSource as? AlacSource.Cached)?.entry
         val group = cached?.appleGroup ?: variant?.groupId ?: return
-        val quality = codecGroup(group)
+        val quality = if (cached != null) "alac" else variant?.audioQuality
         val codecs = if (cached != null) "alac" else variant?.codecs.orEmpty()
         val reportedCodec = if (group.contains("alac", true)) "alac" else codecs
         val duration = _state.value.durationMs.takeIf { it > 0L } ?: song.track.durationMs
@@ -1177,7 +1180,7 @@ internal class ApplePlaybackEngine(
             ended = false,
             durationMs = duration,
             quality = quality,
-            qualityLabel = qualityLabel(group, rate),
+            qualityLabel = if (cached != null) { if (rate > 48_000) "Hi-Res 无损" else "无损" } else variant?.audioQualityLabel(rate),
             audioDetails = details,
         )
         logSeekOutput(serial, mode)
@@ -1232,15 +1235,6 @@ internal class ApplePlaybackEngine(
     }
 
 
-    private fun qualityLabel(group: String, sampleRate: Int): String {
-        val name = group.lowercase()
-        return when {
-            "alac" in name -> if (sampleRate > 48_000) "Hi-Res 无损" else "无损"
-            "atmos" in name && "downmix" !in name && "binaural" in name -> "空间音频"
-            "atmos" in name && "downmix" !in name -> "杜比全景声"
-            else -> "AAC"
-        }
-    }
 
     private fun startDeviceMonitor(serial: Long, expected: AppleDeviceSession) {
         sessionMonitorJob?.cancel()
@@ -1333,20 +1327,5 @@ internal class ApplePlaybackEngine(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
-    private fun codecGroup(group: String): String? {
-        val name = group.lowercase()
-        val capped = "stereo-128" in name
-        val he = "he-" in name
-        return when {
-            name.isEmpty() -> null
-            "alac" in name -> "alac"
-            "binaural" in name -> if (he) "he-binaural" else if (capped) "aac-binaural-128" else "aac-binaural"
-            "downmix" in name -> if (he) "he-downmix" else if (capped) "aac-downmix-128" else "aac-downmix"
-            "atmos" in name -> "atmos"
-            he -> "aac-he"
-            "stereo-" in name -> if (capped) "aac-128" else "aac"
-            else -> group.take(64)
-        }
-    }
 
 }

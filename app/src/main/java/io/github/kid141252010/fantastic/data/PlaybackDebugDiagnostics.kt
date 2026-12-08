@@ -117,6 +117,16 @@ internal object PlaybackDebugDiagnostics {
         add("APPLE_CATALOG route=$route step=$step http=$httpStatus apple=$appleCode limit=$limit")
     }
 
+    /** Fixed quality/availability codes only; no song, URL, response body or credential. */
+    @Synchronized
+    fun appleQuality(requested: Int, attempted: Int, actual: Int, downgrades: Int, reason: Int, event: Int) {
+        if (!BuildConfig.DEBUG) return
+        val entry = "AUDIO source=Apple stage=quality requested=$requested attempted=$attempted actual=$actual " +
+            "downgrades=$downgrades reason=$reason event=$event"
+        add(entry)
+        android.util.Log.d("FantasticPlayback", entry)
+    }
+
 
     @Synchronized
     fun clear() {

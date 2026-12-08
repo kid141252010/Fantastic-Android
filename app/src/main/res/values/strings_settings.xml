@@ -102,6 +102,7 @@
     <string name="quality_aac_256">AAC · 256 kbps</string>
     <string name="quality_aac_128">AAC · 128 kbps</string>
     <string name="quality_heaac">HE-AAC</string>
+    <string name="quality_aac_lc">AAC-LC</string>
     <string name="quality_aac_binaural">AAC 双耳</string>
     <string name="quality_aac_binaural128">AAC 双耳 · 128 kbps</string>
     <string name="quality_he_binaural">HE-AAC 双耳</string>

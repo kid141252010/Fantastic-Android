@@ -85,7 +85,7 @@ internal class AppleNativeExporter(
                 if (duration <= 0L) throw IOException(BackendText.appleAudioTrackEmpty)
                 if (expected > 10_000L && duration + 5_000L < expected) throw IOException(BackendText.previewOnly)
                 progress(100)
-                AudioFileInfo(target.length(), duration, "audio/mp4", track.variant.sampleRate.takeIf { it > 0 }, request.quality)
+                AudioFileInfo(target.length(), duration, "audio/mp4", track.variant.sampleRate.takeIf { it > 0 }, track.variant.audioQuality)
             }
         } catch (error: IOException) {
             // These public resolver failures identify an expired/refused resource, not a disk or mux failure.

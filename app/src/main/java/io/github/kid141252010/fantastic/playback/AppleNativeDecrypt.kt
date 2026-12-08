@@ -433,8 +433,13 @@ internal class AppleNativeDecrypt(
         val selection = AppleReplaySelection(adamId, wanted ?: profile.quality, profile.spatial)
         if (!download) {
             replayCache.prepared(replaySession, selection)?.let { cached ->
-                replayPreparation = cached
-                return cached.value
+                // A downgraded preparation must not suppress the next play's preferred-tier lookup.
+                if (cached.value.variant.isPreferredQuality(selection.quality, profile.spatial)) {
+                    replayPreparation = cached
+                    reportQuality(AppleQualityDiagnostic(appleQualityCode(selection.quality),
+                        appleQualityCode(cached.value.variant.qualityTier), appleQualityCode(cached.value.variant.qualityTier), 0, 0, 7))
+                    return cached.value
+                }
             }
         }
         val track = prepareRemote(adamId, wanted, profile, priority, download)
@@ -460,55 +465,17 @@ internal class AppleNativeDecrypt(
         if (!masterMediaUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) throw IOException(BackendText.applePlaylistFailed(502))
         val masterText = getText(masterMediaUrl, BackendText::applePlaylistFailed)
         val variants = parseMaster(masterText, masterMediaUrl)
-        if (variants.isEmpty()) throw IOException(BackendText.applePlaylistFailed(502))
+        return resolveAppleQuality(variants, wanted?.takeIf(String::isNotBlank) ?: profile.quality,
+            profile.spatial, BackendText.appleQualitiesUnavailable, ::reportQuality) { candidate ->
+            if (!isPlayable(candidate)) throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable,
+                if (candidate.audioQuality == "atmos") BackendText.atmosUnsupported else BackendText.audioFormatInvalid)
+            prepareCandidate(candidate, adamId, priority)
+        }
+    }
 
-
-        val requestedProfile = when (wanted) {
-            "hires", "lossless", "high", "efficient" -> profile.copy(quality = wanted)
-            else -> profile
-        }
-        val explicit = wanted?.takeIf { it.isNotBlank() && it !in APPLE_PROFILE_QUALITIES }
-        if (explicit != null) {
-            val exact = variants.filter { it.groupId == explicit || it.quality == explicit }
-            val choices = exact.ifEmpty { variants.filter { matchesWanted(it, explicit) } }.sortedWith(variantComparator(explicit))
-            if (choices.isEmpty()) throw IOException(BackendText.alacQualityMissing)
-            var unsupportedAtmos = false
-            for (candidate in choices) {
-                if (!isPlayable(candidate)) {
-                    if (explicit == "atmos" && candidate.groupId.contains("atmos", true)) unsupportedAtmos = true
-                    continue
-                }
-                try {
-                    return prepareCandidate(candidate, adamId, priority)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: IOException) {
-                    if (!candidate.groupId.contains("alac", true)) throw error
-                }
-            }
-            if (unsupportedAtmos || explicit == "atmos" && choices.any { it.groupId.contains("atmos", true) }) {
-                throw IOException(BackendText.atmosUnsupported)
-            }
-            throw IOException(BackendText.alacQualityMissing)
-        }
-        val ordered = selectOrder(variants, requestedProfile)
-        var unsupportedAtmos = false
-        for (candidate in ordered) {
-            if (!isPlayable(candidate)) {
-                if (candidate.groupId.contains("atmos", true)) unsupportedAtmos = true
-                continue
-            }
-            try {
-                return prepareCandidate(candidate, adamId, priority)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: IOException) {
-                if (candidate.groupId.contains("alac", true)) continue
-                throw error
-            }
-        }
-        if (unsupportedAtmos) throw IOException(BackendText.atmosUnsupported)
-        throw IOException(BackendText.applePlaylistFailed(502))
+    private fun reportQuality(value: AppleQualityDiagnostic) {
+        PlaybackDebugDiagnostics.appleQuality(value.requested, value.attempted, value.actual,
+            value.downgrades, value.reason, value.event)
     }
 
     private suspend fun prepareCandidate(variant: AppleVariant, adamId: String, priority: AppleSegmentPriority): AppleResolvedTrack {
@@ -521,21 +488,21 @@ internal class AppleNativeDecrypt(
         val isWidevine = variant.widevine || widevineUri != null
         if (isWidevine) {
             if (!android.media.MediaDrm.isCryptoSchemeSupported(androidx.media3.common.C.WIDEVINE_UUID)) {
-                throw IOException(BackendText.widevineUnavailable)
+                throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.widevineUnavailable)
             }
             val original = widevineUri ?: throw IOException(BackendText.applePlaylistFailed(502))
             val pssh = appleWidevinePssh(original) ?: throw IOException(BackendText.applePlaylistFailed(502))
             return AppleResolvedTrack(variant.copy(widevine = true), media, rawInit, null, null, original, pssh)
         }
-        val alacData = if (variant.groupId.contains("alac", true)) findAlacTrackData(rawInit) else null
+        val alacData = if (variant.isAlac) findAlacTrackData(rawInit) else null
         val alacCookie = alacData?.first
         val alacTiming = alacData?.second
         val alacConfig = alacCookie?.let(::parseAlacConfig)
-        if (variant.groupId.contains("alac", true)) {
-            val cookie = alacCookie ?: throw IOException(BackendText.alacQualityMissing)
-            val config = alacConfig ?: throw IOException(BackendText.alacQualityMissing)
+        if (variant.isAlac) {
+            val cookie = alacCookie ?: throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
+            val config = alacConfig ?: throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
             val decoder = runCatching { AlacDecoder.open(cookie) }.getOrDefault(0L)
-            if (decoder == 0L) throw IOException(BackendText.alacQualityMissing)
+            if (decoder == 0L) throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
             try {
                 val channelMask = when (config.channels) {
                     1 -> AudioFormat.CHANNEL_OUT_MONO
@@ -546,7 +513,7 @@ internal class AppleNativeDecrypt(
                 val sampleRate = variant.sampleRate.takeIf { it > 0 } ?: readU32(cookie, 20).toInt()
                 if (channelMask == AudioFormat.CHANNEL_INVALID || sampleRate <= 0 ||
                     AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT) == AudioTrack.ERROR_BAD_VALUE) {
-                    throw IOException(BackendText.alacQualityMissing)
+                    throw AppleQualityUnavailable(AppleQualityReason.FormatUnavailable, BackendText.alacQualityMissing)
                 }
             } finally {
                 AlacDecoder.closeSafe(decoder)
@@ -856,7 +823,7 @@ internal class AppleNativeDecrypt(
         if (group.contains("atmos") || codec.contains("ec-3") || codec.contains("ec3")) {
             return hasEac3Decoder(variant)
         }
-        return codec.contains("mp4a") || group.contains("stereo") || group.contains("binaural") || group.contains("downmix")
+        return variant.audioQuality != "unknown"
     }
 
     private fun hasEac3Decoder(variant: AppleVariant): Boolean = listOf(MimeTypes.AUDIO_E_AC3, "audio/eac3-joc").any { mime ->
@@ -870,77 +837,15 @@ internal class AppleNativeDecrypt(
         }.getOrDefault(false)
     }
 
-    private fun selectOrder(variants: List<AppleVariant>, profile: ApplePlaybackProfile): List<AppleVariant> {
-        val categories = ArrayList<Pair<String, Int>>()
-        if (profile.quality != "efficient" && profile.spatial == "always") categories += "atmos" to 0
-        when (profile.quality) {
-            "hires" -> categories += listOf("alac" to 192000, "aac" to 0, "he" to 0)
-            "lossless" -> categories += listOf("alac" to 48000, "aac" to 0, "he" to 0)
-            "high" -> categories += listOf("aac" to 0, "he" to 0, "alac" to 48000)
-            "efficient" -> categories += listOf("he" to 0, "aac" to 0, "alac" to 48000)
-            else -> categories += listOf("alac" to 192000, "aac" to 0, "he" to 0)
-        }
-        val ordered = LinkedHashSet<AppleVariant>()
-        for ((kind, maxRate) in categories) {
-            variants.asSequence()
-                .filter { variantKind(it) == kind && (maxRate == 0 || it.sampleRate == 0 || it.sampleRate <= maxRate) }
-                .sortedWith(variantComparator(kind))
-                .forEach(ordered::add)
-        }
-        variants.asSequence().filterNot(ordered::contains).sortedByDescending { it.bandwidth }.forEach(ordered::add)
-        return ordered.toList()
-    }
-
-    private fun matchesWanted(variant: AppleVariant, wanted: String): Boolean {
-        val group = variant.groupId.lowercase()
-        val alac = group.contains("alac")
-        val atmos = group.contains("atmos") && !group.contains("downmix") && !group.contains("binaural")
-        val binaural = group.contains("binaural")
-        val downmix = group.contains("downmix")
-        val he = group.contains("he-")
-        val capped = group.contains("stereo-128") || group.contains("binaural-128") || group.contains("downmix-128")
-        return when (wanted) {
-            "alac" -> alac
-            "atmos" -> atmos
-            "aac" -> !alac && !atmos && !binaural && !downmix && !he && !capped
-            "aac-128" -> capped && !alac && !binaural && !downmix && !he
-            "aac-he" -> he && !binaural && !downmix
-            "aac-binaural" -> binaural && !capped && !he
-            "aac-binaural-128" -> binaural && capped && !he
-            "he-binaural" -> binaural && he
-            "aac-downmix" -> downmix && !capped && !he
-            "aac-downmix-128" -> downmix && capped && !he
-            "he-downmix" -> downmix && he
-            else -> false
-        }
-    }
-
-    private fun variantComparator(kind: String) = compareByDescending<AppleVariant> {
-        if ((kind == "alac" || it.groupId.contains("alac", true)) && it.sampleRate > 0) it.sampleRate.toLong() * 100 + it.bitDepth
-        else it.bandwidth
-    }
-
-    private fun variantKind(variant: AppleVariant): String {
-        val group = variant.groupId.lowercase()
-        return when {
-            group.contains("alac") -> "alac"
-            group.contains("atmos") && !group.contains("downmix") -> "atmos"
-            group.contains("binaural") || group.contains("downmix") -> "other"
-            group.contains("he-") -> "he"
-            else -> "aac"
-        }
-    }
 
 
     private suspend fun getText(url: HttpUrl, failureMessage: (Int) -> String): String {
         val first = request(url, null)
         if (first.first == 403) {
             val retry = request(url, APPLE_USER_AGENT)
-            if (retry.first !in 200..299) throw IOException(failureMessage(retry.first))
-            return retry.second
+            return appleMediaText(retry.first, retry.second, failureMessage)
         }
-        if (first.first !in 200..299) throw IOException(failureMessage(first.first))
-        return first.second
+        return appleMediaText(first.first, first.second, failureMessage)
     }
 
     private suspend fun request(url: HttpUrl, userAgent: String?): Pair<Int, String> {
@@ -1064,7 +969,7 @@ internal class AppleNativeDecrypt(
                     requestBytes(request.newBuilder().header("User-Agent", APPLE_USER_AGENT).build(),
                         range, segment, priority, destination, destinationOffset)
                 } else first
-                if (reply.code != 200 && reply.code != 206) throw IOException(failureMessage(reply.code))
+                if (reply.code != 200 && reply.code != 206) throw AppleMediaHttpFailure(reply.code, failureMessage(reply.code))
                 val body = reply.body ?: EMPTY_APPLE_RANGE_BODY
                 val result = when {
                     destination != null -> {
@@ -1090,6 +995,7 @@ internal class AppleNativeDecrypt(
                 throw cancelled
             } catch (error: IOException) {
                 last = error
+                if (!segment && error.appleQualityCanFallBack()) throw error
                 if ((segment || captureResourceIdentity) &&
                     synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl]?.mode == AppleRangeMode.Failed }) throw error
                 if (attempt < 3) kotlinx.coroutines.delay(500L * (1L shl attempt))
@@ -1231,11 +1137,10 @@ internal class AppleNativeDecrypt(
 
     companion object {
         private const val PREFETCH_URI = "skd://itunes.apple.com/P000000000/s1/e1"
-        private val APPLE_PROFILE_QUALITIES = setOf("hires", "lossless", "high", "efficient")
         private const val WIDEVINE_KEYFORMAT = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
         private const val APPLE_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-        private fun parseMaster(text: String, base: HttpUrl): List<AppleVariant> {
+        internal fun parseMaster(text: String, base: HttpUrl): List<AppleVariant> {
             val groups = HashMap<String, Map<String, String>>()
             val variants = ArrayList<AppleVariant>()
             var pending: Map<String, String>? = null

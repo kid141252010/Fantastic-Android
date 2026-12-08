@@ -37,6 +37,7 @@ internal object BackendText {
     val ttmlInvalidXml get() = AppText.get(R.string.backend_ttml_invalid_xml)
     val ttmlBodyMissing get() = AppText.get(R.string.backend_ttml_body_missing)
     val alacQualityMissing get() = AppText.get(R.string.backend_alac_quality_missing)
+    val appleQualitiesUnavailable get() = AppText.get(R.string.backend_apple_qualities_unavailable)
     val alacConfigInvalid get() = AppText.get(R.string.backend_alac_config_invalid)
     val alacPlaylistEmpty get() = AppText.get(R.string.backend_alac_playlist_empty)
     val alacSegmentsEmpty get() = AppText.get(R.string.backend_alac_segments_empty)

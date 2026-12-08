@@ -35,6 +35,7 @@
     <string name="backend_ttml_invalid_time">无效的时间：%1$s</string>
     <string name="backend_ttml_body_missing">TTML 缺少 body</string>
     <string name="backend_alac_quality_missing">该曲目没有所选音质</string>
+    <string name="backend_apple_qualities_unavailable">该曲目没有可用的音质，已尝试所选音质及全部较低档位</string>
     <string name="backend_alac_config_invalid">ALAC 配置无效</string>
     <string name="backend_alac_playlist_empty">ALAC 播放列表为空</string>
     <string name="backend_alac_segments_empty">ALAC 音频分片为空</string>

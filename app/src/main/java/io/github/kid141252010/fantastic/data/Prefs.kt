@@ -286,6 +286,7 @@ class Prefs(context: Context) {
         val APPLE_QUALITIES = listOf(
             QualityOption("alac", R.string.quality_download_alac), QualityOption("atmos", R.string.quality_download_atmos),
             QualityOption("aac", R.string.quality_aac_256), QualityOption("aac-128", R.string.quality_aac_128), QualityOption("aac-he", R.string.quality_heaac),
+            QualityOption("aac-lc", R.string.quality_aac_lc),
             QualityOption("aac-binaural", R.string.quality_aac_binaural), QualityOption("aac-binaural-128", R.string.quality_aac_binaural128), QualityOption("he-binaural", R.string.quality_he_binaural),
             QualityOption("aac-downmix", R.string.quality_aac_downmix), QualityOption("aac-downmix-128", R.string.quality_aac_downmix128), QualityOption("he-downmix", R.string.quality_he_downmix),
         )
