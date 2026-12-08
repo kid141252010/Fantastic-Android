@@ -11,7 +11,7 @@ import kotlinx.serialization.json.JsonObject
 internal class LyricParser {
     internal suspend fun parse(kind: String, payload: String, language: String = "zh-Hans"): LyricSong? = onParserThread {
         if (kind == "apple") {
-            parseNativeTtml(payload, language).takeUnless { it.lines.isEmpty() }?.toLyricSong()
+            parseAppleLyrics(payload, language)
         } else {
             val data = Json.parseToJsonElement(payload)
             check(data != JsonNull) { BackendText.lyricsJsonEmpty }
@@ -30,3 +30,6 @@ internal class LyricParser {
         withContext(Dispatchers.Default) { parse()?.also { LyricTextWrapEngine.prepare(it) } }
     }
 }
+
+internal suspend fun parseAppleLyrics(payload: String, language: String = "zh-Hans"): LyricSong? =
+    if (payload.isBlank()) null else parseNativeTtml(payload, language).takeUnless { it.lines.isEmpty() }?.toLyricSong()
