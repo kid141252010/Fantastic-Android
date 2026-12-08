@@ -26,21 +26,52 @@ import okhttp3.Response
 import org.json.JSONObject
 
 internal class AppleAccountTokenMissingException : IOException(BackendText.appleAccountTokenMissing)
+internal class AppleCatalogTokenMissingException : IOException(BackendText.appleCatalogTokenMissing)
+
+internal fun appleTransportToken(value: String?): String? = value?.trim()?.takeIf {
+    it.isNotEmpty() && !it.equals("null", ignoreCase = true) && it.none(Char::isWhitespace)
+}
+
+internal fun appleCatalogRoute(url: HttpUrl): Int = when {
+    url.encodedPath == "/v1/me/storefront" -> 4
+    url.encodedPath == "/v1/me/recommendations" -> 5
+    url.encodedPath == "/v1/storefronts" -> 17
+    url.encodedPath.startsWith("/v1/recommendations/") -> 18
+    "/groupings" in url.encodedPath -> 19
+    "/rooms" in url.encodedPath -> 20
+    "/multirooms" in url.encodedPath -> 21
+    url.encodedPath.endsWith("/suggestions") -> 3
+    url.encodedPath.endsWith("/syllable-lyrics") -> 6
+    url.encodedPath.endsWith("/search") -> if (url.queryParameter("groups") == "top") 1 else 2
+    url.encodedPath.endsWith("/charts") -> 15
+    url.encodedPath.endsWith("/genres") -> 16
+    else -> when (url.pathSegments.getOrNull(3)) {
+        "songs" -> 8
+        "albums" -> 9
+        "artists" -> 10
+        "playlists" -> 11
+        "music-videos" -> 12
+        "uploaded-videos" -> 13
+        "stations" -> 14
+        else -> 22
+    }
+}
 
 /** Catalogue credentials and their web origin are constructed in one place. */
 internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUserToken: String? = null): Request.Builder {
-    val catalogUrl = if ("platform" in url.queryParameterNames) {
-        url.newBuilder().removeAllQueryParameters("platform").build()
-    } else url
-    return Request.Builder().url(catalogUrl)
-        .header("Authorization", "Bearer $developerToken")
+    val token = appleTransportToken(developerToken) ?: throw AppleCatalogTokenMissingException()
+    require("platform" !in url.queryParameterNames) { BackendText.appleCatalogPathInvalid }
+    return Request.Builder().url(url)
+        .header("Authorization", "Bearer $token")
         .header("Origin", "https://music.apple.com")
         .header("Referer", "https://music.apple.com/us/browse")
         .header("Accept", "application/json")
         .header("User-Agent", if (url.encodedPath.startsWith("/v1/me/")) "Music/5.7 Android/10" else
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
         .apply {
-            musicUserToken?.takeIf(String::isNotBlank)?.let { header("Music-User-Token", it) }
+            if (url.encodedPath.startsWith("/v1/me/")) {
+                appleTransportToken(musicUserToken)?.let { header("Music-User-Token", it) }
+            }
         }
 }
 
@@ -64,8 +95,9 @@ internal class AppleDeviceHttp(
 
     /** Read-only preflight for subscriber endpoints; performs no network call beyond the runtime transport. */
     suspend fun requireAccountToken() {
-        if (runtime.transport().musicUserToken.isBlank()) {
-            PlaybackDebugDiagnostics.appleCatalog(route = 5, step = 9)
+        if (runtime.transport(catalogRoute = 5).musicUserToken.isBlank()) {
+            PlaybackDebugDiagnostics.appleCatalog(route = 5, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT,
+                session = runtime.catalogDiagnosticSession())
             throw AppleAccountTokenMissingException()
         }
     }
@@ -73,28 +105,24 @@ internal class AppleDeviceHttp(
     suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount): Reply {
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
         val subscriber = catalog && url.encodedPath.startsWith("/v1/me/")
-        val lyrics = catalog && url.encodedPath.endsWith("/syllable-lyrics")
-        val route = when {
-            url.encodedPath == "/v1/me/recommendations" -> 5
-            lyrics -> 6
-            else -> 7
-        }
+        val route = appleCatalogRoute(url)
         val playback = url.host in PLAYBACK_HOSTS && url.encodedPath in PLAYBACK_PATHS
         require(url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() &&
             url.port == 443 && (catalog || playback)) { BackendText.appleCatalogPathInvalid }
         val consumer = "http:${java.util.UUID.randomUUID()}"
         runtime.retainLease(consumer)
         try {
-            val identity = runtime.transport(expectedSession)
+            val identity = runtime.transport(expectedSession, catalogRoute = if (catalog) route else 0)
             if (expectedAccount != null && identity.accountId != expectedAccount) throw IOException(BackendText.appleCacheSourceMismatch)
             runtime.requireCurrent(identity)
             if ((playback || subscriber) && identity.musicUserToken.isBlank()) {
-                if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 9)
+                if (catalog) PlaybackDebugDiagnostics.appleCatalog(route,
+                    step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT, session = runtime.catalogDiagnosticSession())
                 throw AppleAccountTokenMissingException()
             }
             val builder = if (catalog) {
                 appleCatalogRequest(url, identity.developerToken,
-                    identity.musicUserToken.takeIf { (subscriber || lyrics) && it.isNotBlank() })
+                    identity.musicUserToken.takeIf { subscriber && it.isNotBlank() })
             } else {
                 Request.Builder().url(url)
                     .header("Authorization", "Bearer ${identity.developerToken}")
@@ -104,7 +132,7 @@ internal class AppleDeviceHttp(
                     .header("X-Apple-Music-User-Token", identity.musicUserToken)
             }
             if (body != null) builder.post(body.toRequestBody(JSON_TYPE))
-            if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 4)
+            if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 4, session = runtime.catalogDiagnosticSession())
             val reply = try {
                 execute(builder.build())
             } catch (error: IOException) {
@@ -114,8 +142,10 @@ internal class AppleDeviceHttp(
             runtime.requireCurrent(identity)
             if (expectedAccount != null && identity.accountId != expectedAccount) throw IOException(BackendText.appleCacheSourceMismatch)
             if (catalog && BuildConfig.DEBUG) {
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 5, httpStatus = reply.code,
-                    appleCode = if (reply.code in 200..299) 0 else appleCatalogErrorCode(reply.body))
+                PlaybackDebugDiagnostics.appleCatalog(route,
+                    step = if (reply.code in 200..299) 5 else PlaybackDebugDiagnostics.APPLE_STEP_REQUEST_REJECTED,
+                    httpStatus = reply.code, appleCode = if (reply.code in 200..299) 0 else appleCatalogErrorCode(reply.body),
+                    session = runtime.catalogDiagnosticSession())
             }
             if (subscriber && (reply.code == 401 || reply.code == 403)) runtime.rejectAccountToken(identity, reply.code)
             return reply

@@ -104,7 +104,8 @@ import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
-/** Native Apple editorial catalogue, using only the configured Fantastic server. */
+import io.github.kid141252010.fantastic.data.providerRequest
+/** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier) {
@@ -186,7 +187,9 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         error = null
         model = null
         try {
-            val loaded = loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            val loaded = providerRequest(chain = 5, source = 1) {
+                loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
+            }
             currentCoroutineContext().ensureActive()
             if (app.apple.originCacheKey() == requestIdentity) model = loaded
         } catch (cancelled: CancellationException) {
@@ -198,6 +201,20 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         } finally {
             if (app.apple.originCacheKey() == requestIdentity) loading = false
         }
+    }
+
+    LaunchedEffect(model?.country, chartKind, appleSourceIdentity, retry) {
+        val current = model ?: return@LaunchedEffect
+        val kind = chartKind?.takeIf { it in GENRE_CHARTS } ?: return@LaunchedEffect
+        val country = current.country ?: return@LaunchedEffect
+        try {
+            val genres = providerRequest(chain = 5, source = 1) { app.apple.genres(country).data.mapNotNull { resource ->
+                resource.attributes.text("name").takeIf(String::isNotBlank)?.let { DiscoveryGenre(resource.id, it) }
+            } }
+            if (model?.country == country && chartKind == kind) model = model?.copy(
+                genres = listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) + genres.filterNot { it.id == ALL_GENRES })
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { /* The optional genre picker never clears a successful chart. */ }
     }
 
 
@@ -846,21 +863,11 @@ private suspend fun loadDiscovery(
         AREA_CHARTS -> {
             if (chartKind == null) loadChartShelves(api.charts(storefront = storefront), storefront)
             else {
-                val response = api.charts(genre = genreId, limit = 50, storefront = storefront)
+                val response = api.charts(genre = genreId, limit = 25, storefront = storefront)
                 val country = response.requestStorefront ?: storefront
                 val page = response.charts(chartKind).firstOrNull() ?: return DiscoveryModel(emptyList(), country = country)
-                val genres = if (chartKind in GENRE_CHARTS) {
-                    val available = try {
-                        api.genres(country).data.mapNotNull { resource ->
-                            resource.attributes.text("name").takeIf { it.isNotBlank() }?.let { DiscoveryGenre(resource.id, it) }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) + available.filterNot { it.id == ALL_GENRES }
-                } else emptyList()
+                val genres = if (chartKind in GENRE_CHARTS)
+                    listOf(DiscoveryGenre(ALL_GENRES, AppText.get(R.string.catalog_discovery_all_genres))) else emptyList()
                 DiscoveryModel(
                     sections = listOf(DiscoverySection(
                         key = "chart-$chartKind", title = page.name ?: chartLabel(chartKind),

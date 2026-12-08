@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import io.github.kid141252010.fantastic.BuildConfig
+import io.github.kid141252010.fantastic.data.AppleCatalogTokenMissingException
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
+import io.github.kid141252010.fantastic.data.appleTransportToken
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.playback.AppleReplaySession
@@ -69,6 +72,12 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     private var traceLogin: LoginAttempt? = null
     private var transportTrace: TransportTrace? = null
     private var sessionTrace = AppleSessionDiagnostics()
+    private var freshCatalogGeneration: Pair<Long, Long>? = null
+
+    fun catalogDiagnosticSession(): Int = synchronized(lock) {
+        if (freshCatalogGeneration == (_state.value.runtimeEpoch to _state.value.loginGeneration))
+            PlaybackDebugDiagnostics.APPLE_SESSION_FRESH_LOGIN else PlaybackDebugDiagnostics.APPLE_SESSION_RESTORED
+    }
     private data class ManifestRequest(val epoch: Long, val generation: Long, val revision: Long,
         val account: String, val song: String, val download: Boolean)
     private val manifests = AppleAuthorizationMemo<ManifestRequest, String>(scope, 64) { 1L }
@@ -223,6 +232,10 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             if (closed || connection !== owner) return
             val previous = _state.value
             if (previous.runtimeEpoch == next.runtimeEpoch && next.loginGeneration < previous.loginGeneration) return
+            if (next.login == AppleLoginState.SignedIn && traceLogin?.let {
+                    it.link.owner === owner && it.revision == revision.get() &&
+                        it.terminal != "rpc_failed" && it.terminal != "rpc_cancelled"
+                } == true) freshCatalogGeneration = next.runtimeEpoch to next.loginGeneration
             if (next.runtimeEpoch != 0L) {
                 (appContext as FantasticApp).appleReplayCache.updateSession(
                     next.accountKey?.takeIf { next.login == AppleLoginState.SignedIn }?.let {
@@ -464,7 +477,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         requireCurrent(expected)
     }
 
-    suspend fun transport(expected: AppleDeviceSession? = null): AppleDeviceTransport = withRemote { link ->
+    suspend fun transport(expected: AppleDeviceSession? = null, catalogRoute: Int = 0): AppleDeviceTransport = withRemote { link ->
         val session = expected ?: session()
         checkSession(link, session)
         val wire = link.api.accountTransport(session.epoch, session.generation, session.accountKey)
@@ -472,7 +485,12 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         catch (_: Exception) { throw IllegalStateException("invalid_account_transport") }
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
-        val developerToken = AppleDeveloperToken.ensure(appContext).orEmpty()
+        val developerToken = appleTransportToken(AppleDeveloperToken.ensure(appContext) {
+            PlaybackDebugDiagnostics.appleCatalog(catalogRoute, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT,
+                session = catalogDiagnosticSession())
+        })
+        currentCoroutineContext().ensureActive()
+        checkSession(link, session)
         synchronized(lock) {
             transportTrace = TransportTrace(
                 musicTokenStage = json.optInt("musicTokenStage", 0),
@@ -484,9 +502,14 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                 candidates = AppleDeveloperToken.candidates,
             )
         }
+        if (developerToken == null) {
+            PlaybackDebugDiagnostics.appleCatalog(catalogRoute, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_FETCH_FAILED,
+                session = catalogDiagnosticSession())
+            throw AppleCatalogTokenMissingException()
+        }
         AppleDeviceTransport(json.optString("accountId"), json.optString("storefront"),
             developerToken,
-            json.optString("musicUserToken"),
+            appleTransportToken(json.opt("musicUserToken") as? String).orEmpty(),
             session.epoch, session.generation, session.revision).also {
             // Catalogue requests use the developer token; the media-user-token is only
             // needed for subscriber-scoped endpoints and playback licensing.

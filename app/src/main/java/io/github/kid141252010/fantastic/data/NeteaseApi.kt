@@ -1,8 +1,6 @@
 package io.github.kid141252010.fantastic.data
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -202,13 +200,8 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         throw IOException(BackendText.neteaseResponseInvalid, e)
     }
 
-    private suspend fun request(path: String, server: String = prefs.baseUrl): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(server.trimEnd('/') + path).get().build()
-        api.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body?.string().orEmpty()
-        }
-    }
+    private suspend fun request(path: String, server: String = prefs.baseUrl): String =
+        api.client.responseText(Request.Builder().url(server.trimEnd('/') + path).get().build())
 
     internal fun validateCdnUrl(value: String) {
         val uri = try {

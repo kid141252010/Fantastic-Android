@@ -1,7 +1,5 @@
 package io.github.kid141252010.fantastic.data
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.booleanOrNull
@@ -116,13 +114,10 @@ class QqApi(private val api: FantasticApi) {
 
     private suspend fun getJson(path: String): JsonObject = getJson(Request.Builder().url(api.url(path)).build())
 
-    private suspend fun getJson(request: Request): JsonObject = withContext(Dispatchers.IO) {
-        api.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
-            if (body.isBlank()) throw IOException(BackendText.qqHttpResponseEmpty(response.code))
-            json.parseToJsonElement(body) as? JsonObject ?: throw InvalidJsonObject()
-        }
+    private suspend fun getJson(request: Request): JsonObject {
+        val body = api.client.responseText(request)
+        if (body.isBlank()) throw IOException(BackendText.qqHttpResponseEmpty(200))
+        return json.parseToJsonElement(body) as? JsonObject ?: throw InvalidJsonObject()
     }
 
     private class InvalidJsonObject : IOException(BackendText.qqResponseInvalid)

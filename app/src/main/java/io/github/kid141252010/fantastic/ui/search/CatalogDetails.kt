@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import io.github.kid141252010.fantastic.data.providerRequest
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -1316,15 +1317,19 @@ private class DetailRepository(private val app: FantasticApp, private val target
     private var resourceCountry: String? = storefront.normalizedAppleCountry()
     private var parentAlbum: AppleCatalogResource? = null
 
-    suspend fun load(): DetailPage {
+    suspend fun load(): DetailPage = providerRequest(chain = 4, source = target.source.ordinal + 1) {
         if (target.id.isBlank()) throw DetailUnavailable(AppText.get(R.string.catalog_missing_resource_id))
-        return when (target.source) {
+        when (target.source) {
             Source.Apple -> apple()
             Source.Netease, Source.QQ -> adapter()
         }
     }
 
-    suspend fun more(cursor: DetailCursor): DetailSection = when (cursor) {
+    suspend fun more(cursor: DetailCursor): DetailSection = providerRequest(chain = 4, source = target.source.ordinal + 1) {
+        moreSource(cursor)
+    }
+
+    private suspend fun moreSource(cursor: DetailCursor): DetailSection = when (cursor) {
         is DetailCursor.Apple -> {
             if (cursor.next in cursor.visited) throw DetailUnavailable(AppText.get(R.string.catalog_repeated_page))
             val response = if (cursor.tracks) app.apple.trackPage(cursor.next) else app.apple.page(cursor.next)

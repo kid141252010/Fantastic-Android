@@ -1,11 +1,9 @@
 package io.github.kid141252010.fantastic.data
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
@@ -14,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -40,29 +39,34 @@ class FantasticApi(private val prefs: Prefs) {
     fun url(path: String) = prefs.baseUrl + path
 
     private suspend fun <T> get(path: String, de: DeserializationStrategy<T>): T =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(url(path)).build()
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                val body = r.body?.string().orEmpty()
-                if (body.isBlank()) throw IOException(BackendText.httpEmpty(r.code))
-                json.decodeFromString(de, body)
-            }
-        }
+        json.decodeFromString(de, client.responseText(Request.Builder().url(url(path)).build()).ifBlank {
+            throw IOException(BackendText.responseEmpty)
+        })
 
     suspend fun qqSearch(query: String): List<Track> =
         get("/qq/search?type=song&q=${enc(query)}", QqSearch.serializer()).songs.map { it.toTrack() }
 
     /** QQ 歌词候选（QRC / LRC 等，均已转成 TTML），保留原始请求地址供注释补充请求使用。 */
-    internal suspend fun qqLyrics(mid: String): QqLyricsDocument = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
-        client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            val payload = r.body?.string().orEmpty().ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
-            QqLyricsDocument(req.url, payload)
-        }
+    internal suspend fun qqLyrics(mid: String): QqLyricsDocument {
+        val request = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
+        val payload = client.responseText(request).ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
+        return QqLyricsDocument(request.url, payload)
     }
 
+    /** Fantastic server's primary Apple lyric source; returns TTML or null when unavailable. */
+    internal suspend fun appleLyrics(id: String, language: String?, script: String?): String? {
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
+        val builder = prefs.baseUrl.trimEnd('/').toHttpUrl().newBuilder().addPathSegments("lyrics/$id")
+        language?.takeIf(String::isNotBlank)?.let { builder.addQueryParameter("language", it) }
+        script?.takeIf(String::isNotBlank)?.let { builder.addQueryParameter("script", it) }
+        val request = Request.Builder().url(builder.build())
+            .header("Accept", "application/ttml+xml, text/plain;q=0.9, */*;q=0.1").build()
+        return try {
+            client.responseText(request).takeIf(String::isNotBlank)
+        } catch (error: ProviderHttpException) {
+            if (error.statusCode == 404 || error.statusCode == 204) null else throw error
+        }
+    }
     internal suspend fun qqQrcAnnotations(
         document: QqLyricsDocument,
         rawRoma: Boolean,

@@ -229,7 +229,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                 }
                 result.loaded = true
             } else if (selectedKind == null && !appleTopResults) {
-                val grouped = search.searchAll(source, term, requestStorefront)
+                val grouped = search.searchAll(source, term, requestStorefront) { partial ->
+                    result.groups = partial.groups
+                    result.failures = partial.failures
+                }
                 result.groups = grouped.groups
                 result.failures = grouped.failures
                 result.loaded = true

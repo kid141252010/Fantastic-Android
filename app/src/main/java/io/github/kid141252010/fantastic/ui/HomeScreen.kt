@@ -58,8 +58,9 @@ import io.github.kid141252010.fantastic.data.ProviderRecommendations
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
+import io.github.kid141252010.fantastic.data.providerRequest
 
 @Composable
 internal fun HomeScreen(
@@ -71,6 +72,7 @@ internal fun HomeScreen(
     val summaries by app.providerAccounts.summaries.collectAsStateWithLifecycle()
     val owners = remember(summaries) { summaries.mapValues { it.value.sessionId } }
     var recommendations by remember(owners) { mutableStateOf(ProviderRecommendations()) }
+    var providerFeeds by remember(owners) { mutableStateOf(emptyMap<MusicProvider, ProviderRecommendations>()) }
     var selected by remember(owners, rootNavigationRequest) { mutableStateOf<PersonalizedPlaylist?>(null) }
     var loading by remember(owners) { mutableStateOf(false) }
     var failed by remember(owners) { mutableStateOf(false) }
@@ -80,26 +82,29 @@ internal fun HomeScreen(
         loading = true
         failed = false
         try {
-            val results = coroutineScope {
-                owners.keys.map { provider ->
-                    async {
-                        try { app.providerClient(provider).recommendations()
-                        } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) { null }
+            val feeds = providerFeeds.toMutableMap()
+            coroutineScope {
+                owners.keys.forEach { provider -> launch {
+                    val feed = try {
+                        providerRequest(chain = 3, source = provider.ordinal + 2) { app.providerClient(provider).recommendations() }
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (_: Exception) { null }
+                    if (feed == null) failed = true else {
+                        feeds[provider] = feed
+                        providerFeeds = feeds.toMap()
+                        val ranked = owners.keys.mapNotNull { feeds[it] }
+                        // Publish each completed source without waiting for a slow or failed peer.
+                        recommendations = ProviderRecommendations(
+                            songs = (0 until (ranked.maxOfOrNull { it.songs.size } ?: 0)).flatMap { index ->
+                                ranked.mapNotNull { it.songs.getOrNull(index) }
+                            }.distinctBy { it.source to it.id },
+                            playlists = (0 until (ranked.maxOfOrNull { it.playlists.size } ?: 0)).flatMap { index ->
+                                ranked.mapNotNull { it.playlists.getOrNull(index) }
+                            }.distinctBy { it.provider to it.id },
+                        )
                     }
-                }.map { it.await() }
+                } }
             }
-            failed = results.any { it == null }
-            val feeds = results.filterNotNull()
-            // Round-robin preserves each provider's ranking without separate platform shelves.
-            recommendations = ProviderRecommendations(
-                songs = (0 until (feeds.maxOfOrNull { it.songs.size } ?: 0)).flatMap { index ->
-                    feeds.mapNotNull { it.songs.getOrNull(index) }
-                }.distinctBy { it.source to it.id },
-                playlists = (0 until (feeds.maxOfOrNull { it.playlists.size } ?: 0)).flatMap { index ->
-                    feeds.mapNotNull { it.playlists.getOrNull(index) }
-                }.distinctBy { it.provider to it.id },
-            )
         } finally { loading = false }
     }
     val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
@@ -117,7 +122,7 @@ internal fun HomeScreen(
         // Replace the previous success before the request so stale cards cannot survive a failure.
         appleFeed = AppleHomeState.Loading
         try {
-            val hits = app.apple.homeRecommendations(storefront)
+            val hits = providerRequest(chain = 3, source = 1) { app.apple.homeRecommendations(storefront) }
             appleFeed = AppleHomeState.Ready(hits)
             AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(httpStatus = 200, successCount = hits.size))
         } catch (cancelled: CancellationException) {
@@ -296,7 +301,9 @@ private fun RecommendationPlaylist(app: FantasticApp, playlist: PersonalizedPlay
         error = false
         tracks = emptyList()
         try {
-            tracks = app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+            tracks = providerRequest(chain = 4, source = playlist.provider.ordinal + 2) {
+                app.providerClient(playlist.provider).playlistTracks(playlist.id, accountId)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

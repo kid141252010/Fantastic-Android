@@ -139,17 +139,131 @@ class AppleCatalogApi internal constructor(
         require(!path.contains('#') && !route.contains("..") && ROUTE.matches(route)) {
             BackendText.appleCatalogPathInvalid
         }
+        val policy = queryPolicy(route)
         val builder = APPLE_CATALOG_BASE.newBuilder().encodedPath(route)
+        // Opaque next URLs are untrusted: keep one legal value per key, never their credentials.
         parsed.queryParameterNames.forEach { key ->
-            if (key == "platform") return@forEach
-            if (builder.build().queryParameter(key) == null) parsed.queryParameterValues(key).forEach { builder.addQueryParameter(key, it) }
+            parsed.queryParameterValues(key).firstNotNullOfOrNull { value -> queryValue(key, value, policy) }
+                ?.let { builder.setQueryParameter(key, it) }
         }
         params.forEach { (key, value) ->
-            if (key == "platform") return@forEach
-            if (value.isNotEmpty()) builder.setQueryParameter(key, value)
+            require(key in policy) { BackendText.appleCatalogPathInvalid }
+            if (value.isNotEmpty()) {
+                val allowed = queryValue(key, value, policy)
+                require(allowed != null) { BackendText.appleCatalogPathInvalid }
+                builder.setQueryParameter(key, allowed)
+            }
         }
-        language?.takeIf { it.isNotBlank() }?.let { builder.setQueryParameter("l", it) }
+        language?.takeIf(String::isNotBlank)?.let {
+            require(isValidAppleLyricsTag(it) && "l" in policy) { BackendText.appleCatalogPathInvalid }
+            builder.setQueryParameter("l", it)
+        }
         return builder.build()
+    }
+
+    /** Keys and comma-separated values are scoped to the actual endpoint, including next URLs. */
+    private fun queryPolicy(route: String): Map<String, String> {
+        if (route == "/v1/me/recommendations") return emptyMap()
+        if (route == "/v1/storefronts") return PAGINATION_PARAMS - "with" - "l"
+        val parts = route.split('/')
+        if (parts[2] == "recommendations") return CATEGORY_PARAMS + ("l" to "")
+        if (parts[2] == "editorial") {
+            val defaults = when (parts[4]) {
+                "groupings" -> GROUPING_PARAMS
+                "rooms" -> ROOM_PARAMS
+                "multirooms" -> MULTIROOM_PARAMS
+                else -> throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
+            }
+            return when {
+                parts.size == 5 && parts[4] == "groupings" -> defaults + mapOf("name" to "music,radio", "l" to "")
+                parts.size == 6 -> defaults + mapOf("include[groupings]" to "curator", "l" to "")
+                parts.size == 7 && parts[6] in setOf("contents", "children") ->
+                    defaults + TRACK_PARAMS + PAGINATION_PARAMS + mapOf("include[songs]" to "artists", "relate[songs]" to "albums")
+                else -> throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
+            }
+        }
+        if (parts.size == 4) return CURATOR_PARAMS + mapOf("ids[curators]" to "", "ids[apple-curators]" to "", "l" to "")
+        return when (parts[4]) {
+            "search" -> when {
+                parts.size == 5 -> SEARCH_PAGE_PARAMS + mapOf("term" to "", "types" to SEARCH_TYPES.joinToString(",") { it.route },
+                    "groups" to "top", "offset" to "", "l" to "")
+                parts.size == 6 && parts[5] == "suggestions" -> SUGGESTION_PARAMS + mapOf("term" to "", "l" to "")
+                else -> throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
+            }
+            "charts" -> {
+                require(parts.size == 5) { BackendText.appleCatalogPathInvalid }
+                CHART_PARAMS + PAGINATION_PARAMS - "with" + mapOf("with" to CHART_PARAMS.getValue("with"), "genre" to "")
+            }
+            "genres" -> {
+                require(parts.size == 5) { BackendText.appleCatalogPathInvalid }
+                PAGINATION_PARAMS - "with"
+            }
+            else -> {
+                val type = Entity.entries.firstOrNull { it.route == parts[4] }
+                val defaults = when (type) {
+                    Entity.Song -> SONG_PARAMS + ("extend[role-categories]" to "titleInTitleCase,title")
+                    Entity.Album -> ALBUM_PARAMS + ("include" to "tracks,artists,record-labels")
+                    null -> {
+                        require(parts[4] in setOf("curators", "apple-curators")) { BackendText.appleCatalogPathInvalid }
+                        CURATOR_PARAMS
+                    }
+                    else -> entityParams(type)
+                }
+                when {
+                    parts.size == 7 && type == Entity.Song && parts[6] == "syllable-lyrics" -> mapOf("l" to "")
+                    parts.size == 5 -> defaults + mapOf("ids" to "", "l" to "")
+                    parts.size == 6 -> defaults + ("l" to "")
+                    else -> {
+                        val child = when {
+                            parts.size == 8 && parts[6] == "view" -> {
+                                require(parts[7] in defaults["views"].orEmpty().split(',')) { BackendText.appleCatalogPathInvalid }
+                                parts[7]
+                            }
+                            parts.size == 7 -> {
+                                val relationships = when (type) {
+                                    Entity.Artist -> "albums,playlists,music-videos,songs"
+                                    else -> defaults["include"].orEmpty()
+                                }
+                                require(parts[6] in relationships.split(',')) { BackendText.appleCatalogPathInvalid }
+                                parts[6]
+                            }
+                            else -> throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
+                        }
+                        val childParams = when (child) {
+                            "tracks", "songs", "top-songs" -> TRACK_PARAMS + mapOf(
+                                "extend" to "extendedAssetUrls", "include[songs]" to "artists", "relate[songs]" to "albums")
+                            "albums", "full-albums", "latest-release", "singles", "appears-on-albums", "featured-albums",
+                            "compilation-albums", "featured-on-albums", "live-albums", "featured-release", "other-versions",
+                            "more-by-artist", "you-might-also-like" -> mapOf("include" to "artists", "fields[artists]" to "name,url,artwork")
+                            else -> emptyMap()
+                        }
+                        childParams + PAGINATION_PARAMS
+                    }
+                }
+            }
+        }
+    }
+
+    private fun queryValue(key: String, value: String?, policy: Map<String, String>): String? {
+        val allowed = policy[key] ?: return null
+        if (value.isNullOrBlank()) return null
+        return when {
+            key == "limit" || key.startsWith("limit[") -> value.toIntOrNull()?.takeIf { it > 0 }
+                ?.coerceAtMost(SEARCH_LIMIT)?.toString()
+            key == "offset" -> value.toLongOrNull()?.takeIf { it >= 0 }?.toString()
+            key == "l" -> value.takeIf(::isValidAppleLyricsTag)
+            key == "genre" -> value.takeIf { it.all { char -> char in '0'..'9' } }
+            key == "ids" || key.startsWith("ids[") -> value.takeIf { ids -> ids.split(',').all { id ->
+                id.isNotEmpty() && !id.contains("..") && id.all { it.isLetterOrDigit() && it.code < 128 || it in "-_." }
+            } }
+            key == "term" -> value
+            else -> {
+                val values = value.split(',')
+                val whitelist = allowed.split(',')
+                if (values.all { it in whitelist }) value
+                else values.filter { it in whitelist }.joinToString(",").takeIf(String::isNotEmpty)
+            }
+        }
     }
 
 
@@ -164,7 +278,7 @@ class AppleCatalogApi internal constructor(
     ): AppleSearchResult {
         require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
         require(types.isNotEmpty() && limit in 1..SEARCH_LIMIT)
-        return withSearchAccount(storefront) { transport, country ->
+        return withSearchAccount(route = 2, storefrontOverride = storefront) { transport, country ->
             val url = searchUrl("${catalog(country)}/search", SEARCH_PAGE_PARAMS + mapOf(
                 "term" to term, "types" to types.joinToString(",") { it.route }, "limit" to limit.toString(),
             ), language, country)
@@ -174,7 +288,7 @@ class AppleCatalogApi internal constructor(
 
     /** Search next URLs omit essential parameters; upstream search-results.mjs restores these too. */
     suspend fun searchPage(next: String, storefront: String, language: String? = null): AppleSearchResult =
-        withSearchAccount(storefront) { transport, country ->
+        withSearchAccount(route = 2, storefrontOverride = storefront) { transport, country ->
             searchResult(requestSearch(searchUrl(next, SEARCH_PAGE_PARAMS, language, country), transport))
         }
 
@@ -195,7 +309,7 @@ class AppleCatalogApi internal constructor(
             put("limit", limit.toString())
             if (next == null) put("offset", offset.toString())
         }
-        return withSearchAccount(storefront) { transport, country ->
+        return withSearchAccount(route = 1, storefrontOverride = storefront) { transport, country ->
             val url = searchUrl(next ?: "${catalog(country)}/search", params, language, country)
             searchResult(requestSearch(url, transport))
         }
@@ -207,7 +321,7 @@ class AppleCatalogApi internal constructor(
         language: String? = null,
     ): List<AppleSearchSuggestion> {
         require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
-        return withSearchAccount(storefront) { transport, country ->
+        return withSearchAccount(route = 3, storefrontOverride = storefront) { transport, country ->
             val url = searchUrl("${catalog(country)}/search/suggestions", SUGGESTION_PARAMS + ("term" to term), language, country)
             val response = requestSearch(url, transport)
             (response.results["suggestions"] as? JsonArray).orEmpty().map {
@@ -288,13 +402,12 @@ class AppleCatalogApi internal constructor(
         return request("${catalog(storefront)}/${type.route}", entityParams(type) + params + ("ids" to ids.joinToString(",")), language)
     }
 
-    /** Follow an opaque catalogue/editorial next URL through this server, not its own origin. */
+    /** Follow an opaque next URL only through the same endpoint-specific query policy. */
     suspend fun page(
         next: String,
         language: String? = null,
         params: Map<String, String> = emptyMap(),
-    ): AppleCatalogResponse = request(next, PAGE_PARAMS + params, language)
-
+    ): AppleCatalogResponse = request(next, params, language)
     /** Track pagination for either album or playlist relationships. Does not fetch all pages eagerly. */
     suspend fun trackPage(next: String, language: String? = null): AppleCatalogResponse =
         page(next, language, TRACK_PARAMS + ("extend" to "extendedAssetUrls"))
@@ -334,25 +447,20 @@ class AppleCatalogApi internal constructor(
     /** Includes cityCharts and dailyGlobalTopCharts in results, without flattening away chart metadata. */
     suspend fun charts(
         genre: String = "34",
-        limit: Int = 50,
+        limit: Int = SEARCH_LIMIT,
         storefront: String = prefs.storefront,
         language: String? = null,
     ): AppleCatalogResponse {
-        require(limit > 0)
+        require(limit in 1..SEARCH_LIMIT)
         return request("${catalog(storefront)}/charts", CHART_PARAMS + mapOf("genre" to genre, "limit" to limit.toString()), language)
     }
 
     suspend fun genres(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
         request("${catalog(storefront)}/genres", language = language)
 
-    /** Search landing shelves include activities, apple-curators and editorial-items. */
+    /** Search landing shelves exclude resource types requiring another catalogue permission. */
     suspend fun categories(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
-        request("/v1/recommendations/${country(storefront)}", mapOf(
-            "name" to "search-landing", "omit[resource]" to "autos",
-            "extend" to "editorialArtwork", "art[url]" to "c,f",
-            "types" to "activities,apple-curators,editorial-items",
-        ), language)
-
+        request("/v1/recommendations/${country(storefront)}", CATEGORY_PARAMS, language)
     /**
      * Personal recommendations for the signed-in Apple Music account.
      *
@@ -419,29 +527,6 @@ class AppleCatalogApi internal constructor(
         return preferred?.takeIf { it in info.supportedLanguageTags } ?: info.defaultLanguageTag
     }
 
-    /** Raw TTML; null only when the selected provider reports no lyrics. */
-    suspend fun songTtml(
-        id: String,
-        options: AppleLyricsOptions,
-        storefront: String = prefs.storefront,
-        expectedIdentity: String? = null,
-    ): String? {
-        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
-        require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
-            BackendText.appleLyricsTagsInvalid
-        }
-        val source = captureSource(expectedIdentity = expectedIdentity)
-        val url = APPLE_CATALOG_BASE.newBuilder()
-            .addPathSegments("v1/catalog/${country(storefront)}/songs/${segment(id)}/syllable-lyrics")
-            .addQueryParameter("l", options.language)
-            .build()
-        val response = fetchApple(url, source)
-        ensureSource(source)
-        if (response.code == 404) return null
-        if (response.code !in 200..299) throw httpFailure(response)
-        if (response.body.isBlank()) throw IOException(BackendText.responseEmpty)
-        return parseAppleSyllableTtml(response.body)
-    }
 
     private suspend fun fetchApple(url: HttpUrl, source: RequestSource): HttpBody {
         ensureSource(source)
@@ -452,19 +537,30 @@ class AppleCatalogApi internal constructor(
         return HttpBody(reply.code, reply.body, reply.retryAfter)
     }
 
-    private fun parseAppleSyllableTtml(body: String): String? {
-        val root = try {
-            json.parseToJsonElement(body) as? JsonObject
-        } catch (error: SerializationException) {
-            throw IOException(BackendText.catalogJsonInvalid, error)
-        } ?: throw IOException(BackendText.catalogNotObject)
-        val data = root["data"] as? JsonArray ?: return null
-        for (item in data) {
-            val attributes = (item as? JsonObject)?.get("attributes") as? JsonObject ?: continue
-            attributes.nonBlankString("ttml")?.let { return it }
+    /** Official TTML participates alongside other backup sources; only the language query is sent. */
+    suspend fun songTtml(
+        id: String,
+        options: AppleLyricsOptions,
+        storefront: String = prefs.storefront,
+        expectedIdentity: String? = null,
+    ): String? {
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
+        require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
+            BackendText.appleLyricsTagsInvalid
         }
-        return null
+        val source = captureSource(expectedIdentity)
+        val url = requestUrl("${catalog(storefront)}/songs/${segment(id)}/syllable-lyrics", emptyMap(), options.language)
+        val response = fetchApple(url, source)
+        ensureSource(source)
+        if (response.code == 404 || response.code == 204) return null
+        if (response.code !in 200..299) throw httpFailure(response)
+        val body = json.parseToJsonElement(response.body) as? JsonObject
+            ?: throw IOException(BackendText.catalogNotObject)
+        return (body["data"] as? JsonArray)?.firstNotNullOfOrNull { item ->
+            ((item as? JsonObject)?.get("attributes") as? JsonObject)?.nonBlankString("ttml")
+        }
     }
+
 
     suspend fun playerMotionArtwork(track: Track): AppleMotionArtwork? {
         if (track.source != Source.Apple) return null
@@ -632,13 +728,7 @@ class AppleCatalogApi internal constructor(
             (route == searchPath || route == "$searchPath/suggestions")) {
             BackendText.appleCatalogPathInvalid
         }
-        val builder = APPLE_CATALOG_BASE.newBuilder().encodedPath(route)
-        parsed.queryParameterNames.forEach { key ->
-            if (key != "platform") parsed.queryParameterValues(key).forEach { builder.addQueryParameter(key, it) }
-        }
-        params.forEach { (key, value) -> if (key != "platform" && value.isNotEmpty()) builder.setQueryParameter(key, value) }
-        language?.takeIf { it.isNotBlank() }?.let { builder.setQueryParameter("l", it) }
-        return builder.build()
+        return requestUrl(path, params, language)
     }
 
     private suspend fun requestSearch(url: HttpUrl, transport: AppleDeviceTransport): AppleCatalogResponse {
@@ -655,21 +745,24 @@ class AppleCatalogApi internal constructor(
         transport: AppleDeviceTransport,
         musicUserToken: String? = null,
     ): JsonObject {
-        val route = when {
-            url.encodedPath == "/v1/me/storefront" -> 4
-            url.encodedPath.endsWith("/suggestions") -> 3
-            url.queryParameter("groups") == "top" -> 1
-            else -> 2
-        }
+        val route = appleCatalogRoute(url)
+        val session = accountRuntime.catalogDiagnosticSession()
         val limit = url.queryParameter("limit")?.toIntOrNull() ?: 0
+        if (appleTransportToken(transport.developerToken) == null) {
+            PlaybackDebugDiagnostics.appleCatalog(route, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT,
+                limit = limit, session = session)
+            throw AppleCatalogTokenMissingException()
+        }
         var attempt = 0
         while (true) {
             accountRuntime.requireCurrent(transport)
-            PlaybackDebugDiagnostics.appleCatalog(route, step = 4, limit = limit)
+            PlaybackDebugDiagnostics.appleCatalog(route, step = 4, limit = limit, session = session)
             val response = try {
                 fetch(url, accountClient, transport.developerToken, musicUserToken)
+            } catch (error: AppleCatalogTokenMissingException) {
+                throw error
             } catch (error: IOException) {
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 8, limit = limit)
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 8, limit = limit, session = session)
                 accountRuntime.requireCurrent(transport)
                 if (attempt >= 3) throw error
                 delay(500L shl attempt++)
@@ -677,8 +770,11 @@ class AppleCatalogApi internal constructor(
             }
             accountRuntime.requireCurrent(transport)
             if (BuildConfig.DEBUG) {
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 5, httpStatus = response.code,
-                    appleCode = if (response.code in 200..299) 0 else appleCatalogErrorCode(response.body), limit = limit)
+                PlaybackDebugDiagnostics.appleCatalog(route,
+                    step = if (response.code in 200..299) 5 else PlaybackDebugDiagnostics.APPLE_STEP_REQUEST_REJECTED,
+                    httpStatus = response.code,
+                    appleCode = if (response.code in 200..299) 0 else appleCatalogErrorCode(response.body),
+                    limit = limit, session = session)
             }
             if (url.encodedPath.startsWith("/v1/me/") && (response.code == 401 || response.code == 403))
                 accountRuntime.rejectAccountToken(transport, response.code)
@@ -691,13 +787,13 @@ class AppleCatalogApi internal constructor(
             try {
                 val body = json.parseToJsonElement(response.body) as? JsonObject
                     ?: throw IOException(BackendText.catalogNotObject)
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 6, httpStatus = response.code, limit = limit)
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 6, httpStatus = response.code, limit = limit, session = session)
                 return body
             } catch (error: SerializationException) {
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit)
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit, session = session)
                 if (attempt >= 3) throw IOException(BackendText.catalogJsonInvalid, error)
             } catch (error: IOException) {
-                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit)
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit, session = session)
                 if (attempt >= 3) throw error
             }
             delay(500L shl attempt++)
@@ -713,6 +809,9 @@ class AppleCatalogApi internal constructor(
             val response = try {
                 fetchApple(url, source)
             } catch (error: AppleAccountTokenMissingException) {
+                ensureSource(source)
+                throw error
+            } catch (error: AppleCatalogTokenMissingException) {
                 ensureSource(source)
                 throw error
             } catch (error: IOException) {
@@ -755,7 +854,7 @@ class AppleCatalogApi internal constructor(
         } catch (_: SerializationException) {
             null
         }
-        return AppleCatalogHttpException(response.code, message)
+        return AppleCatalogHttpException(response.code, message, appleCatalogErrorCode(response.body))
     }
 
     private data class HttpBody(val code: Int, val body: String, val retryAfter: String?)
@@ -788,18 +887,19 @@ class AppleCatalogApi internal constructor(
 
     /** The transport is session-bound and obtains its token only through AppleDeveloperToken. */
     private suspend fun <T> withSearchAccount(
+        route: Int,
         storefrontOverride: String? = null,
         block: suspend (AppleDeviceTransport, String) -> T,
     ): T {
-        PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 1)
+        PlaybackDebugDiagnostics.appleCatalog(route, step = 1, session = accountRuntime.catalogDiagnosticSession())
         val consumer = "catalog-search:${UUID.randomUUID()}"
         accountRuntime.retainLease(consumer)
         try {
-            val transport = accountRuntime.transport()
-            PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 2)
+            val transport = accountRuntime.transport(catalogRoute = route)
+            PlaybackDebugDiagnostics.appleCatalog(route, step = 2, session = accountRuntime.catalogDiagnosticSession())
             val storefront = storefrontOverride?.let(::country) ?: accountStorefront(transport)
             accountRuntime.requireCurrent(transport)
-            PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 3)
+            PlaybackDebugDiagnostics.appleCatalog(route, step = 3, session = accountRuntime.catalogDiagnosticSession())
             return block(transport, storefront).also { accountRuntime.requireCurrent(transport) }
         } finally {
             accountRuntime.releaseLease(consumer)
@@ -811,7 +911,11 @@ class AppleCatalogApi internal constructor(
         if (!NUMERIC_STOREFRONT.matches(transport.storefront)) {
             throw IOException(BackendText.appleAccountStorefrontMissing)
         }
-        if (transport.musicUserToken.isBlank()) throw IOException(BackendText.appleAccountTokenMissing)
+        if (transport.musicUserToken.isBlank()) {
+            PlaybackDebugDiagnostics.appleCatalog(route = 4, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT,
+                session = accountRuntime.catalogDiagnosticSession())
+            throw AppleAccountTokenMissingException()
+        }
         val key = AccountStorefrontKey(transport.accountId, transport.storefront, transport.runtimeEpoch,
             transport.sessionGeneration, transport.requestRevision)
         return accountStorefrontMutex.withLock {
@@ -828,7 +932,7 @@ class AppleCatalogApi internal constructor(
         }
     }
 
-    internal suspend fun accountSearchStorefront(): String = withSearchAccount { _, storefront -> storefront }
+    internal suspend fun accountSearchStorefront(): String = withSearchAccount(route = 4) { _, storefront -> storefront }
     private fun catalog(storefront: String) = "/v1/catalog/${country(storefront)}"
 
     private fun country(value: String): String {
@@ -871,11 +975,11 @@ class AppleCatalogApi internal constructor(
             "limit" to SEARCH_LIMIT.toString(), "with" to "serverBubbles", "omit[resource]" to "autos",
             "include[songs]" to "artists", "relate[songs]" to "albums",
         )
-        private val PAGE_PARAMS = mapOf("art[url]" to "c,f", "extend" to "editorialArtwork,plainEditorialNotes", "omit[resource:artists]" to "autos")
+        private val PAGINATION_PARAMS = mapOf("limit" to SEARCH_LIMIT.toString(), "offset" to "", "with" to "attributes", "l" to "")
         private val TRACK_PARAMS = mapOf(
             "include[songs]" to "artists", "include[music-videos]" to "artists",
             "fields[artists]" to "name,artwork,url",
-            "fields[songs]" to "name,artistName,curatorName,composerName,artwork,playParams,contentRating,albumName,albumArtistName,discNumber,trackNumber,url,durationInMillis,audioTraits,extendedAssetUrls",
+            "fields[songs]" to "name,artistName,curatorName,composerName,artwork,playParams,contentRating,albumName,albumArtistName,discNumber,trackNumber,url,durationInMillis,extendedAssetUrls",
             "fields[albums]" to "name,artwork,playParams,url",
         )
         private val SONG_PARAMS = mapOf(
@@ -883,7 +987,7 @@ class AppleCatalogApi internal constructor(
             "fields[artists]" to "name,url,artwork", "extend" to "extendedAssetUrls",
         )
         private val ALBUM_PARAMS = TRACK_PARAMS + mapOf(
-            "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount,genreNames,releaseDate,recordLabel,copyright,editorialNotes,audioTraits,contentRating",
+            "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount,genreNames,releaseDate,recordLabel,copyright,editorialNotes,contentRating",
             "extend" to "offers,editorialArtwork,editorialVideo,extendedAssetUrls",
             "art[url]" to "f", "include" to "record-labels,artists", "meta[albums:tracks]" to "popularity",
             "include[songs]" to "artists,composers,albums", "include[music-videos]" to "artists",
@@ -893,24 +997,28 @@ class AppleCatalogApi internal constructor(
         )
         private val ARTIST_PARAMS = mapOf(
             "art[url]" to "c,f",
-            "extend" to "artistBio,isGroup,origin,bornOrFormed,editorialArtwork,editorialVideo,extendedAssetUrls,hero,plainEditorialNotes",
+            "extend" to "artistBio,isGroup,origin,bornOrFormed,editorialVideo,extendedAssetUrls,plainEditorialNotes",
             "include" to "record-labels,artists", "include[songs]" to "artists,albums",
             "extend[playlists]" to "trackCount", "include[music-videos]" to "artists",
             "meta[albums:tracks]" to "popularity", "limit[artists:top-songs]" to "24", "omit[resource]" to "autos",
             "views" to "appears-on-albums,compilation-albums,featured-albums,featured-on-albums,featured-release,full-albums,latest-release,live-albums,more-to-see,playlists,similar-artists,singles,music-videos,top-songs",
         )
         private val PLAYLIST_PARAMS = TRACK_PARAMS + mapOf(
-            "extend" to "offers,editorialArtwork,editorialVideo,trackCount", "art[url]" to "f",
-            "include" to "tracks,curator", "omit[resource]" to "autos", "limit[tracks]" to "300",
+            "extend" to "offers,editorialVideo", "art[url]" to "f",
+            "include" to "tracks,curator", "omit[resource]" to "autos", "limit[tracks]" to SEARCH_LIMIT.toString(),
             "fields[curators]" to "name,url", "fields[apple-curators]" to "name,url",
             "limit[view.more-by-curator]" to "15", "limit[view.featured-artists]" to "15", "views" to "more-by-curator,featured-artists",
         )
         private val SUGGESTION_PARAMS = mapOf(
             "kinds" to "terms,topResults",
-            "types" to "activities,artists,albums,editorial-items,music-movies,music-videos,playlists,record-labels,songs,stations,tv-episodes",
+            "types" to "activities,artists,albums,music-videos,playlists,record-labels,songs,stations",
             "fields[albums]" to "artistName,artwork,contentRating,name,playParams,url", "fields[artists]" to "url,name,artwork",
             "limit[results:terms]" to "5", "limit[results:topResults]" to "10", "omit[resource]" to "autos",
             "art[url]" to "c,f", "with" to "naturalLanguage",
+        )
+        private val CATEGORY_PARAMS = mapOf(
+            "name" to "search-landing", "omit[resource]" to "autos",
+            "extend" to "editorialArtwork", "art[url]" to "c,f", "types" to "activities,apple-curators",
         )
         private val GROUPING_PARAMS = mapOf(
             "omit[resource:artists]" to "autos", "relate[songs]" to "albums",
@@ -1157,7 +1265,7 @@ data class AppleLyricsOptions(val language: String = "zh-Hans-CN", val script: S
 internal fun isValidAppleLyricsTag(tag: String): Boolean = tag.length in 1..35 &&
     tag.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
 
-class AppleCatalogHttpException(val statusCode: Int, val serverMessage: String? = null) : IOException(
+class AppleCatalogHttpException(val statusCode: Int, val serverMessage: String? = null, val appleErrorCode: Int = 0) : IOException(
     if (serverMessage.isNullOrBlank()) BackendText.appleHttpCode(statusCode) else BackendText.appleHttpMessage(statusCode, serverMessage),
 )
 

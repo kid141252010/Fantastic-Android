@@ -13,6 +13,18 @@ import java.util.concurrent.TimeUnit
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * The MusicKit developer token catalogue requests carry as `Authorization: Bearer`.
@@ -62,6 +74,7 @@ internal object AppleDeveloperToken {
         private set
     @Volatile var candidates = 0
         private set
+    private val tokenMutex = Mutex()
 
     private val dnsExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "apple-devtoken-dns").apply { isDaemon = true }
@@ -94,10 +107,9 @@ internal object AppleDeveloperToken {
 
     /**
      * The stored token while more than a day remains, otherwise a freshly read one.
-     * Blocking network: call off the main thread.
+     * File cache work stays off the main thread; both token HTTP calls support cancellation.
      */
-    @Synchronized
-    fun ensure(context: Context): String? {
+    suspend fun ensure(context: Context, onMissing: () -> Unit = {}): String? = tokenMutex.withLock {
         stage = STAGE_NONE
         pageHttp = 0
         scriptHttp = 0
@@ -106,13 +118,16 @@ internal object AppleDeveloperToken {
         candidates = 0
         cached(context)?.let {
             stage = STAGE_READY
-            return it
+            return@withLock it
         }
+        onMissing()
         val token = try {
             fetch()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
-        } ?: return null
+        } ?: return@withLock null
         runCatching {
             val file = cacheFile(context)
             val atomic = AtomicFile(file)
@@ -126,11 +141,11 @@ internal object AppleDeveloperToken {
             }
         }
         stage = STAGE_READY
-        return token
+        token
     }
 
     /** Cadence returns whatever the script names; freshness only gates the stored copy. */
-    private fun fetch(): String? {
+    private suspend fun fetch(): String? {
         val page = get(PAGE, "text/html", MAX_PAGE_BYTES, page = true) ?: return null
         pageHttp = page.code
         if (page.code != 200) {
@@ -165,21 +180,39 @@ internal object AppleDeveloperToken {
         val redirect: Boolean,
     )
 
-    private fun get(url: String, accept: String, limit: Int, page: Boolean): Reply? {
+    private suspend fun get(url: String, accept: String, limit: Int, page: Boolean): Reply? {
         val request = Request.Builder().url(url)
             .header("User-Agent", DESKTOP_UA)
             .header("Accept", accept)
             .build()
         return try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (body.length > limit) {
-                    stage = STAGE_BODY
-                    return null
-                }
-                bytes = if (page) body.length else bytes + body.length
-                Reply(response.code, body, response.request.url != request.url)
+            val reply = suspendCancellableCoroutine<Reply> { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, error: IOException) {
+                        if (!continuation.isCancelled) continuation.resumeWithException(error)
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val reply = response.use { Reply(it.code, it.body?.string().orEmpty(), it.request.url != request.url) }
+                            if (!continuation.isCancelled) continuation.resume(reply)
+                        } catch (error: IOException) {
+                            if (!continuation.isCancelled) continuation.resumeWithException(error)
+                        }
+                    }
+                })
             }
+            currentCoroutineContext().ensureActive()
+            if (reply.body.length > limit) {
+                stage = STAGE_BODY
+                null
+            } else {
+                bytes = if (page) reply.body.length else bytes + reply.body.length
+                reply
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             stage = classify(error)
             null

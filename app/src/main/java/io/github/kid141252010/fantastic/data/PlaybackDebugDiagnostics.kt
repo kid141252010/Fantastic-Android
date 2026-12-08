@@ -9,6 +9,11 @@ import java.util.ArrayDeque
 import java.util.Locale
 /** Bounded, in-memory, DEBUG-only playback, login and WebView diagnostics. Never stores URLs or credentials. */
 internal object PlaybackDebugDiagnostics {
+    const val APPLE_STEP_TOKEN_NOT_SENT = 10
+    const val APPLE_STEP_TOKEN_FETCH_FAILED = 11
+    const val APPLE_STEP_REQUEST_REJECTED = 12
+    const val APPLE_SESSION_RESTORED = 1
+    const val APPLE_SESSION_FRESH_LOGIN = 2
 
     enum class Filter { All, Audio, Web }
     private const val MAX_EVENTS = 400
@@ -112,9 +117,16 @@ internal object PlaybackDebugDiagnostics {
 
     /** Fixed numeric catalogue stages only; the shared Debug report never receives a query or credential. */
     @Synchronized
-    fun appleCatalog(route: Int, step: Int, httpStatus: Int = 0, appleCode: Int = 0, limit: Int = 0) {
+    fun appleCatalog(route: Int, step: Int, httpStatus: Int = 0, appleCode: Int = 0, limit: Int = 0, session: Int = 0) {
         if (!BuildConfig.DEBUG) return
-        add("APPLE_CATALOG route=$route step=$step http=$httpStatus apple=$appleCode limit=$limit")
+        add("APPLE_CATALOG route=$route step=$step session=$session http=$httpStatus apple=$appleCode limit=$limit")
+    }
+
+    /** Numeric chain/source/result only: 1 success, 2 absent, 3 failed, 4 timed out, 5 rejected. */
+    @Synchronized
+    fun providerResult(chain: Int, source: Int, result: Int, httpStatus: Int = 0, appleCode: Int = 0) {
+        if (!BuildConfig.DEBUG) return
+        add("PROVIDER chain=$chain source=$source result=$result http=$httpStatus apple=$appleCode")
     }
 
     /** Fixed quality/availability codes only; no song, URL, response body or credential. */
