@@ -17,7 +17,7 @@ internal data class ParsedLyrics(
     val chars: Int,
 )
 
-/** Owns source isolation and the publication barrier between 1412 and every Apple backup. */
+/** Isolates parallel sources and serializes publication: first backup wins until 1412 arrives. */
 internal class LyricsSourceLoader(
     private val timeoutMs: Long,
     private val request: suspend (String) -> ParsedLyrics?,
@@ -28,7 +28,7 @@ internal class LyricsSourceLoader(
             request(source).also { report(source, if (it == null) 2 else 1, null) }
         }
     } catch (timeout: TimeoutCancellationException) {
-        // A source's timeout enables fallback; cancellation of the whole load must not.
+        // Isolate a source timeout, but propagate cancellation of the whole load.
         currentCoroutineContext().ensureActive()
         report(source, 4, null)
         null
@@ -43,31 +43,35 @@ internal class LyricsSourceLoader(
         cached: CachedLyrics?,
         publishCached: (CachedLyrics) -> Unit,
         publishResolved: suspend (ParsedLyrics) -> Unit,
-    ): ParsedLyrics? {
-        // Preserve immediate authoritative-cache display and its existing network refresh.
-        if (cached?.source == "1412") publishCached(cached)
-        val primary = candidate("1412")
-        if (primary != null) {
-            publishResolved(primary)
-            return primary
-        }
-        // A failed refresh never replaces a valid authoritative cache with a backup.
-        if (cached?.source == "1412") return null
+        isCurrent: () -> Boolean = { true },
+    ): ParsedLyrics? = supervisorScope {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return@supervisorScope null
         if (cached != null) publishCached(cached)
-        return parallelBackups()?.also { publishResolved(it) }
-    }
-
-    private suspend fun parallelBackups(): ParsedLyrics? = supervisorScope {
-        val sources = listOf("community", "qq", "ncm", "apple")
+        var authoritative = cached?.source == "1412"
+        var best: ParsedLyrics? = null
+        val sources = listOf("1412", "community", "qq", "ncm", "apple")
         val results = Channel<ParsedLyrics?>(sources.size)
         val jobs = sources.map { source ->
             launch { results.send(candidate(source)) }
         }
         try {
-            repeat(sources.size) { results.receive()?.let { return@supervisorScope it } }
-            null
+            repeat(sources.size) {
+                val resolved = results.receive()
+                currentCoroutineContext().ensureActive()
+                if (!isCurrent()) return@supervisorScope null
+                if (resolved != null && (resolved.source == "1412" || (!authoritative && best == null))) {
+                    best = resolved
+                    authoritative = resolved.source == "1412"
+                    // Only accepted results reach the shared UI/cache callback. Late backups cannot write.
+                    publishResolved(resolved)
+                }
+            }
+            best
         } finally {
             jobs.forEach { it.cancel() }
+            results.cancel()
         }
     }
+
 }

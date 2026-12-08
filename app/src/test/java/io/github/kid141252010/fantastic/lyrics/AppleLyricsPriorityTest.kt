@@ -3,10 +3,14 @@ package io.github.kid141252010.fantastic.lyrics
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,135 +21,190 @@ import org.junit.Test
 
 class AppleLyricsPriorityTest {
     @Test
-    fun valid1412IsTheOnlyRequestedAndPublishedSource() = runBlocking {
+    fun allFiveSourcesStartWithoutWaitingForAnyResult() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val load = Load { gate.await(); null }
+        val job = async { load.run() }
+        load.started.await()
+        assertEquals(SOURCES.toSet(), load.calls.toSet())
+        assertTrue(load.published.isEmpty())
+        assertFalse(job.isCompleted)
+        gate.complete(Unit)
+        assertNull(job.await())
+    }
+
+    @Test
+    fun backupPublishesImmediatelyThen1412OverridesUiAndCache() = runBlocking {
+        val primaryReady = CompletableDeferred<Unit>()
+        val lateBackupReady = CompletableDeferred<Unit>()
         val primary = parsed("1412")
-        val load = Load { source -> if (source == "1412") primary else error("Backup started before failure") }
-
-        assertSame(primary, load.run())
-        assertEquals(listOf("1412"), load.calls)
-        assertEquals(listOf("1412"), load.published)
-        assertEquals(listOf(primary), load.stored)
-        assertEquals(listOf(Diagnostic("1412", 1)), load.diagnostics)
-    }
-
-    @Test
-    fun primaryExceptionStartsIndependentBackupsAndCancelsTheLosers() = runBlocking {
-        assertFallbackCancelsLosers(timeout = false)
-    }
-
-    @Test
-    fun primaryTimeoutStartsIndependentBackupsAndCancelsTheLosers() = runBlocking {
-        assertFallbackCancelsLosers(timeout = true)
-    }
-
-    @Test
-    fun empty1412EnablesBackups() = runBlocking { assertInvalidPrimary("") }
-
-    @Test
-    fun blank1412EnablesBackups() = runBlocking { assertInvalidPrimary(" \n\t") }
-
-    @Test
-    fun nonTtml1412EnablesBackups() = runBlocking { assertInvalidPrimary("<html><body>not lyrics</body></html>") }
-
-    @Test
-    fun malformed1412EnablesBackups() = runBlocking { assertInvalidPrimary("<tt><body><div><p>broken</div>") }
-
-    @Test
-    fun ttmlWithoutLyricsEnablesBackups() = runBlocking { assertInvalidPrimary("<tt><body><div/></body></tt>") }
-
-    @Test
-    fun backupCacheNeverFlashesBeforeAvailable1412() = runBlocking {
-        for (source in listOf("qq", "ncm", "AMLL", "apple")) {
-            val primary = parsed("1412")
-            lateinit var load: Load
-            load = Load { requested ->
-                assertTrue("No backup cache may be visible during 1412", load.published.isEmpty())
-                if (requested == "1412") primary else error("Backup must not start")
-            }
-            assertSame(primary, load.run(CachedLyrics(source, parsed(source).song)))
-            assertEquals(listOf("1412"), load.calls)
-            assertEquals(listOf("1412"), load.published)
-            assertEquals(listOf(primary), load.stored)
-        }
-    }
-
-    @Test
-    fun backupCacheIsPublishedOnlyAfterPrimaryFailureAndCanRefresh() = runBlocking {
-        val events = mutableListOf<String>()
         val backup = parsed("qq")
-        val loader = LyricsSourceLoader(5_000, request = { source ->
-            events += "request:$source"
-            if (source == "1412") null else if (source == "qq") backup else null
-        }, report = { source, result, _ -> events += "result:$source:$result" })
-
-        assertSame(backup, loader.loadApple(CachedLyrics("ncm", parsed("ncm").song),
-            publishCached = { events += "publish:${it.source}" },
-            publishResolved = { events += "publish:${it.source}" }))
-        assertTrue(events.indexOf("result:1412:2") < events.indexOf("publish:ncm"))
-        assertTrue(events.indexOf("publish:ncm") < events.indexOf("request:community"))
-        assertEquals(listOf("publish:ncm", "publish:qq"), events.filter { it.startsWith("publish:") })
-    }
-
-    @Test
-    fun backupTimeoutDoesNotBlockAnotherBackupSuccess() = runBlocking {
-        val timedOut = CompletableDeferred<Unit>()
-        val backup = parsed("ncm")
+        val lateBackup = parsed("apple")
         val load = Load { source ->
             when (source) {
-                "1412" -> null
-                "community" -> try {
-                    withTimeout(1) { awaitCancellation() }
-                } finally {
-                    timedOut.complete(Unit)
-                }
-                "ncm" -> { timedOut.await(); backup }
-                else -> awaitCancellation()
+                "1412" -> { primaryReady.await(); primary }
+                "qq" -> backup
+                "apple" -> { lateBackupReady.await(); lateBackup }
+                else -> null
             }
         }
-
-        assertSame(backup, load.run())
-        assertEquals(listOf("ncm"), load.published)
-        assertTrue(Diagnostic("community", 4) in load.diagnostics)
-        assertTrue(Diagnostic("ncm", 1) in load.diagnostics)
+        val job = async { load.run() }
+        assertEquals("qq", load.nextPublication())
+        assertFalse(job.isCompleted)
+        assertEquals("qq", load.cache?.source)
+        primaryReady.complete(Unit)
+        assertEquals("1412", load.nextPublication())
+        assertEquals("1412", load.cache?.source)
+        lateBackupReady.complete(Unit)
+        assertSame(primary, job.await())
+        assertEquals(listOf("qq", "1412"), load.published)
+        assertEquals(listOf(backup, primary), load.stored)
+        assertSame(primary.song, load.cache?.song)
+        assertTrue(Diagnostic("apple", 1) in load.diagnostics)
     }
 
     @Test
-    fun allSourcesMissingReturnsNoLyricsWithoutAnError() = runBlocking {
-        val load = Load { null }
-
-        assertNull(load.run())
-        assertTrue(load.published.isEmpty())
-        assertEquals(5, load.diagnostics.count { it.result == 2 })
+    fun primaryFirstPreventsEveryLateBackupFromPublishingOrWritingCache() = runBlocking {
+        val backupsReady = CompletableDeferred<Unit>()
+        val primary = parsed("1412")
+        val backup = parsed("apple")
+        val load = Load { source ->
+            if (source == "1412") primary else { backupsReady.await(); backup.copy(source = source) }
+        }
+        val job = async { load.run() }
+        assertEquals("1412", load.nextPublication())
+        load.started.await()
+        backupsReady.complete(Unit)
+        assertSame(primary, job.await())
+        assertEquals(listOf("1412"), load.published)
+        assertEquals(listOf(primary), load.stored)
+        assertEquals("1412", load.cache?.source)
+        assertEquals(5, load.diagnostics.count { it.result == 1 })
     }
 
     @Test
-    fun authoritativeCacheIsDisplayedImmediatelyAndRefreshedOnlyBy1412() = runBlocking {
+    fun equalPriorityLateBackupDoesNotReplaceFirstBackup() = runBlocking {
+        val ready = CompletableDeferred<Unit>()
+        val first = parsed("qq")
+        val second = parsed("ncm")
+        val load = Load { source ->
+            when (source) {
+                "qq" -> first
+                "ncm" -> { ready.await(); second }
+                else -> null
+            }
+        }
+        val job = async { load.run() }
+        assertEquals("qq", load.nextPublication())
+        ready.complete(Unit)
+        assertSame(first, job.await())
+        assertEquals(listOf("qq"), load.published)
+        assertEquals(listOf(first), load.stored)
+    }
+
+    @Test
+    fun primaryExceptionKeepsPublishedBackupWithoutUiError() = runBlocking {
+        assertPrimaryFailure { throw IOException("offline") }
+    }
+
+    @Test
+    fun primaryTimeoutKeepsPublishedBackupWithoutUiError() = runBlocking {
+        assertPrimaryFailure(expectedResult = 4) { awaitCancellation() }
+    }
+
+    @Test
+    fun empty1412KeepsPublishedBackup() = runBlocking { assertInvalidPrimary("") }
+
+    @Test
+    fun blank1412KeepsPublishedBackup() = runBlocking { assertInvalidPrimary(" \n\t") }
+
+    @Test
+    fun nonTtml1412KeepsPublishedBackup() = runBlocking {
+        assertInvalidPrimary("<html><body>not lyrics</body></html>")
+    }
+
+    @Test
+    fun malformed1412KeepsPublishedBackup() = runBlocking {
+        assertInvalidPrimary("<tt><body><div><p>broken</div>")
+    }
+
+    @Test
+    fun ttmlWithoutLyricsKeepsPublishedBackup() = runBlocking {
+        assertInvalidPrimary("<tt><body><div/></body></tt>")
+    }
+
+    @Test
+    fun backupCacheDisplaysImmediatelyAnd1412UpdatesItsSource() = runBlocking {
+        for (source in listOf("qq", "ncm", "AMLL", "apple")) {
+            val ready = CompletableDeferred<Unit>()
+            val cached = CachedLyrics(source, parsed(source).song)
+            val primary = parsed("1412")
+            val load = Load { requested -> ready.await(); if (requested == "1412") primary else null }
+            val job = async { load.run(cached) }
+            assertEquals(source, load.nextPublication())
+            load.started.await()
+            assertEquals(source, load.cache?.source)
+            ready.complete(Unit)
+            assertSame(primary, job.await())
+            assertEquals(listOf(source, "1412"), load.published)
+            assertEquals(listOf(primary), load.stored)
+            assertEquals("1412", load.cache?.source)
+        }
+    }
+
+    @Test
+    fun backupCacheCanRefreshBeforePrimaryFinishes() = runBlocking {
+        val ready = CompletableDeferred<Unit>()
+        val cached = CachedLyrics("ncm", parsed("ncm").song)
+        val backup = parsed("qq")
+        val load = Load { source ->
+            when (source) {
+                "1412" -> { ready.await(); null }
+                "qq" -> backup
+                else -> null
+            }
+        }
+        val job = async { load.run(cached) }
+        assertEquals("ncm", load.nextPublication())
+        assertEquals("qq", load.nextPublication())
+        assertFalse(job.isCompleted)
+        ready.complete(Unit)
+        assertSame(backup, job.await())
+        assertEquals(listOf("ncm", "qq"), load.published)
+        assertEquals("qq", load.cache?.source)
+    }
+
+    @Test
+    fun authoritativeCacheStillStartsAllSourcesAndOnly1412RefreshesIt() = runBlocking {
         val cached = CachedLyrics("1412", parsed("1412", "cached").song)
-        val refreshed = parsed("1412", "fresh")
-        val load = Load { source -> if (source == "1412") refreshed else error("Backup requested") }
-
-        assertSame(refreshed, load.run(cached))
-        assertEquals(listOf("1412"), load.calls)
-        assertEquals(listOf(cached.song, refreshed.song), load.songs)
-        assertEquals(listOf(refreshed), load.stored)
+        val primary = parsed("1412", "fresh")
+        val backup = parsed("qq")
+        val load = Load { source -> if (source == "1412") primary else backup.copy(source = source) }
+        assertSame(primary, load.run(cached))
+        assertEquals(SOURCES.toSet(), load.calls.toSet())
+        assertEquals(listOf(cached.song, primary.song), load.songs)
+        assertEquals(listOf(primary), load.stored)
+        assertSame(primary.song, load.cache?.song)
     }
 
     @Test
-    fun failedAuthoritativeCacheRefreshNeverStartsOrPublishesBackups() = runBlocking {
+    fun failedAuthoritativeRefreshNeverLetsBackupsOverwriteCache() = runBlocking {
         for (failure in listOf("missing", "exception", "timeout")) {
             val cached = CachedLyrics("1412", parsed("1412").song)
+            val backup = parsed("apple")
             val load = Load(timeoutMs = 100) { source ->
-                check(source == "1412")
-                when (failure) {
+                if (source != "1412") backup.copy(source = source)
+                else when (failure) {
                     "exception" -> throw IOException("offline")
                     "timeout" -> awaitCancellation()
                     else -> null
                 }
             }
             assertNull(load.run(cached))
-            assertEquals(listOf("1412"), load.calls)
-            assertEquals(listOf(cached.song), load.songs)
+            assertEquals(SOURCES.toSet(), load.calls.toSet())
+            assertEquals(listOf("1412"), load.published)
             assertTrue(load.stored.isEmpty())
+            assertSame(cached, load.cache)
         }
     }
 
@@ -155,53 +214,122 @@ class AppleLyricsPriorityTest {
         val backup = parsed("ncm")
         val load = Load { source ->
             when (source) {
-                "1412" -> null
-                "community" -> {
-                    failed.complete(Unit)
-                    throw IOException("source A failed")
-                }
+                "community" -> { failed.complete(Unit); throw IOException("source A failed") }
                 "ncm" -> { failed.await(); backup }
-                else -> awaitCancellation()
+                else -> null
             }
         }
-
         assertSame(backup, load.run())
         assertEquals(listOf("ncm"), load.published)
         assertTrue(Diagnostic("community", 3) in load.diagnostics)
-        assertTrue(Diagnostic("ncm", 1) in load.diagnostics)
     }
 
     @Test
-    fun appleRemainsAnAvailableBackup() = runBlocking {
-        val backup = parsed("apple")
-        val load = Load { source -> if (source == "apple") backup else null }
-
+    fun backupTimeoutDoesNotBlockAnotherBackupSuccess() = runBlocking {
+        val backup = parsed("ncm")
+        val load = Load { source ->
+            when (source) {
+                "community" -> withTimeout(10) { awaitCancellation() }
+                "ncm" -> backup
+                else -> null
+            }
+        }
         assertSame(backup, load.run())
+        assertEquals(listOf("ncm"), load.published)
+        assertTrue(Diagnostic("community", 4) in load.diagnostics)
+    }
+
+    @Test
+    fun appleCanPublishWhileAllOtherSourcesArePending() = runBlocking {
+        val ready = CompletableDeferred<Unit>()
+        val backup = parsed("apple")
+        val load = Load { source -> if (source == "apple") backup else { ready.await(); null } }
+        val job = async { load.run() }
+        assertEquals("apple", load.nextPublication())
+        load.started.await()
+        assertFalse(job.isCompleted)
+        ready.complete(Unit)
+        assertSame(backup, job.await())
         assertEquals(listOf("apple"), load.published)
-        assertEquals(setOf("1412", "community", "qq", "ncm", "apple"), load.calls.toSet())
+    }
+
+    @Test
+    fun allSourcesMissingReturnsNoLyricsWithoutAnError() = runBlocking {
+        val load = Load { null }
+        assertNull(load.run())
+        assertTrue(load.published.isEmpty())
+        assertEquals(5, load.diagnostics.count { it.result == 2 })
     }
 
     @Test
     fun allSourcesFailWithoutPropagatingAUiError() = runBlocking {
         val load = Load { throw IOException("unavailable") }
-
         assertNull(load.run())
-        assertEquals(setOf("1412", "community", "qq", "ncm", "apple"), load.calls.toSet())
         assertTrue(load.published.isEmpty())
         assertEquals(5, load.diagnostics.count { it.result == 3 })
     }
 
     @Test
-    fun cancellationOfTheLoadDoesNotEnableBackups() = runBlocking {
-        val started = CompletableDeferred<Unit>()
-        val load = Load { started.complete(Unit); awaitCancellation() }
+    fun parentCancellationStopsAllSourcesWithoutPublishing() = runBlocking {
+        val cancelled = mutableSetOf<String>()
+        val load = Load { source -> try { awaitCancellation() } finally { cancelled += source } }
         val job = launch { load.run() }
-        started.await()
+        load.started.await()
         job.cancelAndJoin()
-
-        assertEquals(listOf("1412"), load.calls)
+        assertEquals(SOURCES.toSet(), cancelled)
         assertTrue(load.published.isEmpty())
+        assertTrue(load.stored.isEmpty())
         assertTrue(load.diagnostics.isEmpty())
+    }
+
+    @Test
+    fun lateNonCooperativeResultsAfterCancellationCannotPublish() = runBlocking {
+        val late = CompletableDeferred<Unit>()
+        val primary = parsed("1412")
+        val load = Load { withContext(NonCancellable) { late.await(); primary } }
+        val job = launch { load.run() }
+        load.started.await()
+        job.cancel()
+        late.complete(Unit)
+        job.join()
+        assertTrue(load.published.isEmpty())
+        assertTrue(load.stored.isEmpty())
+    }
+
+    @Test
+    fun songGenerationChangeRejectsOldResultsAndCacheWrites() = runBlocking {
+        val late = CompletableDeferred<Unit>()
+        val primary = parsed("1412")
+        val load = Load { late.await(); primary }
+        val job = async { load.run() }
+        load.started.await()
+        load.current = false
+        late.complete(Unit)
+        assertNull(job.await())
+        assertTrue(load.published.isEmpty())
+        assertTrue(load.stored.isEmpty())
+    }
+
+    @Test
+    fun songChangeAfterBackupPublishRejectsOldPrimaryOverride() = runBlocking {
+        val late = CompletableDeferred<Unit>()
+        val primary = parsed("1412")
+        val backup = parsed("qq")
+        val load = Load { source ->
+            when (source) {
+                "1412" -> { late.await(); primary }
+                "qq" -> backup
+                else -> null
+            }
+        }
+        val job = async { load.run() }
+        assertEquals("qq", load.nextPublication())
+        load.current = false
+        late.complete(Unit)
+        assertNull(job.await())
+        assertEquals(listOf("qq"), load.published)
+        assertEquals(listOf(backup), load.stored)
+        assertEquals("qq", load.cache?.source)
     }
 
     @Test
@@ -214,49 +342,52 @@ class AppleLyricsPriorityTest {
             cancelled = true
         }
         assertTrue(cancelled)
-        assertEquals(listOf("1412"), load.calls)
+        assertEquals(SOURCES.toSet(), load.calls.toSet())
         assertTrue(load.published.isEmpty())
         assertTrue(load.diagnostics.isEmpty())
     }
 
-    private suspend fun assertFallbackCancelsLosers(timeout: Boolean) {
-        val backupsStarted = mutableSetOf<String>()
-        val cancelled = mutableSetOf<String>()
-        val allStarted = CompletableDeferred<Unit>()
-        val primaryFinished = CompletableDeferred<Unit>()
+    private suspend fun assertPrimaryFailure(
+        expectedResult: Int = 3,
+        primary: suspend () -> ParsedLyrics?,
+    ) = kotlinx.coroutines.coroutineScope {
+        val ready = CompletableDeferred<Unit>()
         val backup = parsed("qq")
-        val load = Load(timeoutMs = 100) { source ->
-            if (source == "1412") {
-                try {
-                    if (timeout) awaitCancellation() else throw IOException("offline")
-                } finally {
-                    primaryFinished.complete(Unit)
-                }
-            } else {
-                assertTrue("Backup started before primary finished", primaryFinished.isCompleted)
-                backupsStarted += source
-                if (backupsStarted.size == 4) allStarted.complete(Unit)
-                if (source == "qq") { allStarted.await(); backup }
-                else try { awaitCancellation() } finally { cancelled += source }
+        val load = Load(timeoutMs = 200) { source ->
+            when (source) {
+                "1412" -> { ready.await(); primary() }
+                "qq" -> backup
+                else -> null
             }
         }
-
-        assertSame(backup, load.run())
-        assertEquals(setOf("community", "qq", "ncm", "apple"), backupsStarted)
-        assertEquals(setOf("community", "ncm", "apple"), cancelled)
+        val job = async { load.run() }
+        assertEquals("qq", load.nextPublication())
+        ready.complete(Unit)
+        assertSame(backup, job.await())
         assertEquals(listOf("qq"), load.published)
-        assertTrue(Diagnostic("1412", if (timeout) 4 else 3) in load.diagnostics)
-        assertFalse(load.diagnostics.any { it.source in cancelled })
+        assertEquals(listOf(backup), load.stored)
+        assertTrue(Diagnostic("1412", expectedResult) in load.diagnostics)
     }
 
-    private suspend fun assertInvalidPrimary(payload: String) {
+    private suspend fun assertInvalidPrimary(payload: String) = kotlinx.coroutines.coroutineScope {
+        val ready = CompletableDeferred<Unit>()
         val backup = parsed("apple")
         val load = Load { source ->
-            if (source == "1412") parseAppleLyrics(payload)?.let { ParsedLyrics(source, it, 0, 0, payload.length) }
-            else if (source == "apple") backup else null
+            when (source) {
+                "1412" -> {
+                    ready.await()
+                    parseAppleLyrics(payload)?.let { ParsedLyrics(source, it, 0, 0, payload.length) }
+                }
+                "apple" -> backup
+                else -> null
+            }
         }
-        assertSame(backup, load.run())
+        val job = async { load.run() }
+        assertEquals("apple", load.nextPublication())
+        ready.complete(Unit)
+        assertSame(backup, job.await())
         assertEquals(listOf("apple"), load.published)
+        assertEquals(listOf(backup), load.stored)
         assertTrue(load.diagnostics.any { it.source == "1412" && it.result in setOf(2, 3) })
     }
 
@@ -277,12 +408,37 @@ class AppleLyricsPriorityTest {
         val songs = mutableListOf<LyricSong>()
         val stored = mutableListOf<ParsedLyrics>()
         val diagnostics = mutableListOf<Diagnostic>()
+        val started = CompletableDeferred<Unit>()
+        var current = true
+        var cache: CachedLyrics? = null
+            private set
+        private val publications = Channel<String>(Channel.UNLIMITED)
         private val loader = LyricsSourceLoader(timeoutMs,
-            request = { source -> calls += source; request(source) },
+            request = { source ->
+                calls += source
+                if (calls.size == SOURCES.size) started.complete(Unit)
+                request(source)
+            },
             report = { source, result, _ -> diagnostics += Diagnostic(source, result) })
 
-        suspend fun run(cached: CachedLyrics? = null): ParsedLyrics? = loader.loadApple(cached,
-            publishCached = { published += it.source; songs += it.song },
-            publishResolved = { published += it.source; songs += it.song; stored += it })
+        suspend fun nextPublication(): String = withTimeout(5_000) { publications.receive() }
+
+        suspend fun run(cached: CachedLyrics? = null): ParsedLyrics? {
+            cache = cached
+            return loader.loadApple(cached,
+                publishCached = { published += it.source; songs += it.song; publications.trySend(it.source) },
+                publishResolved = {
+                    published += it.source
+                    songs += it.song
+                    stored += it
+                    cache = CachedLyrics(it.source, it.song)
+                    publications.trySend(it.source)
+                },
+                isCurrent = { current })
+        }
+    }
+
+    private companion object {
+        val SOURCES = listOf("1412", "community", "qq", "ncm", "apple")
     }
 }

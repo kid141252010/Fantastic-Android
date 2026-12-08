@@ -356,7 +356,7 @@ class LyricsController(
                 }
             }
             val resolved = if (kind == "apple") {
-                sources.loadApple(cached, ::publishCached, ::publishResolved)
+                sources.loadApple(cached, ::publishCached, ::publishResolved, ::isCurrentLoad)
             } else {
                 if (cached != null) publishCached(cached)
                 sources.candidate(kind)?.also { publishResolved(it) }
