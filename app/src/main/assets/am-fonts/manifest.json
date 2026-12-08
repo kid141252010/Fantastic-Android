@@ -1,0 +1,849 @@
+{
+  "schema": 1,
+  "count": 24,
+  "provenance": "Recovered byte-for-byte from previously audited local release asset payload; not a new first-party download.",
+  "licenseBoundary": "Embedded name-table notices are reproduced verbatim; project Apache-2.0 does not grant rights to third-party fonts; no additional redistribution license is asserted.",
+  "fonts": [
+    {
+      "file": "apple_sd_gothic_neo.ttc",
+      "bytes": 28368024,
+      "sha256": "52d35d8705713438e5d243fee94f8613899cd2134aa8f6d8960da0379ceaf738",
+      "nameTable": {
+        "0": [
+          "Copyright © 2014 Sandoll Communications Inc. All rights reserved."
+        ],
+        "1": [
+          "Apple SD Gothic Neo",
+          "Apple SD 산돌고딕 Neo"
+        ],
+        "2": [
+          "Bold",
+          "ExtraBold",
+          "Heavy",
+          "Light",
+          "Medium",
+          "Regular",
+          "SemiBold",
+          "Thin",
+          "UltraLight",
+          "강한볼드체",
+          "무거운",
+          "볼드체",
+          "세미볼드체",
+          "아주옅은체",
+          "얇은체",
+          "옅은체",
+          "일반체",
+          "중간체"
+        ],
+        "5": [
+          "11.0d2e1"
+        ],
+        "7": [
+          "SDGothicNeo is a registered trademark of Sandoll Communications Inc."
+        ],
+        "8": [
+          "Sandoll Communications Inc."
+        ],
+        "9": [
+          "Sandoll Communications Inc."
+        ],
+        "11": [
+          "http://www.sandoll.co.kr"
+        ],
+        "13": [
+          "Sandoll Communicatinos Inc."
+        ],
+        "14": [
+          "http://www.sandoll.co.kr"
+        ]
+      }
+    },
+    {
+      "file": "hiragino_sans.ttc",
+      "bytes": 56116256,
+      "sha256": "92ca51b558ec307e6e060a36501027121b09b8e5c5695ae4ed986045af0a49ad",
+      "nameTable": {
+        "0": [
+          "ver8.00, Copyright (c) 1993-2007 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.",
+          "ver8.00, Copyright © 1993-2007 大日本スクリーン製造株式会社 All Rights Reserved.",
+          "ver8.20, Copyright (c) 1993-2013 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.",
+          "ver8.20, Copyright © 1993-2013 大日本スクリーン製造株式会社 All Rights Reserved.",
+          "ver8.21, Copyright (c) 1993-2013 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.",
+          "ver8.21, Copyright © 1993-2013 大日本スクリーン製造株式会社 All Rights Reserved.",
+          "ver8.26, Copyright (c) 1993-2019 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.",
+          "ver8.26, Copyright © 1993-2019 株式会社SCREENグラフィックソリューションズ All Rights Reserved.",
+          "ver8.31, Copyright (c) 1993-2020 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.",
+          "ver8.31, Copyright (c) 2014-2020 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.",
+          "ver8.31, Copyright © 1993-2020 株式会社SCREENグラフィックソリューションズ All Rights Reserved.",
+          "ver8.31, Copyright © 2014-2020 株式会社SCREENグラフィックソリューションズ All Rights Reserved."
+        ],
+        "1": [
+          "Hiragino Sans",
+          "Hiragino Sans W0",
+          "Hiragino Sans W1",
+          "Hiragino Sans W2",
+          "Hiragino Sans W3",
+          "Hiragino Sans W4",
+          "Hiragino Sans W5",
+          "Hiragino Sans W6",
+          "Hiragino Sans W7",
+          "Hiragino Sans W8",
+          "Hiragino Sans W9",
+          "ヒラギノ角ゴシック",
+          "ヒラギノ角ゴシック W0",
+          "ヒラギノ角ゴシック W1",
+          "ヒラギノ角ゴシック W2",
+          "ヒラギノ角ゴシック W3",
+          "ヒラギノ角ゴシック W4",
+          "ヒラギノ角ゴシック W5",
+          "ヒラギノ角ゴシック W6",
+          "ヒラギノ角ゴシック W7",
+          "ヒラギノ角ゴシック W8",
+          "ヒラギノ角ゴシック W9"
+        ],
+        "2": [
+          "Regular",
+          "W0",
+          "W1",
+          "W2",
+          "W3",
+          "W4",
+          "W5",
+          "W6",
+          "W7",
+          "W8",
+          "W9"
+        ],
+        "5": [
+          "11.0d7e4",
+          "15.0d1e3",
+          "17.0d1e35",
+          "17.0d1e38",
+          "20.0d1e1"
+        ],
+        "7": [
+          "HIRAGINO is a trademark of Dainippon Screen Mfg. Co., Ltd.",
+          "HIRAGINO is a trademark of SCREEN Holdings Co., Ltd.",
+          "ヒラギノは株式会社SCREENホールディングスの登録商標です",
+          "千都およびヒラギノは大日本スクリーン製造株式会社の登録商標です"
+        ],
+        "8": [
+          "Dainippon Screen Mfg. Co., Ltd.",
+          "SCREEN Graphic Solutions Co., Ltd.",
+          "大日本スクリーン製造株式会社",
+          "株式会社SCREENグラフィックソリューションズ"
+        ],
+        "9": [
+          "JIYUKOBO Ltd.",
+          "Yokokaku, Kunihiko Okano and JIYUKOBO Ltd.",
+          "ヨコカク, 岡野 邦彦, 有限会社 字游工房",
+          "有限会社 字游工房"
+        ],
+        "11": [
+          "http://www.screen.co.jp/font/"
+        ]
+      }
+    },
+    {
+      "file": "noto_nastaliq_urdu_ui.ttf",
+      "bytes": 459316,
+      "sha256": "d00517f438ef45947c5411e74bd96e5281956b6173851d554147500cbfbcc55e",
+      "nameTable": {
+        "0": [
+          "Copyright 2014 Google Inc. All Rights Reserved."
+        ],
+        "1": [
+          "Noto Nastaliq Urdu UI"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d1e3"
+        ],
+        "7": [
+          "Noto is a trademark of Google Inc."
+        ],
+        "8": [
+          "Monotype Imaging Inc."
+        ],
+        "9": [
+          "Monotype Design Team"
+        ],
+        "11": [
+          "http://www.google.com/get/noto/"
+        ],
+        "13": [
+          "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software."
+        ],
+        "14": [
+          "http://scripts.sil.org/OFL"
+        ]
+      }
+    },
+    {
+      "file": "noto_nastaliq_urdu_ui_bold.ttf",
+      "bytes": 479880,
+      "sha256": "9de94e731b3f0b5708a2eaf5bf33c0800ab76d5d3af0023471d19cd7caf9f643",
+      "nameTable": {
+        "0": [
+          "Copyright 2014 Google Inc. All Rights Reserved."
+        ],
+        "1": [
+          "Noto Nastaliq Urdu UI"
+        ],
+        "2": [
+          "Bold"
+        ],
+        "5": [
+          "Version 20.0d1e3"
+        ],
+        "7": [
+          "Noto is a trademark of Google Inc."
+        ],
+        "8": [
+          "Monotype Imaging Inc."
+        ],
+        "9": [
+          "Monotype Design Team"
+        ],
+        "11": [
+          "http://www.google.com/get/noto/"
+        ],
+        "13": [
+          "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software."
+        ],
+        "14": [
+          "http://scripts.sil.org/OFL"
+        ]
+      }
+    },
+    {
+      "file": "roboto_medium_numbers.ttf",
+      "bytes": 3316,
+      "sha256": "acbf6c59d8c5765ffa9af2a839249e2800e0b107aad4045cf5c070765fa29322",
+      "nameTable": {
+        "0": [
+          "Copyright 2011 Google Inc. All Rights Reserved."
+        ],
+        "1": [
+          "Roboto Medium"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 2.137; 2017"
+        ]
+      }
+    },
+    {
+      "file": "sf_arabic.ttf",
+      "bytes": 699180,
+      "sha256": "6abe67c458de948af0d803864af459d472584522a0d0311552c7d42c46f7b398",
+      "nameTable": {
+        "0": [
+          "Copyright (c) 2021 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Arabic"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 17.0d16e1"
+        ],
+        "7": [
+          "Apple Inc."
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2022 Apple Inc. All rights reserved. Your use of the Arabic UI font is subject to the terms of the Apple Music Software License Agreement."
+        ],
+        "14": [
+          "http://www.apple.com/"
+        ]
+      }
+    },
+    {
+      "file": "sf_arabic_rounded.ttf",
+      "bytes": 877028,
+      "sha256": "b77b29d7622e10b9c759e3a17ad2a0687f5ea1e6b99c9a3d5d44a9dd74d4232b",
+      "nameTable": {
+        "0": [
+          "Copyright (c) 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Arabic Rounded"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d1e1"
+        ],
+        "7": [
+          "Apple Inc."
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the Arabic UI font is subject to the terms of the Apple Music Software License Agreement."
+        ],
+        "14": [
+          "http://www.apple.com/"
+        ]
+      }
+    },
+    {
+      "file": "sf_armenian.ttf",
+      "bytes": 208748,
+      "sha256": "d525bbdd31df40e519cfb8121a62d1c119639c8505b595b808f883007cbda0bd",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Armenian"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d1e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Armenian font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_armenian_rounded.ttf",
+      "bytes": 143656,
+      "sha256": "87d25964507716028f1833fb9eb09c52bd98debc0b3fc2e68e50dfd9a69a743a",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Armenian Rounded"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 19.0d5e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Armenian font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_bangla.ttf",
+      "bytes": 731212,
+      "sha256": "9c7a02690c0992c60cd651958d794b9e34ffa407d9bd4a3117486292b4beb1db",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Bangla"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Bangla font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_devanagari.ttf",
+      "bytes": 838856,
+      "sha256": "a86dbcadd023ac7b56a7bcc8d267e9e4ac9a2f151d91fce48ae58c6dca6d9a51",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Devanagari"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Devanagari font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_georgian.ttf",
+      "bytes": 218344,
+      "sha256": "0d317343ce62a062eecbf4075ae2be5e329882091f675d315c2e9b5a05f9172a",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Georgian"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d1e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Georgian font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_georgian_rounded.ttf",
+      "bytes": 142864,
+      "sha256": "6abe35c408c52f77ce1b788671971485fbfa75c7d73393c69dc59b2f1b0750e9",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Georgian Rounded"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 19.0d4e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Georgian font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_gujarati.ttf",
+      "bytes": 691756,
+      "sha256": "bcabd0b619e663c69b390c65787f7854b0956206580c5a79f1bf184912c99b30",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Gujarati"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Gujarati font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_gurmukhi.ttf",
+      "bytes": 136104,
+      "sha256": "527d27af33f878be678fa7ce8d4aff5f0a478cb278ec8e07c9b5c507f3fa6a6c",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Gurmukhi"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Gurmukhi font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_hebrew.ttf",
+      "bytes": 183856,
+      "sha256": "7c43572bf34ce2738597518154a529c8bf11a71bc53b56f96fd56fd1c829403f",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Hebrew"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d1e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Hebrew font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_hebrew_rounded.ttf",
+      "bytes": 136096,
+      "sha256": "ecb8613de5708ef89337669c8c76e98f3f970da4af62ae21fdb2e609ccf0af23",
+      "nameTable": {
+        "0": [
+          "Copyright © 2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Hebrew Rounded"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 19.2d1e1"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Hebrew font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_kannada.ttf",
+      "bytes": 972832,
+      "sha256": "7b91c292e755426c559d7a3274caf2432924b9af7e23474696481ddf9ecaa477",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Kannada"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Kannada font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_malayalam.ttf",
+      "bytes": 133932,
+      "sha256": "cd5a36023fe3876bfc1fd2ef5d7eb1eda0789282591723afa4742feb3dcf6c8e",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Malayalam"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Malayalam font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_odia.ttf",
+      "bytes": 540964,
+      "sha256": "ef88503df8985d5bc4e3c9fd619151b20efeebab2d11e0caf0b4d31546e72371",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Odia"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Odia font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_pro_android_ui.ttf",
+      "bytes": 1080036,
+      "sha256": "4ab0dbd83a2d9d81eb70bff0b81d89bb2f889e7e0f514c3b62fdfaff9a12e77d",
+      "nameTable": {
+        "0": [
+          "© 2015-2021 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Pro Android UI"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 17.1d1e1"
+        ],
+        "7": [
+          "San Francisco is a trademark of Apple Inc."
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2022 Apple Inc. All rights reserved. Your use of the San Francisco font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_pro_rounded_android_ui.ttf",
+      "bytes": 1071732,
+      "sha256": "ee488b9ce9862364bbc2580262d391a3b52d3bd814a86b87bef77e44c6592a5e",
+      "nameTable": {
+        "0": [
+          "© 2015-2024 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Pro Rounded Android UI"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 20.0d10e1"
+        ],
+        "7": [
+          "San Francisco is a trademark of Apple Inc."
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2024 Apple Inc. All rights reserved. Your use of the San Francisco font is subject to the terms of the Apple Music Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_tamil.ttf",
+      "bytes": 121580,
+      "sha256": "7c7f812e7b5cde31bfa0e9bb1cb402fd3da3377e2cd580744929029021b2b87c",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Tamil"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Tamil font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    },
+    {
+      "file": "sf_telugu.ttf",
+      "bytes": 1093456,
+      "sha256": "b6a9c65b14fcb14d2326602ca95ef49a151392f0f3e2cf4e9728785235351b9a",
+      "nameTable": {
+        "0": [
+          "Copyright © 2025 Apple Inc. All rights reserved."
+        ],
+        "1": [
+          "SF Telugu"
+        ],
+        "2": [
+          "Regular"
+        ],
+        "5": [
+          "Version 21.1d1e2"
+        ],
+        "8": [
+          "Apple Inc."
+        ],
+        "9": [
+          "Apple Inc."
+        ],
+        "11": [
+          "http://www.apple.com/"
+        ],
+        "13": [
+          "Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Telugu font is subject to the terms of the applicable OS Software License Agreement."
+        ]
+      }
+    }
+  ]
+}

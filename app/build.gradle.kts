@@ -35,23 +35,15 @@ android {
         }
         sourceSets.getByName("main").assets.srcDir(privateAssets)
     }
-    // Optional private fonts exist only in this checkout; CI without them uses Android fonts.
-    val localAmFontAssets = rootProject.file(".work/local-am-fonts/assets")
-    val includeLocalAmFonts = providers.gradleProperty("includeLocalAmFonts").orNull
-    if (includeLocalAmFonts == "true") {
-        require(localAmFontAssets.isDirectory) { "Local Apple font assets are missing: $localAmFontAssets" }
-    }
-    if (includeLocalAmFonts != "false" && localAmFontAssets.isDirectory) {
-        val requiredFonts = listOf(
-            "sf_pro_android_ui.ttf", "sf_pro_rounded_android_ui.ttf",
-            "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc",
-        )
-        val missingFonts = requiredFonts.filterNot { localAmFontAssets.resolve("am-fonts/$it").isFile }
-        require(missingFonts.isEmpty()) { "Incomplete local Apple font assets: ${missingFonts.joinToString()}" }
-        sourceSets.getByName("main").assets.srcDir(localAmFontAssets)
-        // Map font files directly from the APK; share their backing data across size/weight variants.
-        androidResources.noCompress += listOf("ttc", "ttf")
-    }
+    // Fonts are versioned application assets; no ignored local directory is required.
+    val bundledFonts = file("src/main/assets/am-fonts")
+    val requiredFonts = listOf(
+        "sf_pro_android_ui.ttf", "sf_pro_rounded_android_ui.ttf",
+        "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc",
+    )
+    require(requiredFonts.all { bundledFonts.resolve(it).isFile }) { "Bundled font assets are incomplete" }
+    // Share read-only APK mappings across font sizes and weights.
+    androidResources.noCompress += listOf("ttc", "ttf")
     // Preserve AGP's standard ignores and exclude every legacy/local PingFang collection.
     androidResources.ignoreAssetsPatterns += listOf(
         "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*", "!CVS",

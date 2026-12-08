@@ -1,0 +1,241 @@
+BUNDLED FONT NOTICES
+
+24 fixed-version font assets; PingFang binaries excluded.
+Recovered from previously verified local APK assets, not newly downloaded from a first-party source.
+These font files retain their own copyright and license terms. The project Apache-2.0 license does not relicense them. Inclusion in version control is not evidence of a general redistribution grant, and Apple public downloads do not by themselves grant such a right. The operator must hold the applicable rights for distribution.
+Embedded name-table copyright, trademark, vendor, designer and license notices follow verbatim; manifest.json records every file hash and all available name fields.
+
+apple_sd_gothic_neo.ttc
+Copyright © 2014 Sandoll Communications Inc. All rights reserved.
+SDGothicNeo is a registered trademark of Sandoll Communications Inc.
+Sandoll Communications Inc.
+Sandoll Communications Inc.
+http://www.sandoll.co.kr
+Sandoll Communicatinos Inc.
+http://www.sandoll.co.kr
+
+hiragino_sans.ttc
+ver8.00, Copyright (c) 1993-2007 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.
+ver8.00, Copyright © 1993-2007 大日本スクリーン製造株式会社 All Rights Reserved.
+ver8.20, Copyright (c) 1993-2013 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.
+ver8.20, Copyright © 1993-2013 大日本スクリーン製造株式会社 All Rights Reserved.
+ver8.21, Copyright (c) 1993-2013 Dainippon Screen Mfg. Co., Ltd. All Rights Reserved.
+ver8.21, Copyright © 1993-2013 大日本スクリーン製造株式会社 All Rights Reserved.
+ver8.26, Copyright (c) 1993-2019 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.
+ver8.26, Copyright © 1993-2019 株式会社SCREENグラフィックソリューションズ All Rights Reserved.
+ver8.31, Copyright (c) 1993-2020 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.
+ver8.31, Copyright (c) 2014-2020 SCREEN Graphic Solutions Co., Ltd. All Rights Reserved.
+ver8.31, Copyright © 1993-2020 株式会社SCREENグラフィックソリューションズ All Rights Reserved.
+ver8.31, Copyright © 2014-2020 株式会社SCREENグラフィックソリューションズ All Rights Reserved.
+HIRAGINO is a trademark of Dainippon Screen Mfg. Co., Ltd.
+HIRAGINO is a trademark of SCREEN Holdings Co., Ltd.
+ヒラギノは株式会社SCREENホールディングスの登録商標です
+千都およびヒラギノは大日本スクリーン製造株式会社の登録商標です
+Dainippon Screen Mfg. Co., Ltd.
+SCREEN Graphic Solutions Co., Ltd.
+大日本スクリーン製造株式会社
+株式会社SCREENグラフィックソリューションズ
+JIYUKOBO Ltd.
+Yokokaku, Kunihiko Okano and JIYUKOBO Ltd.
+ヨコカク, 岡野 邦彦, 有限会社 字游工房
+有限会社 字游工房
+http://www.screen.co.jp/font/
+
+
+
+noto_nastaliq_urdu_ui.ttf
+Copyright 2014 Google Inc. All Rights Reserved.
+Noto is a trademark of Google Inc.
+Monotype Imaging Inc.
+Monotype Design Team
+http://www.google.com/get/noto/
+This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.
+http://scripts.sil.org/OFL
+
+noto_nastaliq_urdu_ui_bold.ttf
+Copyright 2014 Google Inc. All Rights Reserved.
+Noto is a trademark of Google Inc.
+Monotype Imaging Inc.
+Monotype Design Team
+http://www.google.com/get/noto/
+This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.
+http://scripts.sil.org/OFL
+
+roboto_medium_numbers.ttf
+Copyright 2011 Google Inc. All Rights Reserved.
+
+
+
+
+
+
+
+sf_arabic.ttf
+Copyright (c) 2021 Apple Inc. All rights reserved.
+Apple Inc.
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2022 Apple Inc. All rights reserved. Your use of the Arabic UI font is subject to the terms of the Apple Music Software License Agreement.
+http://www.apple.com/
+
+sf_arabic_rounded.ttf
+Copyright (c) 2024 Apple Inc. All rights reserved.
+Apple Inc.
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the Arabic UI font is subject to the terms of the Apple Music Software License Agreement.
+http://www.apple.com/
+
+sf_armenian.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Armenian font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_armenian_rounded.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Armenian font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_bangla.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Bangla font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_devanagari.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Devanagari font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_georgian.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Georgian font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_georgian_rounded.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Georgian font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_gujarati.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Gujarati font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_gurmukhi.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Gurmukhi font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_hebrew.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Hebrew font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_hebrew_rounded.ttf
+Copyright © 2024 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the SF Hebrew font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_kannada.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Kannada font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_malayalam.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Malayalam font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_odia.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Odia font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_pro_android_ui.ttf
+© 2015-2021 Apple Inc. All rights reserved.
+San Francisco is a trademark of Apple Inc.
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2022 Apple Inc. All rights reserved. Your use of the San Francisco font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_pro_rounded_android_ui.ttf
+© 2015-2024 Apple Inc. All rights reserved.
+San Francisco is a trademark of Apple Inc.
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2024 Apple Inc. All rights reserved. Your use of the San Francisco font is subject to the terms of the Apple Music Software License Agreement.
+
+
+sf_tamil.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Tamil font is subject to the terms of the applicable OS Software License Agreement.
+
+
+sf_telugu.ttf
+Copyright © 2025 Apple Inc. All rights reserved.
+
+Apple Inc.
+Apple Inc.
+http://www.apple.com/
+Copyright © 2025 Apple Inc. All rights reserved. Your use of the SF Telugu font is subject to the terms of the applicable OS Software License Agreement.

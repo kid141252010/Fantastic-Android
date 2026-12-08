@@ -2,15 +2,15 @@
 
 本文面向本机构建与字体维护；日常设置见[使用指南](usage.md#字体字重)。
 
-## 本地字体打包
+## 项目字体打包
 
-SF Pro、Rounded、其他文字扩展、Hiragino Sans 和 Apple SD Gothic Neo 继续从 Git 忽略的 `.work/local-am-fonts/assets/am-fonts/` 按原方式打包，不改为云端下载，也不在构建时下载。必需本地字体为 `sf_pro_android_ui.ttf`、`sf_pro_rounded_android_ui.ttf`、`hiragino_sans.ttc` 和 `apple_sd_gothic_neo.ttc`；现有其他语种字体仍可放在同一目录。只有苹方从 APK 排除，原本地字体目录不会被删除或自动迁移。
+24 个已核验字体文件直接保存在受 Git 跟踪的 `app/src/main/assets/am-fonts/`，Release、Debug 和公开构建均从该目录打包，不再依赖 `.work/local-am-fonts`、本机 junction 或 `includeLocalAmFonts` 参数。必需字体为 `sf_pro_android_ui.ttf`、`sf_pro_rounded_android_ui.ttf`、`hiragino_sans.ttc` 和 `apple_sd_gothic_neo.ttc`；缺失时构建停止。文件大小、SHA-256 和字体内嵌版权／许可字段记录于同目录 `manifest.json`，许可边界见 `app/src/main/assets/licenses/bundled-fonts.txt`。字体资产按已核验版本恢复，不声称重新从第一方下载。
 
 按 [Apple 的 CJK 字体建议](https://support.apple.com/zh-cn/guide/pages/tanfbd4156e/mac)，Android 10 及以上的界面和歌词共用 SF Pro 与 CJK 回退链：简体中文用苹方-简、台湾繁体用苹方-繁、香港和澳门用苹方-港，日文用无衬线 Hiragino Sans，韩文用 Apple SD Gothic Neo。应用语言决定汉字字形与回退顺序；苹方 UI 使用自身的 `wght`（100–900）和固定 `wdth=100`，不传 SF 的 `opsz`。请求字重优先，并补齐真实 400/700 实例供常规/粗体 run 选择；日文和韩文保留完整静态字重家族。Android 8–9 的 CJK 继续使用系统字体。
 
 苹方固定为 [ACT-02/PingFangUI-VF 21.4d1e1](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)原始附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`，70,100,384 bytes（66.85 MiB），SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`。手机保留原始集合，使用 SC0／TC1／HK2，澳门使用 HK；MO3／JA4 不启用，不在手机上裁剪或重建集合。原先移除 MO 的本地文件不是同一身份，不能作为同版原始文件导入。来源说明沿用[固定版本 README](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)；项目 Apache-2.0 不替代字体使用条件。SF 的公开下载也不等于开源或新增分发授权。
 
-本机构建继续显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体时停止构建；`-PincludeLocalAmFonts=false` 保留公开 CI 的系统字体回退方式。无论本地目录是否仍有苹方，资产合并都排除 `pingfang_ui_vf.ttc` 及旧名 `pingfang_ui.ttc`、`pingfang.ttc`。其余 TTF／TTC 保持不压缩及只读映射，源 Font 数据复用、128 项 Typeface 和 32 项 CJK LRU 缓存策略不变。
+苹方仍只在运行时下载，不进入项目字体目录或 APK。资产合并排除 `pingfang_ui_vf.ttc` 及旧名 `pingfang_ui.ttc`、`pingfang.ttc`。其余 TTF／TTC 保持不压缩及只读映射，源 Font 数据复用、128 项 Typeface 和 32 项 CJK LRU 缓存策略不变。字体进入版本控制不改变其版权；项目 Apache-2.0 不向第三方字体授予分发许可。
 
 ## 苹方下载与管理
 
