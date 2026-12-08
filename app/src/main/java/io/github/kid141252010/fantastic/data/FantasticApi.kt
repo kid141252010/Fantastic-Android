@@ -1,15 +1,11 @@
 package io.github.kid141252010.fantastic.data
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,51 +39,18 @@ class FantasticApi(private val prefs: Prefs) {
     fun url(path: String) = prefs.baseUrl + path
 
     private suspend fun <T> get(path: String, de: DeserializationStrategy<T>): T =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(url(path)).build()
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                val body = r.body?.string().orEmpty()
-                if (body.isBlank()) throw IOException(BackendText.httpEmpty(r.code))
-                json.decodeFromString(de, body)
-            }
-        }
-
-    /** /amp 偶尔返回 200 但响应体为空或不是 JSON，和网页端 ampFetch 一样重试最多 3 次。 */
-    private suspend fun <T> getAmp(path: String, de: DeserializationStrategy<T>): T {
-        var last: Exception? = null
-        repeat(3) { attempt ->
-            try {
-                return get(path, de)
-            } catch (e: IOException) {
-                last = e
-            } catch (e: SerializationException) {
-                last = e
-            }
-            delay(300L * (attempt + 1))
-        }
-        throw last!!
-    }
+        json.decodeFromString(de, client.responseText(Request.Builder().url(url(path)).build()).ifBlank {
+            throw IOException(BackendText.responseEmpty)
+        })
 
     suspend fun qqSearch(query: String): List<Track> =
         get("/qq/search?type=song&q=${enc(query)}", QqSearch.serializer()).songs.map { it.toTrack() }
 
-    suspend fun amSearch(query: String): List<Track> {
-        val storefront = prefs.storefront
-        return getAmp(
-            "/amp/v1/catalog/$storefront/search?types=songs&limit=25&term=${enc(query)}",
-            AmSearch.serializer(),
-        ).results.songs?.data.orEmpty().map { it.toTrack(storefront) }
-    }
-
     /** QQ 歌词候选（QRC / LRC 等，均已转成 TTML），保留原始请求地址供注释补充请求使用。 */
-    internal suspend fun qqLyrics(mid: String): QqLyricsDocument = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
-        client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            val payload = r.body?.string().orEmpty().ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
-            QqLyricsDocument(req.url, payload)
-        }
+    internal suspend fun qqLyrics(mid: String): QqLyricsDocument {
+        val request = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
+        val payload = client.responseText(request).ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
+        return QqLyricsDocument(request.url, payload)
     }
 
     /** Direct server TTML; cancellation stops this source without affecting parallel backups. */

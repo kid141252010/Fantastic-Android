@@ -12,7 +12,7 @@ android {
     compileSdk = 35
     ndkVersion = "26.3.11579264"
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
-    // Explicit local Debug input only; private runtime binaries never enter Git or public builds.
+    // Explicit local input only; private runtime binaries never enter Git or public builds.
     val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
     providers.gradleProperty("privateAppleRuntimeJniDir").orNull?.let { path ->
         require(privateRuntimeAssetsPath != null) { "Private Apple runtime assets directory is required" }
@@ -20,7 +20,7 @@ android {
         require(privateJni.isDirectory) { "Private Apple runtime JNI directory is missing" }
         val libraries = privateJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
         require(libraries.isNotEmpty()) { "Private Apple runtime JNI directory is empty" }
-        sourceSets.getByName("debug").jniLibs.srcDir(privateJni)
+        sourceSets.getByName("main").jniLibs.srcDir(privateJni)
         packaging.jniLibs.keepDebugSymbols += libraries.map {
             "**/${it.relativeTo(privateJni).invariantSeparatorsPath}"
         }
@@ -33,7 +33,7 @@ android {
         require(privateAssets.resolve("apple-runtime/client.json").isFile) {
             "Private Apple runtime client profile is missing"
         }
-        sourceSets.getByName("debug").assets.srcDir(privateAssets)
+        sourceSets.getByName("main").assets.srcDir(privateAssets)
     }
     // Optional private fonts exist only in this checkout; CI without them uses Android fonts.
     val localAmFontAssets = rootProject.file(".work/local-am-fonts/assets")
@@ -64,9 +64,9 @@ android {
         targetSdk = 35
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
-        val releaseVersionCode = 70
+        val releaseVersionCode = 200
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
-        versionName = "1.17.2"
+        versionName = "2.0.0"
         // 设置页「歌词诊断」显示构建对应的提交，便于确认手机上装的是哪个 nightly
         buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
     }
