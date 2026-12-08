@@ -76,7 +76,11 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         require(cursor.query.isNotEmpty() && cursor.offset >= 0)
         val source = cursor.source
         val kind = cursor.kind
-        val limit = if (source == Source.QQ && kind != Kind.Song) 20 else 30
+        val limit = when {
+            source == Source.Apple -> AppleCatalogApi.SEARCH_LIMIT
+            source == Source.QQ && kind != Kind.Song -> 20
+            else -> 30
+        }
         if (source == Source.Apple) {
             val response = when {
                 kind == null -> apple.searchTop(cursor.query, cursor.offset, limit, cursor.storefront, cursor.next)

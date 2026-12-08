@@ -3,6 +3,7 @@ package io.github.kid141252010.fantastic.data
 import android.util.AtomicFile
 import android.util.Base64
 import android.util.Log
+import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceTransport
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import java.io.File
@@ -48,8 +49,8 @@ import okhttp3.Response
  * See also web/amp.mjs, web/views/{search-results,home,browse,categories,album,artist,playlist}.mjs
  * and src/handlers.rs::LyricsQuery in the pinned .work/fantastic-upstream checkout.
  *
- * Search storefronts come from the signed-in Apple account transport. A missing or invalid
- * transport storefront fails the search; it never falls back to the saved manual region.
+ * Search defaults to the signed-in account storefront. An explicitly selected storefront overrides
+ * that region without changing the session-bound transport or falling back to a server.
  * Pass a language returned by [catalogLanguage] to catalogue methods. A null language leaves Apple's
  * storefront default in effect. Attribute/editorial JSON is retained, including unfamiliar resource types.
  */
@@ -157,12 +158,12 @@ class AppleCatalogApi internal constructor(
     suspend fun search(
         term: String,
         types: List<Entity> = SEARCH_TYPES,
-        limit: Int = 21,
+        limit: Int = SEARCH_LIMIT,
         storefront: String,
         language: String? = null,
     ): AppleSearchResult {
         require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
-        require(types.isNotEmpty() && limit > 0)
+        require(types.isNotEmpty() && limit in 1..SEARCH_LIMIT)
         return withSearchAccount(storefront) { transport, country ->
             val url = searchUrl("${catalog(country)}/search", SEARCH_PAGE_PARAMS + mapOf(
                 "term" to term, "types" to types.joinToString(",") { it.route }, "limit" to limit.toString(),
@@ -180,13 +181,13 @@ class AppleCatalogApi internal constructor(
     suspend fun searchTop(
         term: String,
         offset: Int = 0,
-        limit: Int = 30,
+        limit: Int = SEARCH_LIMIT,
         storefront: String,
         next: String? = null,
         language: String? = null,
     ): AppleSearchResult {
         require(term.isNotBlank()) { BackendText.catalogSearchTermEmpty }
-        require(offset >= 0 && limit > 0)
+        require(offset >= 0 && limit in 1..SEARCH_LIMIT)
         val params = SEARCH_PAGE_PARAMS.toMutableMap().apply {
             put("term", term)
             put("types", SEARCH_TYPES.joinToString(",") { it.route })
@@ -617,7 +618,7 @@ class AppleCatalogApi internal constructor(
         return AppleSearchResult(groups, response)
     }
 
-    /** Only account-owned search routes are allowed, including opaque next URLs. */
+    /** Only the selected storefront's search routes are allowed, including opaque next URLs. */
     private fun searchUrl(path: String, params: Map<String, String>, language: String?, storefront: String): HttpUrl {
         val parsed = APPLE_CATALOG_BASE.resolve(path)
             ?: throw IllegalArgumentException(BackendText.appleCatalogPathInvalid)
@@ -654,18 +655,31 @@ class AppleCatalogApi internal constructor(
         transport: AppleDeviceTransport,
         musicUserToken: String? = null,
     ): JsonObject {
+        val route = when {
+            url.encodedPath == "/v1/me/storefront" -> 4
+            url.encodedPath.endsWith("/suggestions") -> 3
+            url.queryParameter("groups") == "top" -> 1
+            else -> 2
+        }
+        val limit = url.queryParameter("limit")?.toIntOrNull() ?: 0
         var attempt = 0
         while (true) {
             accountRuntime.requireCurrent(transport)
+            PlaybackDebugDiagnostics.appleCatalog(route, step = 4, limit = limit)
             val response = try {
-                fetch(url, accountClient, "Bearer ${transport.developerToken}", musicUserToken)
+                fetch(url, accountClient, transport.developerToken, musicUserToken)
             } catch (error: IOException) {
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 8, limit = limit)
                 accountRuntime.requireCurrent(transport)
                 if (attempt >= 3) throw error
                 delay(500L shl attempt++)
                 continue
             }
             accountRuntime.requireCurrent(transport)
+            if (BuildConfig.DEBUG) {
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 5, httpStatus = response.code,
+                    appleCode = if (response.code in 200..299) 0 else appleCatalogErrorCode(response.body), limit = limit)
+            }
             if (response.code in RETRY_STATUS && attempt < 3) {
                 val retryAfter = response.retryAfter?.toLongOrNull()?.coerceIn(0, 32)?.times(1000L) ?: 0L
                 delay(maxOf(500L shl attempt++, retryAfter))
@@ -673,11 +687,15 @@ class AppleCatalogApi internal constructor(
             }
             if (response.code !in 200..299) throw httpFailure(response)
             try {
-                return json.parseToJsonElement(response.body) as? JsonObject
+                val body = json.parseToJsonElement(response.body) as? JsonObject
                     ?: throw IOException(BackendText.catalogNotObject)
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 6, httpStatus = response.code, limit = limit)
+                return body
             } catch (error: SerializationException) {
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit)
                 if (attempt >= 3) throw IOException(BackendText.catalogJsonInvalid, error)
             } catch (error: IOException) {
+                PlaybackDebugDiagnostics.appleCatalog(route, step = 7, httpStatus = response.code, limit = limit)
                 if (attempt >= 3) throw error
             }
             delay(500L shl attempt++)
@@ -743,17 +761,11 @@ class AppleCatalogApi internal constructor(
     private suspend fun fetch(
         url: HttpUrl,
         client: OkHttpClient = api.client,
-        authorization: String? = null,
+        developerToken: String? = null,
         musicUserToken: String? = null,
     ): HttpBody = suspendCancellableCoroutine { continuation ->
-        val builder = Request.Builder().url(url).get()
-        if (authorization != null) {
-            builder.header("Authorization", authorization)
-                .header("Origin", "https://music.apple.com")
-                .header("Referer", "https://music.apple.com/us/browse")
-                .header("Accept", "application/json")
-        }
-        if (musicUserToken != null) builder.header("Music-User-Token", musicUserToken)
+        val builder = if (developerToken != null) appleCatalogRequest(url, developerToken, musicUserToken)
+            else Request.Builder().url(url).get()
         val call = client.newCall(builder.build())
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -774,18 +786,18 @@ class AppleCatalogApi internal constructor(
 
     /** The transport is session-bound and obtains its token only through AppleDeveloperToken. */
     private suspend fun <T> withSearchAccount(
-        expectedStorefront: String? = null,
+        storefrontOverride: String? = null,
         block: suspend (AppleDeviceTransport, String) -> T,
     ): T {
+        PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 1)
         val consumer = "catalog-search:${UUID.randomUUID()}"
         accountRuntime.retainLease(consumer)
         try {
             val transport = accountRuntime.transport()
-            val storefront = accountStorefront(transport)
-            if (expectedStorefront != null && storefront != expectedStorefront) {
-                throw IOException(BackendText.appleCacheSourceMismatch)
-            }
+            PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 2)
+            val storefront = storefrontOverride?.let(::country) ?: accountStorefront(transport)
             accountRuntime.requireCurrent(transport)
+            PlaybackDebugDiagnostics.appleCatalog(route = 0, step = 3)
             return block(transport, storefront).also { accountRuntime.requireCurrent(transport) }
         } finally {
             accountRuntime.releaseLease(consumer)
@@ -840,6 +852,8 @@ class AppleCatalogApi internal constructor(
     }
 
     companion object {
+        // Apple catalog search accepts at most 25 resources per page.
+        internal const val SEARCH_LIMIT = 25
         private val MOTION_TALL_KEYS = listOf("motionDetailTall", "motionTallVideo3x4")
         private val MOTION_SQUARE_KEYS = listOf(
             "motionDetailSquare", "motionSquareVideo1x1", "motionArtistSquare1x1",
@@ -852,7 +866,7 @@ class AppleCatalogApi internal constructor(
         private val RETRY_STATUS = setOf(429, 502, 503, 504)
         private val SEARCH_TYPES = listOf(Entity.Song, Entity.Album, Entity.MusicVideo, Entity.Playlist, Entity.Artist)
         private val SEARCH_PAGE_PARAMS = mapOf(
-            "limit" to "21", "with" to "serverBubbles", "omit[resource]" to "autos",
+            "limit" to SEARCH_LIMIT.toString(), "with" to "serverBubbles", "omit[resource]" to "autos",
             "include[songs]" to "artists", "relate[songs]" to "albums",
         )
         private val PAGE_PARAMS = mapOf("art[url]" to "c,f", "extend" to "editorialArtwork,plainEditorialNotes", "omit[resource:artists]" to "autos")

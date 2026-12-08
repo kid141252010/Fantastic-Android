@@ -110,6 +110,13 @@ internal object PlaybackDebugDiagnostics {
         })
     }
 
+    /** Fixed numeric catalogue stages only; the shared Debug report never receives a query or credential. */
+    @Synchronized
+    fun appleCatalog(route: Int, step: Int, httpStatus: Int = 0, appleCode: Int = 0, limit: Int = 0) {
+        if (!BuildConfig.DEBUG) return
+        add("APPLE_CATALOG route=$route step=$step http=$httpStatus apple=$appleCode limit=$limit")
+    }
+
 
     @Synchronized
     fun clear() {
