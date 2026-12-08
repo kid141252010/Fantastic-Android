@@ -11,20 +11,22 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.zip.CRC32
 
 /** One payload writer, one append-only commit journal; no whole-track audio buffer or spool copy. */
 internal class AppleMp4Download(
     target: File,
     init: ByteArray,
-    private val identity: String,
+    private val identity: String?,
     private val maxBytes: Long,
     private val segmentCount: Int,
     private val reserve: (Long) -> Unit,
 ) : AutoCloseable {
     private val source = parseInit(init)
     private val file = RandomAccessFile(target, "rw")
-    private val journal = RandomAccessFile(File(target.path + ".checkpoint"), "rw")
+    private val checkpoint = File(target.path + ".checkpoint")
+    private val journal = if (identity != null) RandomAccessFile(checkpoint, "rw") else null
     private val chunks = ArrayList<Chunk>()
     private val samples = ArrayList<Sample>()
     private val offsets = ArrayList<Long>()
@@ -36,12 +38,13 @@ internal class AppleMp4Download(
     init {
         try {
             if (source.timescale <= 0 || segmentCount <= 0) throw badMp4()
+            if (journal == null) Files.deleteIfExists(checkpoint.toPath())
             if (!restore()) reset()
             file.setLength(committedEnd) // discard only bytes not covered by a durable commit
             file.seek(committedEnd)
             reserveEnd(committedEnd)
         } catch (error: Throwable) {
-            try { journal.close() } finally { file.close() }
+            try { journal?.close() } finally { file.close() }
             throw error
         }
     }
@@ -53,12 +56,15 @@ internal class AppleMp4Download(
         file.write(box("ftyp", concat(bytes("M4A "), u32(1), bytes("M4A "), bytes("mp42"), bytes("isom"), bytes("iso5"))))
         file.write(u32(1)); file.write(bytes("mdat")); file.write(u64(0))
         file.fd.sync()
-        journal.setLength(0); journal.seek(0)
-        journal.writeInt(0x414d4431); journal.writeUTF(identity); journal.writeInt(segmentCount)
-        journal.fd.sync()
+        journal?.let {
+            it.setLength(0); it.seek(0)
+            it.writeInt(0x414d4431); it.writeUTF(checkNotNull(identity)); it.writeInt(segmentCount)
+            it.fd.sync()
+        }
     }
 
     private fun restore(): Boolean {
+        val journal = journal ?: return false
         if (journal.length() == 0L || file.length() < 48L) return false
         try {
             journal.seek(0)
@@ -138,18 +144,20 @@ internal class AppleMp4Download(
         }
         if (savedChunks.isEmpty() || ticks <= 0) throw badMp4()
         file.fd.sync() // publish payload before its commit, never the other way round
-        val record = ByteArrayOutputStream()
-        DataOutputStream(record).use { output ->
-            output.writeInt(nextSegment); output.writeLong(position); output.writeInt(savedChunks.size)
-            for (chunk in savedChunks) {
-                output.writeInt(chunk.samples.size)
-                for (sample in chunk.samples) { output.writeInt(sample.duration); output.writeInt(sample.size) }
+        journal?.let {
+            val record = ByteArrayOutputStream()
+            DataOutputStream(record).use { output ->
+                output.writeInt(nextSegment); output.writeLong(position); output.writeInt(savedChunks.size)
+                for (chunk in savedChunks) {
+                    output.writeInt(chunk.samples.size)
+                    for (sample in chunk.samples) { output.writeInt(sample.duration); output.writeInt(sample.size) }
+                }
             }
+            val bytes = record.toByteArray()
+            if (bytes.size > 1_048_576) throw badMp4()
+            it.writeInt(bytes.size); it.write(bytes)
+            it.writeInt(CRC32().apply { update(bytes) }.value.toInt()); it.fd.sync()
         }
-        val bytes = record.toByteArray()
-        if (bytes.size > 1_048_576) throw badMp4()
-        journal.writeInt(bytes.size); journal.write(bytes)
-        journal.writeInt(CRC32().apply { update(bytes) }.value.toInt()); journal.fd.sync()
         for (chunk in savedChunks) {
             offsets += chunk.samples.first().dataOffset
             chunks += chunk; samples += chunk.samples
@@ -172,7 +180,7 @@ internal class AppleMp4Download(
         reserve(end)
     }
 
-    override fun close() { try { journal.close() } finally { file.close() } }
+    override fun close() { try { journal?.close() } finally { file.close() } }
 
     private data class Box(val type: String, val start: Int, val body: Int, val end: Int) { val size get() = end - start }
     private data class Sample(val duration: Int, val size: Int, val dataOffset: Long)

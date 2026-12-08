@@ -57,7 +57,7 @@ internal class AppleNativeExporter(
             }
             target.parentFile?.mkdirs()
             val resource = decrypt.verifiedRangeIdentity(track)
-            val identity = if (resource == null) UUID.randomUUID().toString() else fingerprint(key, track, resource)
+            val identity = resource?.let { fingerprint(key, track, it) }
             AppleMp4Download(target, track.initBytes, identity, request.maxBytes,
                 track.media.segments.size, reserve).use { output ->
                 progress(output.nextSegment * 99 / track.media.segments.size)
@@ -98,7 +98,8 @@ internal class AppleNativeExporter(
         }
     }
 
-    private fun fingerprint(key: PlaybackCacheKey, track: AppleResolvedTrack, resource: AppleSegmentRangeIdentity): String {
+    private fun fingerprint(key: PlaybackCacheKey, track: AppleResolvedTrack, resource: AppleSegmentRangeIdentity): String? {
+        val sourceText = track.media.sourceText ?: return null
         val hash = MessageDigest.getInstance("SHA-256")
         fun add(value: String) { hash.update(value.toByteArray(Charsets.UTF_8)); hash.update(0.toByte()) }
         add(key.appleAccountKey.orEmpty()); add(key.storefront); add(key.trackId)
@@ -106,7 +107,7 @@ internal class AppleNativeExporter(
         add(resource.total.toString()); add(resource.strongEtag.orEmpty()); add(resource.finalResource.orEmpty())
         hash.update(track.initBytes)
         // Includes exact ranges, timings and DRM-key identities; no URL/key material is stored in the journal.
-        add(track.media.sourceText)
+        add(sourceText)
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 

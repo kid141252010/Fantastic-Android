@@ -348,7 +348,7 @@ class AppleCatalogApi internal constructor(
     /** Search landing shelves include activities, apple-curators and editorial-items. */
     suspend fun categories(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
         request("/v1/recommendations/${country(storefront)}", mapOf(
-            "name" to "search-landing", "platform" to "web", "omit[resource]" to "autos",
+            "name" to "search-landing", "omit[resource]" to "autos",
             "extend" to "editorialArtwork", "art[url]" to "c,f",
             "types" to "activities,apple-curators,editorial-items",
         ), language)
@@ -882,7 +882,7 @@ class AppleCatalogApi internal constructor(
         )
         private val ALBUM_PARAMS = TRACK_PARAMS + mapOf(
             "fields[albums]" to "name,artistName,artwork,editorialVideo,playParams,url,trackCount,genreNames,releaseDate,recordLabel,copyright,editorialNotes,audioTraits,contentRating",
-            "platform" to "web", "extend" to "offers,editorialArtwork,editorialVideo,extendedAssetUrls",
+            "extend" to "offers,editorialArtwork,editorialVideo,extendedAssetUrls",
             "art[url]" to "f", "include" to "record-labels,artists", "meta[albums:tracks]" to "popularity",
             "include[songs]" to "artists,composers,albums", "include[music-videos]" to "artists",
             "include[playlists]" to "curator", "fields[artists]" to "name,url,artwork",
@@ -890,7 +890,7 @@ class AppleCatalogApi internal constructor(
             "views" to "appears-on,more-by-artist,related-videos,other-versions,you-might-also-like,audio-extras,video-extras",
         )
         private val ARTIST_PARAMS = mapOf(
-            "platform" to "web", "art[url]" to "c,f",
+            "art[url]" to "c,f",
             "extend" to "artistBio,isGroup,origin,bornOrFormed,editorialArtwork,editorialVideo,extendedAssetUrls,hero,plainEditorialNotes",
             "include" to "record-labels,artists", "include[songs]" to "artists,albums",
             "extend[playlists]" to "trackCount", "include[music-videos]" to "artists",
@@ -898,7 +898,7 @@ class AppleCatalogApi internal constructor(
             "views" to "appears-on-albums,compilation-albums,featured-albums,featured-on-albums,featured-release,full-albums,latest-release,live-albums,more-to-see,playlists,similar-artists,singles,music-videos,top-songs",
         )
         private val PLAYLIST_PARAMS = TRACK_PARAMS + mapOf(
-            "platform" to "web", "extend" to "offers,editorialArtwork,editorialVideo,trackCount", "art[url]" to "f",
+            "extend" to "offers,editorialArtwork,editorialVideo,trackCount", "art[url]" to "f",
             "include" to "tracks,curator", "omit[resource]" to "autos", "limit[tracks]" to "300",
             "fields[curators]" to "name,url", "fields[apple-curators]" to "name,url",
             "limit[view.more-by-curator]" to "15", "limit[view.featured-artists]" to "15", "views" to "more-by-curator,featured-artists",
@@ -911,7 +911,7 @@ class AppleCatalogApi internal constructor(
             "art[url]" to "c,f", "with" to "naturalLanguage",
         )
         private val GROUPING_PARAMS = mapOf(
-            "platform" to "web", "omit[resource:artists]" to "autos", "relate[songs]" to "albums",
+            "omit[resource:artists]" to "autos", "relate[songs]" to "albums",
             "include[albums]" to "artists", "include[songs]" to "artists", "include[music-videos]" to "artists",
             "include[stations]" to "events,radio-show", "extend[station-events]" to "editorialVideo",
             "fields[artists]" to "name,url,artwork,editorialArtwork,genreNames,plainEditorialNotes",
@@ -919,24 +919,24 @@ class AppleCatalogApi internal constructor(
             "tabs" to "nonsubscriber", "art[url]" to "c,f", "extend" to "editorialArtwork,artistUrl,plainEditorialNotes",
         )
         private val ROOM_PARAMS = mapOf(
-            "platform" to "web", "omit[resource:artists]" to "autos", "relate[songs]" to "albums",
+            "omit[resource:artists]" to "autos", "relate[songs]" to "albums",
             "include[albums]" to "artists", "include[songs]" to "artists",
             "fields[albums]" to "artistName,artistUrl,artwork,contentRating,editorialArtwork,editorialNotes,name,playParams,releaseDate,url,trackCount",
             "extend[albums]" to "artistUrl", "art[url]" to "c,f", "extend" to "editorialArtwork,plainEditorialNotes",
         )
         private val MULTIROOM_PARAMS = mapOf(
-            "platform" to "web", "omit[resource:artists]" to "autos", "include[songs]" to "artists",
+            "omit[resource:artists]" to "autos", "include[songs]" to "artists",
             "relate[songs]" to "albums", "art[url]" to "c,f", "extend" to "editorialArtwork,uber,lockupStyle,plainEditorialNotes",
         )
         private val CURATOR_PARAMS = mapOf(
-            "platform" to "web", "art[url]" to "c,f", "include" to "grouping,playlists",
+            "art[url]" to "c,f", "include" to "grouping,playlists",
             "extend[apple-curators]" to "playlistCount", "extend[curators]" to "playlistCount",
             "extend" to "editorialArtwork,plainEditorialNotes", "omit[resource:artists]" to "autos",
             "include[songs]" to "artists", "relate[songs]" to "albums",
             "fields[albums]" to "artistName,artistUrl,artwork,contentRating,editorialArtwork,name,playParams,releaseDate,url,trackCount",
         )
         private val CHART_PARAMS = mapOf(
-            "platform" to "web", "types" to "albums,songs,music-videos,playlists", "with" to "cityCharts,dailyGlobalTopCharts",
+            "types" to "albums,songs,music-videos,playlists", "with" to "cityCharts,dailyGlobalTopCharts",
             "include" to "tracks", "include[songs]" to "artists", "relate[songs]" to "albums",
             "include[albums]" to "artists", "include[music-videos]" to "artists", "fields[artists]" to "name,url",
             "fields[albums]" to "artistName,artistUrl,artwork,contentRating,editorialArtwork,name,playParams,releaseDate,url,trackCount",

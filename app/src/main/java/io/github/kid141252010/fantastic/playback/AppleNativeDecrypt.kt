@@ -431,9 +431,11 @@ internal class AppleNativeDecrypt(
         preparationProfile = profile
         preparationDownload = download
         val selection = AppleReplaySelection(adamId, wanted ?: profile.quality, profile.spatial)
-        replayCache.prepared(replaySession, selection)?.let { cached ->
-            replayPreparation = cached
-            return cached.value
+        if (!download) {
+            replayCache.prepared(replaySession, selection)?.let { cached ->
+                replayPreparation = cached
+                return cached.value
+            }
         }
         val track = prepareRemote(adamId, wanted, profile, priority, download)
         replayPreparation = track.replayPreparation(selection)
