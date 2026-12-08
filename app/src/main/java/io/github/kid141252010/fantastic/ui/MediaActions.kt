@@ -105,6 +105,7 @@ internal fun MediaActionContent(
     val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val playerState by app.player.state.collectAsStateWithLifecycle()
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
+    val downloadAllowed = hit.source != Source.Apple || app.appleRuntime.state.value.accountKey != null
     val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
     fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
@@ -317,13 +318,14 @@ internal fun MediaActionContent(
             DownloadStatus.Downloading, DownloadStatus.Queued -> SheetAction(stringResource(R.string.library_action_cancel_download), Icons.Outlined.Download, onClick = {
                 app.downloads.cancel(download.key); onDismiss()
             })
-            DownloadStatus.Failed, DownloadStatus.Cancelled -> if (hit.source != Source.Apple) SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download, onClick = {
-                app.downloads.retry(download.key); onDismiss()
-            })
-            null -> if (hit.source != Source.Apple) {
+            DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download,
+                detail = if (downloadAllowed) null else stringResource(R.string.backend_apple_device_runtime_unavailable),
+                onClick = if (!downloadAllowed) null else ({ app.downloads.retry(download.key); onDismiss() }))
+            null -> {
                 if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
                     SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
-                        onClick = if (resolving) null else ({ withSongs { app.downloads.enqueue(it) } }))
+                        detail = if (downloadAllowed) null else stringResource(R.string.backend_apple_device_runtime_unavailable),
+                        onClick = if (resolving || !downloadAllowed) null else ({ withSongs { app.downloads.enqueue(it) } }))
             }
         }
         if (!nowPlaying && playerState.canEditQueue) {

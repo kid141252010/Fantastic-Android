@@ -236,7 +236,7 @@ internal fun LibraryAlbumScreen(
                     }) else null,
                     onPlay = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0) }) else null,
                     onShuffle = if (displayTracks.isNotEmpty()) ({ app.player.playQueue(displayTracks, 0, shuffle = true) }) else null,
-                    onAction = if (downloads.tracks.isNotEmpty() && !allReady && album.source != Source.Apple) ({ app.downloads.enqueue(downloads.tracks) }) else null,
+                    onAction = if (downloads.tracks.isNotEmpty() && !allReady) ({ app.downloads.enqueue(downloads.tracks) }) else null,
                     actionLabel = stringResource(R.string.library_download_saved_tracks),
                     actionReady = allReady,
                     onActionReady = if (allReady) ({ collectionRemoval = downloads.removalRequest(album.title) }) else null,

@@ -85,12 +85,14 @@ internal fun rememberCollectionDownloads(
     storefront: String = app.prefs.storefrontState.collectAsStateWithLifecycle().value,
 ): CollectionDownloads {
     val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val device by app.appleRuntime.state.collectAsStateWithLifecycle()
     val selectedStorefront = storefront.normalizedAppleCountry()
     val records = remember(entries) { entries.associateBy { it.track.mediaId } }
     val unique = remember(tracks) { tracks.distinctBy { it.mediaId } }
-    val eligible = remember(unique, selectedStorefront) {
+    val eligible = remember(unique, selectedStorefront, device.accountKey) {
         unique.filter { track -> track.source.validSongId(track.id) &&
-            (track.source != Source.Apple || track.country.normalizedAppleCountry() != null || selectedStorefront != null) }
+            (track.source != Source.Apple || device.accountKey != null &&
+                (track.country.normalizedAppleCountry() != null || selectedStorefront != null)) }
     }
     val unavailable = unique.size - eligible.size
     return remember(eligible, records, selectedStorefront, unavailable) {
@@ -105,7 +107,7 @@ internal fun rememberCollectionDownloads(
             }
         }
         CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable,
-            eligible.none { it.source == Source.Apple })
+            eligible.isNotEmpty())
     }
 }
 

@@ -2,8 +2,10 @@ package io.github.kid141252010.fantastic.playback
 import io.github.kid141252010.fantastic.data.BackendText
 
 import android.media.MediaExtractor
+import android.content.Context
 import android.media.MediaFormat
 import io.github.kid141252010.fantastic.data.NeteaseApi
+import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.NeteasePlayFailure
 import io.github.kid141252010.fantastic.data.NeteaseAudio
 import io.github.kid141252010.fantastic.data.Source
@@ -19,6 +21,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 
 internal data class FullAudioRequest(
     val track: Track,
@@ -47,6 +50,9 @@ internal data class AudioFileInfo(
 
 /** Transfers one complete source file into the caller-owned temporary file. */
 internal class AudioFileTransfer(
+    private val context: Context,
+    private val prefs: Prefs,
+    private val appleMediaClient: OkHttpClient,
     private val http: NativeAudioHttp,
     private val netease: NeteaseApi,
 ) {
@@ -59,7 +65,7 @@ internal class AudioFileTransfer(
     ): AudioFileInfo {
         require(request.maxBytes > 0) { BackendText.cacheLimitInvalid }
         if (request.track.source == Source.Apple) {
-            throw IOException(BackendText.appleDeviceStreamingOnly)
+            return AppleNativeExporter(context, prefs, appleMediaClient).export(request, target, reserve, progress)
         }
         withContext(Dispatchers.IO) { target.parentFile?.mkdirs() }
         val duration = maxOf(request.track.durationMs, request.expectedDurationMs)

@@ -624,11 +624,12 @@ private fun DetailBody(
                     ?.takeUnless { artistPage || loaded.song != null }?.let { section ->
                     { playCollection(section, firstPlayable, true) }
                 }
+                val downloadAllowed = target.source != Source.Apple || app.appleRuntime.state.value.accountKey != null
                 val onDownload: (() -> Unit)? = when {
-                    interactive && target.source != Source.Apple && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
+                    interactive && downloadAllowed && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
                          entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
                      })
-                    interactive && target.source != Source.Apple && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
+                    interactive && downloadAllowed && !artistPage && !collectionHeader && playable.isNotEmpty() -> ({
                          if (playableSection != null && loaded.song == null) loadCollection(playableSection) { app.downloads.enqueue(it) }
                          else app.downloads.enqueue(playable)
                      })

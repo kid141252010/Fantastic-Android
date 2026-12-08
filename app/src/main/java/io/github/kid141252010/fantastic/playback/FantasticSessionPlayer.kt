@@ -220,6 +220,16 @@ internal class FantasticSessionPlayer(
                 }
         }
         scope.launch { cache.runPending() }
+        scope.launch {
+            val runtime = (appContext as io.github.kid141252010.fantastic.FantasticApp).appleRuntime
+            runtime.state.map { it.accountKey }.distinctUntilChanged().collect { account ->
+                if (current?.track?.source == Source.Apple && selectedStream?.offline != null &&
+                    selectedStream?.key?.appleAccountKey != account) {
+                    handleStop()
+                    publish()
+                }
+            }
+        }
         scope.launch(Dispatchers.Main) { cache.revision.collect { if (!released && !switching) syncUpcoming() } }
         scope.launch {
             apple.state.collect { state ->
@@ -786,6 +796,8 @@ internal class FantasticSessionPlayer(
             val key = account?.let { PlaybackCacheKey.device(it, storefront, track.id) }
             val profile = applePlaybackProfile(appContext, prefs, key?.let(cache::appleNetwork))
             val preferred = song.quality ?: profile.quality
+            val offline = downloads.audio(track, song.quality)
+            if (offline != null) return Stream(song, "", key, preferred, offline.quality, offline, null)
             return Stream(song, "", key, preferred, preferred, null, null)
         }
         val account = track.source.musicProvider?.let(accounts::session)

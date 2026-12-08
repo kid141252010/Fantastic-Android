@@ -68,6 +68,16 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     private var activeLogin: LoginAttempt? = null
     private var traceLogin: LoginAttempt? = null
     private var transportTrace: TransportTrace? = null
+    private data class ManifestRequest(val epoch: Long, val generation: Long, val revision: Long,
+        val account: String, val song: String, val download: Boolean)
+    private val manifests = AppleAuthorizationMemo<ManifestRequest, String>(scope, 64) { 1L }
+
+    private fun manifestRequest(adamId: String, download: Boolean, session: AppleDeviceSession) =
+        ManifestRequest(session.epoch, session.generation, session.revision, session.accountKey, adamId, download)
+
+    fun forgetManifest(adamId: String, download: Boolean, session: AppleDeviceSession) {
+        manifests.forget(manifestRequest(adamId, download, session))
+    }
 
     private fun appendTraceLocked(stage: String, value: Int = 0) {
         if (!BuildConfig.DEBUG) return
@@ -209,6 +219,8 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                     },
                 )
             }
+            if (previous.runtimeEpoch != next.runtimeEpoch || previous.loginGeneration != next.loginGeneration ||
+                previous.accountKey != next.accountKey || next.login != AppleLoginState.SignedIn) manifests.clear()
             _state.value = next
             if (next.login != AppleLoginState.Challenge || _challenge.value?.let {
                     it.runtimeEpoch != next.runtimeEpoch || it.loginGeneration != next.loginGeneration
@@ -294,6 +306,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         require(username.isNotBlank() && password.isNotEmpty())
         val attempt = synchronized(lock) {
             check(activeLogin == null) { "apple_login_in_progress" }
+            manifests.clear()
             LoginAttempt(link, UUID.randomUUID().toString(), revision.incrementAndGet()).also {
                 activeLogin = it
                 traceLogin = it
@@ -370,6 +383,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         if (interactiveOnly && attempt == null && _challenge.value == null &&
             current.login != AppleLoginState.Authenticating && current.login != AppleLoginState.Challenge) return null
         revision.incrementAndGet()
+        manifests.clear()
         _challenge.value = null
         attempt?.let {
             it.cancelled = true
@@ -410,6 +424,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     suspend fun logoutAccount() {
         (appContext as FantasticApp).appleReplayCache.updateSession(null)
         revision.incrementAndGet()
+        manifests.clear()
         _challenge.value = null
         withRemote { it.api.logout() }
     }
@@ -486,7 +501,13 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
 
     suspend fun manifest(adamId: String, download: Boolean, session: AppleDeviceSession): String = withRemote { link ->
         checkSession(link, session)
-        val result = link.api.manifest(adamId, download, session.epoch, session.generation, session.accountKey)
+        val result = manifests.get(manifestRequest(adamId, download, session)) {
+            checkSession(link, session)
+            link.api.manifest(adamId, download, session.epoch, session.generation, session.accountKey).also {
+                currentCoroutineContext().ensureActive()
+                checkSession(link, session)
+            }
+        }
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
         result
@@ -521,6 +542,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     private fun disconnected(owner: RuntimeConnection, diagnostic: String) {
         synchronized(lock) {
             if (connection !== owner) return
+            manifests.clear()
             activeLogin?.let { finishTraceLocked(it, "rpc_failed", "apple_login_service_unavailable") }
             connection = null
             revision.incrementAndGet()
@@ -558,6 +580,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         val owner = synchronized(lock) {
             if (closed) return
             closed = true
+            manifests.clear()
             consumers.clear()
             activeLogin?.let {
                 it.cancelled = true

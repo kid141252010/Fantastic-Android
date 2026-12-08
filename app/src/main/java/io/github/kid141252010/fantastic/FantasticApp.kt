@@ -53,7 +53,7 @@ class FantasticApp : Application() {
         }).build()
     }
     internal val audioHttp by lazy { NativeAudioHttp(api.client) }
-    private val audioTransfer by lazy { AudioFileTransfer(audioHttp, netease) }
+    private val audioTransfer by lazy { AudioFileTransfer(this, prefs, appleMediaClient, audioHttp, netease) }
     internal val downloads by lazy { OfflineDownloads(this, prefs, audioTransfer) }
     internal val playbackCache by lazy { PlaybackCache(this, prefs, audioTransfer) }
     internal val appleReplayCache by lazy {
