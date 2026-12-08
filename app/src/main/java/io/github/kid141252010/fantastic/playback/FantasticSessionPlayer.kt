@@ -370,7 +370,7 @@ internal class FantasticSessionPlayer(
                 val matches = appleSong(state)?.uid == song.uid
                 if (!matches || state.error != null || state.qualityLabel == null && state.audioDetails == null) null else {
                     CurrentAudio(song.track.mediaId, indexOfCurrent(), song.uid, song.track.source,
-                        song.quality ?: apple.activeCacheSource?.profile?.quality, state.quality, state.qualityLabel, state.audioDetails)
+                        song.quality ?: selectedStream?.requestedQuality, state.quality, state.qualityLabel, state.audioDetails)
                 }
             }
             else -> currentNativeStream()?.let { stream ->
@@ -1011,6 +1011,5 @@ internal class FantasticSessionPlayer(
     private companion object {
         const val PREVIOUS_THRESHOLD_MS = 4_000L
         const val TAG = "FantasticPlayback"
-        val HOSTED_SPATIAL = setOf("joc2", "jocbin", "ec3")
     }
 }

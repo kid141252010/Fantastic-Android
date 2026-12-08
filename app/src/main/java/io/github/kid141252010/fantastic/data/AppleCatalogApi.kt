@@ -42,7 +42,7 @@ import okhttp3.Request
 import okhttp3.Response
 
 /**
- * Native catalogue access. Account-owned search goes directly to Apple; other routes keep their transport.
+ * Native catalogue access. Every Apple route uses the signed-in account transport.
  * Contracts (upstream f1ecbdd0654ec1efc6d8248cfe14925fddcc88cd):
  * https://github.com/kid141252010/Fantastic/blob/f1ecbdd0654ec1efc6d8248cfe14925fddcc88cd/src/lib.rs
  * See also web/amp.mjs, web/views/{search-results,home,browse,categories,album,artist,playlist}.mjs
