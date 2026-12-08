@@ -242,22 +242,22 @@ private object AppleSegmentAdmission {
     }
 }
 
-private class AppleRangeTicket(val priority: AppleSegmentPriority) {
+private class AppleRequestTicket(val priority: AppleSegmentPriority) {
     var state = AppleTicketState.Queued
     var enqueued = false
     val granted = CompletableDeferred<Unit>()
 }
 
-private object AppleRangeAdmission {
+internal class AppleRequestAdmission(private val limit: Int, private val nonPlaybackLimit: Int) {
     private val lock = Any()
-    private val playback = ArrayDeque<AppleRangeTicket>()
-    private val download = ArrayDeque<AppleRangeTicket>()
-    private val background = ArrayDeque<AppleRangeTicket>()
+    private val playback = ArrayDeque<AppleRequestTicket>()
+    private val download = ArrayDeque<AppleRequestTicket>()
+    private val background = ArrayDeque<AppleRequestTicket>()
     private var active = 0
     private var nonPlaybackActive = 0
 
     suspend fun <T> withRequest(priority: AppleSegmentPriority, block: suspend () -> T): T {
-        val ticket = AppleRangeTicket(priority)
+        val ticket = AppleRequestTicket(priority)
         try {
             acquire(ticket)
             return block()
@@ -266,7 +266,7 @@ private object AppleRangeAdmission {
         }
     }
 
-    private suspend fun acquire(ticket: AppleRangeTicket) {
+    private suspend fun acquire(ticket: AppleRequestTicket) {
         currentCoroutineContext().ensureActive()
         val grants = synchronized(lock) {
             ticket.enqueued = true
@@ -278,7 +278,7 @@ private object AppleRangeAdmission {
         currentCoroutineContext().ensureActive()
     }
 
-    private fun release(ticket: AppleRangeTicket) {
+    private fun release(ticket: AppleRequestTicket) {
         val grants = synchronized(lock) {
             when (ticket.state) {
                 AppleTicketState.Queued -> if (ticket.enqueued) queue(ticket.priority).remove(ticket)
@@ -301,13 +301,13 @@ private object AppleRangeAdmission {
         AppleSegmentPriority.Background -> background
     }
 
-    private fun drain(): List<AppleRangeTicket> {
-        val grants = ArrayList<AppleRangeTicket>()
-        while (active < APPLE_RANGE_REQUESTS_MAX) {
+    private fun drain(): List<AppleRequestTicket> {
+        val grants = ArrayList<AppleRequestTicket>()
+        while (active < limit) {
             val ticket = when {
                 playback.isNotEmpty() -> playback.removeFirst()
-                nonPlaybackActive < APPLE_RANGE_REQUESTS_BACKGROUND_MAX && download.isNotEmpty() -> download.removeFirst()
-                nonPlaybackActive < APPLE_RANGE_REQUESTS_BACKGROUND_MAX && background.isNotEmpty() -> background.removeFirst()
+                nonPlaybackActive < nonPlaybackLimit && download.isNotEmpty() -> download.removeFirst()
+                nonPlaybackActive < nonPlaybackLimit && background.isNotEmpty() -> background.removeFirst()
                 else -> break
             }
             ticket.enqueued = false
@@ -319,6 +319,10 @@ private object AppleRangeAdmission {
         return grants
     }
 }
+
+internal val appleRangeAdmission = AppleRequestAdmission(APPLE_RANGE_REQUESTS_MAX, APPLE_RANGE_REQUESTS_BACKGROUND_MAX)
+// Keep only one sample RPC in the existing serial actor; queued playback overtakes queued exports.
+internal val appleSampleProcessing = AppleRequestAdmission(1, 1)
 
 private class AppleSegmentFlight(val ticket: AppleSegmentTicket) {
     val result = CompletableDeferred<ByteArray>()
@@ -576,7 +580,7 @@ internal class AppleNativeDecrypt(
         return AppleResolvedTrack(variant, media, patched, alacCookie, alacConfig, null, null, alacTiming)
     }
 
-    suspend fun fetchInit(track: AppleResolvedTrack): ByteArray = track.initBytes.copyOf()
+    suspend fun fetchInit(track: AppleResolvedTrack): ByteArray = track.initBytes
 
 
     private fun replayBlock(track: AppleResolvedTrack, index: Int): AppleReplayBlock? {
@@ -591,17 +595,33 @@ internal class AppleNativeDecrypt(
         return replayCache.contains(replaySession, track.replayKey(), block)
     }
 
+    internal fun segmentSource(track: AppleResolvedTrack, priority: AppleSegmentPriority): AppleSegmentSource =
+        object : AppleSegmentSource {
+            override val count get() = track.media.segments.size
+            override fun length(index: Int) = track.media.segments[index].range.length
+            override fun lookahead() = segmentLookahead(track, priority)
+            override fun healthy() = ensureSegmentHealthy(track)
+            override fun cached(index: Int) = hasReplaySegment(track, index)
+            override fun prioritize(index: Int) = prioritizeSegment(track, index)
+            override fun releasePriority(index: Int) = releaseSegmentPriority(track, index)
+            override suspend fun read(index: Int, beforeProcessing: suspend () -> Unit,
+                transportReady: suspend () -> Unit) = readSegment(track, index, priority, beforeProcessing, transportReady)
+            override fun trace(index: Int, queued: Int, heldBytes: Long, queuedBytes: Long, waitNanos: Long) {
+                if (BuildConfig.DEBUG) Log.d("FantasticPlayback", "apple-window role=$priority index=$index queued=$queued " +
+                    "heldBytes=$heldBytes queuedBytes=$queuedBytes waitMs=${waitNanos / 1_000_000} range=${segmentRangeMode(track)}")
+            }
+        }
 
-    internal suspend fun readPlaybackSegment(track: AppleResolvedTrack, index: Int): AppleReplayRead =
-        readSegment(track, index, AppleSegmentPriority.Playback)
 
-    private suspend fun readSegment(track: AppleResolvedTrack, index: Int, priority: AppleSegmentPriority): AppleReplayRead {
+    private suspend fun readSegment(track: AppleResolvedTrack, index: Int, priority: AppleSegmentPriority,
+        beforeProcessing: suspend () -> Unit, transportReady: suspend () -> Unit): AppleReplayRead {
         currentCoroutineContext().ensureActive()
         ensureSegmentHealthy(track)
         val block = replayBlock(track, index)
-        val read = if (block == null) AppleReplayRead(fetchSegmentTransport(track, index, priority), hit = false)
+        val read = if (block == null) AppleReplayRead(
+            fetchSegmentTransport(track, index, priority, beforeProcessing, transportReady), hit = false)
         else replayCache.readOrLoad(replaySession, track.replayKey(), block, replayPreparation) {
-            fetchSegmentTransport(originFor(track, priority), index, priority)
+            fetchSegmentTransport(originFor(track, priority), index, priority, beforeProcessing, transportReady)
         }
         ensureSegmentHealthy(track)
         return read
@@ -618,18 +638,12 @@ internal class AppleNativeDecrypt(
         }
     }
 
-    suspend fun fetchSegment(
-        track: AppleResolvedTrack,
-        index: Int,
-        priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
-    ): ByteArray {
-        return readSegment(track, index, priority).bytes
-    }
-
     private suspend fun fetchSegmentTransport(
         track: AppleResolvedTrack,
         index: Int,
         priority: AppleSegmentPriority,
+        beforeProcessing: suspend () -> Unit,
+        transportReady: suspend () -> Unit,
     ): ByteArray {
         if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
         ensureSegmentHealthy(track)
@@ -669,7 +683,7 @@ internal class AppleNativeDecrypt(
                     return bytes
                 }
                 ensureSegmentHealthy(track)
-                val fetched = produceSegment(track, index, pending.ticket)
+                val fetched = produceSegment(track, index, pending.ticket, beforeProcessing, transportReady)
                 ensureSegmentHealthy(track)
                 cache?.let {
                     it.publishRangeIdentity(fetched.cacheIdentity)
@@ -712,13 +726,14 @@ internal class AppleNativeDecrypt(
             track.variant.sampleRate, track.variant.bitDepth, segment.range)
     }
 
-    private suspend fun produceSegment(track: AppleResolvedTrack, index: Int, ticket: AppleSegmentTicket): AppleFetchedSegment {
+    private suspend fun produceSegment(track: AppleResolvedTrack, index: Int, ticket: AppleSegmentTicket,
+        beforeProcessing: suspend () -> Unit, transportReady: suspend () -> Unit): AppleFetchedSegment {
         var status = "failed"
         var size = 0
         try {
             AppleSegmentAdmission.acquire(ticket)
             AppleSegmentAdmission.trace(ticket, track, index, "start", 0, null)
-            val fetched = fetchSegmentUncached(track, index, ticket.job, ticket.priority)
+            val fetched = fetchSegmentUncached(track, index, ticket.job, ticket.priority, beforeProcessing, transportReady)
             ensureSegmentHealthy(track)
             size = fetched.bytes.size
             status = "ready"
@@ -769,10 +784,14 @@ internal class AppleNativeDecrypt(
     }
 
     private suspend fun fetchSegmentUncached(track: AppleResolvedTrack, index: Int, job: Long,
-        priority: AppleSegmentPriority): AppleFetchedSegment {
+        priority: AppleSegmentPriority, beforeProcessing: suspend () -> Unit,
+        transportReady: suspend () -> Unit): AppleFetchedSegment {
         val segment = track.media.segments.getOrNull(index) ?: throw IOException(BackendText.appleSegmentFailed(416))
         val fetched = fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
             job = job, index = index, priority = priority)
+        transportReady()
+        beforeProcessing()
+        currentCoroutineContext().ensureActive()
         deviceRuntime(deviceSession)
         if (segment.keyKind == KeyKind.WIDEVINE) return AppleFetchedSegment(fetched.bytes,
             fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
@@ -782,9 +801,11 @@ internal class AppleNativeDecrypt(
             val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
             val uri = checkNotNull(segment.keyUri)
             try {
-                deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
-                    IntArray(samples.size) { samples[it].end - samples[it].start },
-                    Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+                appleSampleProcessing.withRequest(priority) {
+                    deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
+                        IntArray(samples.size) { samples[it].end - samples[it].start },
+                        Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+                }
             } catch (error: Exception) {
                 if (error !is CancellationException) {
                     PlaybackDebugDiagnostics.audio("Apple", track.media.adamId, track.variant.groupId,
@@ -1072,7 +1093,7 @@ internal class AppleNativeDecrypt(
         priority: AppleSegmentPriority,
         destination: ByteArray?,
         destinationOffset: Int,
-    ): AppleRangeReply = AppleRangeAdmission.withRequest(priority) {
+    ): AppleRangeReply = appleRangeAdmission.withRequest(priority) {
         withContext(Dispatchers.IO) {
             kotlinx.coroutines.suspendCancellableCoroutine { cont ->
                 val call = client.newCall(request)

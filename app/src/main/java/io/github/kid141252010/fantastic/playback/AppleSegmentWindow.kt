@@ -1,12 +1,10 @@
 package io.github.kid141252010.fantastic.playback
 
-import android.os.SystemClock
-import android.util.Log
-import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.data.BackendText
 import java.io.IOException
 import java.util.ArrayDeque
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -74,10 +72,22 @@ private val AppleSegmentPriority.budgetLimit: Long
 
 
 
+/** The transport hook fires only on a miss, after validated bytes arrive and before processing. */
+internal interface AppleSegmentSource {
+    val count: Int
+    fun length(index: Int): Long
+    fun lookahead(): Int
+    fun healthy()
+    fun cached(index: Int): Boolean
+    fun prioritize(index: Int)
+    fun releasePriority(index: Int)
+    suspend fun read(index: Int, beforeProcessing: suspend () -> Unit, transportReady: suspend () -> Unit): AppleReplayRead
+    fun trace(index: Int, queued: Int, heldBytes: Long, queuedBytes: Long, waitNanos: Long) {}
+}
+
 /** Serial consumer, bounded IO producers; the caller supplies its existing supervisor scope. */
 internal class AppleSegmentWindow(
-    private val decrypt: AppleNativeDecrypt,
-    private val track: AppleResolvedTrack,
+    private val source: AppleSegmentSource,
     private val scope: CoroutineScope,
     private val priority: AppleSegmentPriority,
 ) {
@@ -95,16 +105,16 @@ internal class AppleSegmentWindow(
         APPLE_DOWNLOAD_SEGMENT_BUFFER_BYTES else APPLE_ALAC_SEGMENT_BUFFER_BYTES
 
     suspend fun read(index: Int): ByteArray {
-        val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        val started = System.nanoTime()
         try {
             currentCoroutineContext().ensureActive()
             scope.coroutineContext.ensureActive()
             check(!closed) { "Apple segment window is closed" }
-            if (index !in track.media.segments.indices) throw IOException(BackendText.appleSegmentFailed(416))
-            decrypt.segmentLookahead(track, priority)
+            if (index !in 0 until source.count) throw IOException(BackendText.appleSegmentFailed(416))
+            source.lookahead()
             if (index == heldIndex) {
                 val bytes = checkNotNull(held)
-                decrypt.ensureSegmentHealthy(track)
+                source.healthy()
                 return bytes
             }
             if (heldIndex >= 0 && index != heldIndex + 1 || queued.isNotEmpty() && queued.first.index != index) reset()
@@ -112,20 +122,28 @@ internal class AppleSegmentWindow(
             if (queued.isEmpty() && priority == AppleSegmentPriority.Playback) {
                 val length = declaredLength(index)
                 AppleSegmentWindowMemoryBudget.acquire(priority, length)
+                heldBytes = length
+                val processed = CompletableDeferred<Unit>()
+                next = index + 1
                 var retained = false
                 try {
-                    val read = withContext(Dispatchers.IO) { decrypt.readPlaybackSegment(track, index) }
+                    val read = withContext(Dispatchers.IO) {
+                        source.read(index, {}, { if (source.lookahead() > 1) fill(predecessor = processed) })
+                    }
+                    processed.complete(Unit)
                     val bytes = read.bytes
-                    decrypt.ensureSegmentHealthy(track)
+                    source.healthy()
                     hold(index, bytes)
                     retained = true
-                    next = index + 1
                     // Restarting on replay must not fetch ahead of the available clear audio.
                     if (!read.hit) fill()
-                    decrypt.ensureSegmentHealthy(track)
+                    source.healthy()
                     return bytes
+                } catch (error: Throwable) {
+                    processed.completeExceptionally(error)
+                    throw error
                 } finally {
-                    if (!retained) AppleSegmentWindowMemoryBudget.release(priority, length)
+                    if (!retained) releaseHeld()
                 }
             }
             if (queued.isEmpty()) {
@@ -134,23 +152,19 @@ internal class AppleSegmentWindow(
             }
             val pending = queued.firstOrNull() ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.WindowEntry)
             val bytes = pending.result.await()
-            decrypt.ensureSegmentHealthy(track)
+            source.healthy()
             queued.removeFirst()
             queuedBytes -= pending.length
             setUrgentSegment(queued.peekFirst()?.index ?: -1)
             hold(index, bytes)
             fill()
-            decrypt.ensureSegmentHealthy(track)
+            source.healthy()
             return bytes
         } catch (error: Throwable) {
             setUrgentSegment(-1)
             throw error
         } finally {
-            if (BuildConfig.DEBUG) {
-                Log.d("FantasticPlayback", "apple-window role=$priority index=$index queued=${queued.size} " +
-                    "heldBytes=$heldBytes queuedBytes=$queuedBytes waitMs=${SystemClock.elapsedRealtime() - started} " +
-                    "range=${decrypt.segmentRangeMode(track)}")
-            }
+            source.trace(index, queued.size, heldBytes, queuedBytes, System.nanoTime() - started)
         }
     }
 
@@ -169,19 +183,19 @@ internal class AppleSegmentWindow(
 
     private fun setUrgentSegment(index: Int) {
         if (priority != AppleSegmentPriority.Playback || index == urgentIndex) return
-        if (urgentIndex >= 0) decrypt.releaseSegmentPriority(track, urgentIndex)
+        if (urgentIndex >= 0) source.releasePriority(urgentIndex)
         urgentIndex = index
-        if (index >= 0) decrypt.prioritizeSegment(track, index)
+        if (index >= 0) source.prioritize(index)
     }
 
-    private suspend fun fill(waitForFirst: Boolean = false) {
+    private suspend fun fill(waitForFirst: Boolean = false, predecessor: Deferred<*>? = null) {
         currentCoroutineContext().ensureActive()
         scope.coroutineContext.ensureActive()
-        val lookahead = decrypt.segmentLookahead(track, priority)
+        val lookahead = source.lookahead()
         val limit = if (priority != AppleSegmentPriority.Playback && held != null) maxOf(1, lookahead - 1) else lookahead
         setUrgentSegment(queued.peekFirst()?.index ?: -1)
-        while (next < track.media.segments.size && queued.size < limit) {
-            if (priority == AppleSegmentPriority.Playback && decrypt.hasReplaySegment(track, next)) break
+        while (next < source.count && queued.size < limit) {
+            if (priority == AppleSegmentPriority.Playback && source.cached(next)) break
             currentCoroutineContext().ensureActive()
             scope.coroutineContext.ensureActive()
             val length = declaredLength(next)
@@ -195,7 +209,10 @@ internal class AppleSegmentWindow(
             }
             try {
                 val newQueuedBytes = Math.addExact(queuedBytes, length)
-                val result = scope.async(Dispatchers.IO) { decrypt.fetchSegment(track, index, priority) }
+                val previous = queued.peekLast()?.result ?: predecessor
+                val result = scope.async(Dispatchers.IO) {
+                    source.read(index, { previous?.await(); Unit }, {}).bytes
+                }
                 queuedBytes = newQueuedBytes
                 queued.addLast(Pending(index, length, result))
                 next++
@@ -207,7 +224,7 @@ internal class AppleSegmentWindow(
     }
 
     private fun declaredLength(index: Int): Long {
-        val length = track.media.segments[index].range.length
+        val length = source.length(index)
         if (length <= 0L) throw IOException(BackendText.appleSegmentFailed(416))
         return length
     }

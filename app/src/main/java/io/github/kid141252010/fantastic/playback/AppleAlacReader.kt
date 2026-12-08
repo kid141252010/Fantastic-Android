@@ -63,7 +63,8 @@ internal class AppleAlacStreamReader(
     private var fragment: ByteArray? = null
     private var ranges = emptyList<AppleSampleRange>()
     private var packetIndex = 0
-    private val window = AppleSegmentWindow(source.decrypt, track, scope, AppleSegmentPriority.Playback)
+    private val window = AppleSegmentWindow(source.decrypt.segmentSource(track, AppleSegmentPriority.Playback),
+        scope, AppleSegmentPriority.Playback)
 
     override suspend fun seekTo(positionMs: Long): Long {
         fragment = null

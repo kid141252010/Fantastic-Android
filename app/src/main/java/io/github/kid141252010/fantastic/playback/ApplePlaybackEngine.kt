@@ -119,6 +119,7 @@ internal class ApplePlaybackEngine(
     private var songs = emptyList<QueuedSong>()
     private var occurrence = -1
     private var mediaPlayer: ExoPlayer? = null
+    private var media3Segments: AppleMedia3Segments? = null
     private var requestJob: Job? = null
     private var alacJob: Job? = null
     private val alacRunMutex = Mutex()
@@ -542,8 +543,11 @@ internal class ApplePlaybackEngine(
                 .setLicenseUri("https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
                 .setMultiSession(false).build())
         }
+        media3Segments?.close()
+        val segments = AppleMedia3Segments(decrypt.segmentSource(track, AppleSegmentPriority.Playback))
+            .also { media3Segments = it }
         val sourceFactory = HlsMediaSource.Factory(DataSource.Factory {
-            AppleNativeDataSource(appContext, decrypt, track, serial)
+            AppleNativeDataSource(appContext, decrypt, track, serial, segments)
         }).setAllowChunklessPreparation(false)
         if (drmManager != null) sourceFactory.setDrmSessionManagerProvider { drmManager }
         val source = sourceFactory.createMediaSource(mediaItemBuilder.build())
@@ -706,6 +710,7 @@ internal class ApplePlaybackEngine(
         val seek = pendingSeekFor(serial)
         if (seek != null) {
             pendingSeek = null
+            media3Segments?.seek()
             player.seekTo(seek.targetMs)
         }
         pendingPositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -1307,6 +1312,8 @@ internal class ApplePlaybackEngine(
         sessionMonitorJob?.cancel()
         sessionMonitorJob = null
         activeSerial = -1L
+        media3Segments?.close()
+        media3Segments = null
         activeResolvedSource?.decrypt?.detachSegmentCache()
         activeResolvedSource = null
         activeAlacSource = null

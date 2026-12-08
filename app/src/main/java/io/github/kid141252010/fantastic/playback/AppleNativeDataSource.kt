@@ -9,12 +9,60 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import java.io.EOFException
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** One source-owned window survives Media3's per-resource DataSource.close(). */
+internal class AppleMedia3Segments(private val source: AppleSegmentSource) {
+    private class Generation(source: AppleSegmentSource) {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val mutex = Mutex()
+        private val window = AppleSegmentWindow(source, scope, AppleSegmentPriority.Playback)
+
+        suspend fun read(index: Int): ByteArray {
+            val pending = scope.async {
+                mutex.withLock {
+                    try { window.read(index) }
+                    catch (cancelled: CancellationException) { window.reset(); throw cancelled }
+                }
+            }
+            try { return pending.await() } finally { pending.cancel() }
+        }
+
+        fun close() {
+            scope.cancel()
+            // Native work already inside Binder must finish before its reservation is released.
+            CoroutineScope(Dispatchers.IO).launch { mutex.withLock { window.close() } }
+        }
+    }
+
+    @Volatile private var generation: Generation? = Generation(source)
+
+    suspend fun read(index: Int): ByteArray =
+        (generation ?: throw CancellationException("apple_media_source_closed")).read(index)
+
+    @Synchronized
+    fun seek() {
+        val previous = generation ?: return
+        generation = Generation(source)
+        previous.close()
+    }
+
+    @Synchronized
+    fun close() {
+        val previous = generation ?: return
+        generation = null
+        previous.close()
+    }
+}
 
 /** Virtual HLS resources; Widevine media fragments remain encrypted until Media3 applies DRM. */
 @UnstableApi
@@ -23,6 +71,7 @@ internal class AppleNativeDataSource(
     private val decrypt: AppleNativeDecrypt,
     private val track: AppleResolvedTrack,
     private val requestId: Long,
+    private val segments: AppleMedia3Segments,
 ) : BaseDataSource(true) {
     private var scope: CoroutineScope? = null
     private var uri: Uri? = null
@@ -49,7 +98,7 @@ internal class AppleNativeDataSource(
             dataSpec.uri.encodedPath?.startsWith("/segment/") == true -> {
                 contentType = "video/mp4"
                 val index = dataSpec.uri.lastPathSegment?.toIntOrNull() ?: throw IOException(BackendText.appleSegmentUriInvalid)
-                await { decrypt.readPlaybackSegment(track, index).bytes }
+                await { segments.read(index) }
             }
             else -> throw IOException(BackendText.appleSegmentUriInvalid)
         }

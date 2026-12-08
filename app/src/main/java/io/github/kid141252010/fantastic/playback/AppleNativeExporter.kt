@@ -69,7 +69,8 @@ internal class AppleNativeExporter(
                             drm = openWidevine(track, session)
                         }
                         supervisorScope {
-                            val window = AppleSegmentWindow(decrypt, track, this, request.appleSegmentPriority)
+                            val window = AppleSegmentWindow(decrypt.segmentSource(track, request.appleSegmentPriority),
+                                this, request.appleSegmentPriority)
                             try {
                                 while (output.nextSegment < track.media.segments.size) {
                                     currentCoroutineContext().ensureActive()
