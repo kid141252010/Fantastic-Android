@@ -15,6 +15,7 @@ import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseLyrics
 import io.github.kid141252010.fantastic.data.Prefs
+import io.github.kid141252010.fantastic.data.ProviderHttpException
 import io.github.kid141252010.fantastic.data.QqLyricsDocument
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
@@ -29,7 +30,6 @@ import io.github.kid141252010.fantastic.playback.PlayerState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,13 +62,6 @@ class LyricsController(
             Ready -> BackendText.lyricsStatusReady
             Missing -> BackendText.lyricsStatusMissing
             Failed -> BackendText.lyricsStatusFailed
-        }
-    }
-    private enum class Stage {
-        Request, Parse;
-        val label: String get() = when (this) {
-            Request -> BackendText.lyricStageRequest
-            Parse -> BackendText.lyricStageParse
         }
     }
 
@@ -224,6 +217,7 @@ class LyricsController(
         options: AppleLyricsOptions,
         matchingTrack: Track? = null,
         country: String? = null,
+        kind: String = "apple",
     ): LyricRequest {
         val startedAt = SystemClock.elapsedRealtime()
         var qq: QqLyricsDocument? = null
@@ -235,7 +229,11 @@ class LyricsController(
                     resolvedSource = endpoint.source
                     apple.communitySongTtml(id, endpoint)
                 }
-                "1412" -> api.appleLyrics(id, options.language, options.script)
+                "1412" -> when (kind) {
+                    "qq" -> api.qqLyricsLibrary(id)
+                    "ncm" -> api.ncmLyricsLibrary(id)
+                    else -> api.appleLyrics(id, options.language, options.script)
+                }
                 "apple" -> apple.songTtml(id, options, storefront = country ?: prefs.storefront)
                 "ncm" -> {
                     val lyricId = if (matchingTrack == null) id else matchLyrics(matchingTrack,
@@ -272,13 +270,14 @@ class LyricsController(
 
     private suspend fun requestCandidate(
         source: String,
+        kind: String,
         id: String,
         options: AppleLyricsOptions,
         matchingTrack: Track?,
         country: String?,
     ): ParsedLyrics? {
-        if ((source == "qq" || source == "ncm") && matchingTrack == null) return null
-        val response = requestLyrics(source, id, options, matchingTrack, country)
+        if (kind == "apple" && (source == "qq" || source == "ncm") && matchingTrack == null) return null
+        val response = requestLyrics(source, id, options, matchingTrack, country, kind)
         val payload = response.result.getOrThrow()?.takeUnless { it.isBlank() } ?: return null
         val started = SystemClock.elapsedRealtime()
         val song = when (source) {
@@ -292,9 +291,21 @@ class LyricsController(
 
     private fun reportSourceResult(source: String, result: Int, error: Exception?) {
         if (!BuildConfig.DEBUG) return
-        val sourceCode = when (source) { "1412" -> 1; "community" -> 2; "qq" -> 3; "ncm" -> 4; else -> 5 }
-        val http = (error as? AppleCatalogHttpException)?.statusCode ?: 0
+        val sourceCode = lyricSourceCode(source)
+        val http = when (error) {
+            is AppleCatalogHttpException -> error.statusCode
+            is ProviderHttpException -> error.statusCode
+            else -> 0
+        }
         Log.d("FantasticLyrics", "source=$sourceCode result=${if (http in 400..499) 5 else result} http=$http")
+    }
+
+    private fun lyricSourceCode(source: String): Int = when (source) {
+        "1412" -> 1; "community", "AMLL" -> 2; "qq" -> 3; "ncm" -> 4; else -> 5
+    }
+
+    private fun reportSourceDecision(source: String, decision: Int) {
+        if (BuildConfig.DEBUG) Log.d("FantasticLyrics", "source=${lyricSourceCode(source)} decision=$decision")
     }
 
 
@@ -334,96 +345,32 @@ class LyricsController(
                 note(mediaId, BackendText.lyricCacheHit(value.source, value.song.lines.size) +
                     if (kind == "apple") lyricLanguageNote(value.source, value.song, options) else "")
             }
-            if (kind == "apple") {
-                val sources = LyricsSourceLoader(
-                    timeoutMs = api.client.callTimeoutMillis.toLong(),
-                    request = { source -> requestCandidate(source, id, options, matchingTrack, country) },
-                    report = ::reportSourceResult,
-                )
-                val resolved = sources.loadApple(cached, publishCached = ::publishCached, publishResolved = { value ->
-                    if (isActive && isCurrentLoad()) {
-                        if (value.song != currentSong) publishSong(value.song) else _status.value = Status.Ready
-                        note(mediaId, BackendText.lyricSuccess(value.source, value.requestMs, value.parseMs,
-                            SystemClock.elapsedRealtime() - loadStartedAt, value.song.lines.size, value.chars, "") +
-                            lyricLanguageNote(value.source, value.song, options))
-                        if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country) && isCurrentLoad()) {
-                            cache.store(cacheKey, CachedLyrics(value.source, value.song))
-                        }
+            val sources = LyricsSourceLoader(
+                timeoutMs = api.client.callTimeoutMillis.toLong(),
+                request = { source -> requestCandidate(source, kind, id, options, matchingTrack, country) },
+                report = ::reportSourceResult,
+                reportDecision = ::reportSourceDecision,
+            )
+            val publishResolved: suspend (ParsedLyrics) -> Unit = { value ->
+                if (isActive && isCurrentLoad()) {
+                    if (value.song != currentSong) publishSong(value.song) else _status.value = Status.Ready
+                    note(mediaId, BackendText.lyricSuccess(value.source, value.requestMs, value.parseMs,
+                        SystemClock.elapsedRealtime() - loadStartedAt, value.song.lines.size, value.chars, "") +
+                        if (kind == "apple") lyricLanguageNote(value.source, value.song, options) else "")
+                    if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country) && isCurrentLoad()) {
+                        cache.store(cacheKey, CachedLyrics(value.source, value.song))
                     }
-                }, isCurrent = ::isCurrentLoad)
-                if (!isActive || !isCurrentLoad()) return@launch
-                if (resolved == null && !cachePublished) {
-                    publishSong(null)
-                    note(mediaId, BackendText.lyricNoResult(kind))
                 }
-                return@launch
             }
-            if (cached != null) publishCached(cached)
-            var requestStartedAt = loadStartedAt
-            var requestFinishedAt = requestStartedAt
-            var parseStartedAt = loadStartedAt
-            var stage = Stage.Request
-            val source = kind!!
-            try {
-                if (isCurrentLoad()) note(mediaId, BackendText.lyricRequest(source, "", ""))
-                val response = requestLyrics(source, id, options)
-                requestStartedAt = response.startedAt
-                requestFinishedAt = response.finishedAt
-                val payload = response.result.getOrThrow()
-                stage = Stage.Parse
-                if (payload != null && isCurrentLoad()) note(mediaId,
-                    BackendText.lyricParseTiming(source, requestFinishedAt - requestStartedAt, ""))
-                parseStartedAt = SystemClock.elapsedRealtime()
-                val song = payload?.let {
-                    if (source == "qq" && response.qq != null) parseQqLyrics(response.qq) else parser.parse(source, it)
-                }
-                val parseElapsedMs = SystemClock.elapsedRealtime() - parseStartedAt
-                if (!isActive || !isCurrentLoad()) return@launch
-                if (song == null) {
-                    if (cachePublished) {
-                        _status.value = Status.Ready
-                        if (isCurrentLoad()) note(mediaId, BackendText.lyricCacheNoResult(source))
-                    } else {
-                        publishSong(null)
-                        if (isCurrentLoad()) note(mediaId, BackendText.lyricNoResult(source))
-                    }
-                } else {
-                    if (song != currentSong) publishSong(song) else _status.value = Status.Ready
-                    if (isCurrentLoad()) note(mediaId, BackendText.lyricSuccess(source,
-                        requestFinishedAt - requestStartedAt, parseElapsedMs, SystemClock.elapsedRealtime() - loadStartedAt,
-                        song.lines.size, payload?.length ?: 0, ""))
-                    if (cacheKey != null && cacheKey == lyricCacheKey(kind, id, options, preferCommunity, country) &&
-                        isCurrentLoad()) {
-                        val complete = CachedLyrics(source, song)
-                        cache.store(cacheKey, complete)
-                    }
-                }
-            } catch (e: TimeoutCancellationException) {
-                if (!isActive || !isCurrentLoad()) return@launch
-                if (cachePublished) {
-                    _status.value = Status.Ready
-                    if (isCurrentLoad()) note(mediaId, BackendText.lyricParseTimeoutCache(source))
-                } else {
-                    val failedAt = SystemClock.elapsedRealtime()
-                    fail(mediaId, BackendText.lyricParseTimeout, BackendText.lyricTimeoutDetails(source,
-                        requestFinishedAt - requestStartedAt, failedAt - parseStartedAt, failedAt - loadStartedAt, ""))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!isActive || !isCurrentLoad()) return@launch
-                if (cachePublished) {
-                    _status.value = Status.Ready
-                    if (isCurrentLoad()) note(mediaId,
-                        BackendText.lyricNetworkFailedCache(source, stage.label, e.message ?: e.javaClass.simpleName))
-                } else {
-                    val failedAt = SystemClock.elapsedRealtime()
-                    val message = BackendText.lyricLoadFailed(stage.label, e.message ?: e.javaClass.simpleName)
-                    val timing = if (stage == Stage.Request) BackendText.lyricRequestTiming(requestFinishedAt - requestStartedAt)
-                        else BackendText.lyricParseTimingOnly(requestFinishedAt - requestStartedAt, failedAt - parseStartedAt)
-                    fail(mediaId, message, BackendText.lyricFailureDetails(source, stage.label, timing,
-                        failedAt - loadStartedAt, "", message))
-                }
+            val resolved = if (kind == "apple") {
+                sources.loadApple(cached, ::publishCached, publishResolved, ::isCurrentLoad)
+            } else {
+                sources.loadProvider(kind, cached, ::publishCached, publishResolved, ::isCurrentLoad)
+            }
+            if (!isActive || !isCurrentLoad()) return@launch
+            if (resolved == null && !cachePublished) {
+                publishSong(null)
+                note(mediaId, BackendText.lyricNoResult(kind))
             }
         }
     }
@@ -431,7 +378,7 @@ class LyricsController(
     private fun lyricCacheKey(kind: String, id: String, options: AppleLyricsOptions, preferCommunity: Boolean, country: String?): String? {
         val source = Source.entries.firstOrNull { it.mediaPrefix == kind } ?: return null
         val key = PlaybackCacheKey.from(prefs.baseUrl, country.orEmpty(), source, id) ?: return null
-        val policy = if (kind == "apple") "server-primary-parallel-v4\u0000" else ""
+        val policy = "api-lb-primary-parallel-v1\u0000"
         return "$policy${key.server}\u0000${key.storefront}\u0000$kind\u0000$id\u0000${options.language}\u0000${options.script}\u0000$preferCommunity"
     }
 
@@ -547,11 +494,6 @@ class LyricsController(
         view.sync(player.position(), state.isPlaying, seek, followOutput = state.mediaId?.startsWith("apple:") == true)
     }
 
-    private fun fail(id: String?, message: String, diagnostics: String = message) {
-        _error.value = message
-        _status.value = Status.Failed
-        note(id, diagnostics)
-    }
 
     private fun LyricVoice.hasTranslation() = translation.isNotBlank() && !translation.equals(text, ignoreCase = true)
     private fun LyricVoice.hasPronunciation() = pronunciation.isNotBlank() || tokens.any { token ->
