@@ -1,5 +1,4 @@
 package io.github.kid141252010.fantastic.ui
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
@@ -72,6 +71,7 @@ import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
+import io.github.kid141252010.fantastic.playback.preferredOfflineDownload
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
@@ -105,7 +105,8 @@ internal fun MediaActionContent(
     val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val playerState by app.player.state.collectAsStateWithLifecycle()
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
-    val downloadAllowed = hit.source != Source.Apple || app.appleRuntime.state.value.accountKey != null
+    val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val downloadAllowed = hit.source != Source.Apple || appleRuntime.accountKey != null
     val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
     fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
@@ -307,10 +308,9 @@ internal fun MediaActionContent(
     }
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null
-        val download = single?.let { track -> downloads.firstOrNull {
-            it.track.mediaId == track.mediaId && (track.source != Source.Apple || track.country.normalizedAppleCountry() == null ||
-                it.storefront == track.country.normalizedAppleCountry())
-        } }
+        val download = single?.let { track ->
+            preferredOfflineDownload(downloads, track, appleRuntime.accountKey)
+        }
         when (download?.status) {
             DownloadStatus.Ready -> SheetAction(stringResource(R.string.library_action_remove_download), Icons.Outlined.Delete, onClick = {
                 app.downloads.remove(download.key); onDismiss()
