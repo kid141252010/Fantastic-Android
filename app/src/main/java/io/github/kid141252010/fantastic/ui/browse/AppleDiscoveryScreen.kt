@@ -73,6 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -109,9 +110,9 @@ import io.github.kid141252010.fantastic.data.appleLegacyEditorialLink
 /** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier) {
+fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier, active: Boolean = true) {
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val appleSourceIdentity = rememberAppleSourceIdentity(app)
+    val appleSourceIdentity = rememberAppleSourceIdentity(app, active)
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val player by app.player.state.collectAsStateWithLifecycle()
@@ -145,11 +146,14 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     var error by remember { mutableStateOf<String?>(null) }
     var loadingMore by remember { mutableStateOf(false) }
     var moreJob by remember { mutableStateOf<Job?>(null) }
+    var settledRequest by remember(initialArea) { mutableStateOf<DiscoveryLoadKey?>(null) }
+    var settledRetry by remember(initialArea) { mutableIntStateOf(-1) }
     var songOptionsEntry by remember { mutableStateOf<DiscoveryEntry?>(null) }
     val scope = rememberCoroutineScope()
 
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
-    LaunchedEffect(rootNavigationRequest) {
+    LaunchedEffect(rootNavigationRequest, active) {
+        if (!active) return@LaunchedEffect
         if (handledRootNavigationRequest != rootNavigationRequest) {
             if (stack.isNotEmpty() || area != initialArea || chartKind != null || genreId != ALL_GENRES) {
                 moreJob?.cancel()
@@ -166,7 +170,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
     val target = stack.lastOrNull()
 
-    BackHandler(enabled = stack.isNotEmpty() || chartKind != null || area != initialArea) {
+    BackHandler(enabled = active && (stack.isNotEmpty() || chartKind != null || area != initialArea)) {
         if (stack.isNotEmpty()) stack = stack.dropLast(1)
         else if (chartKind != null) {
             chartKind = null
@@ -180,31 +184,43 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     val requestCountry = target?.country ?: chartCountry ?: storefront
-    LaunchedEffect(radio, requestCountry, area, target, chartKind, genreId, retry, appleSourceIdentity) {
+    val requestKey = DiscoveryLoadKey(requestCountry, radio, area, target, chartKind, genreId, appleSourceIdentity)
+    LaunchedEffect(active, requestKey, retry) {
+        if (!active) return@LaunchedEffect
         val requestIdentity = appleSourceIdentity
+        val forceRefresh = settledRequest != requestKey || settledRetry != retry
+        if (!forceRefresh) {
+            loading = false
+            return@LaunchedEffect
+        }
         moreJob?.cancel()
         loading = true
         loadingMore = false
         error = null
-        model = null
         try {
             val loaded = providerRequest(chain = 5, source = 1) {
                 loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
             }
             currentCoroutineContext().ensureActive()
-            if (app.apple.originCacheKey() == requestIdentity) model = loaded
+            if (active && app.apple.originCacheKey() == requestIdentity) model = loaded
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (app.apple.originCacheKey() == requestIdentity) {
+            if (active && app.apple.originCacheKey() == requestIdentity) {
                 error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
             }
         } finally {
-            if (app.apple.originCacheKey() == requestIdentity) loading = false
+            if (currentCoroutineContext().isActive && active && app.apple.originCacheKey() == requestIdentity) {
+                settledRequest = requestKey
+                settledRetry = retry
+                loading = false
+            }
         }
     }
 
-    LaunchedEffect(model?.country, chartKind, appleSourceIdentity, retry) {
+
+    LaunchedEffect(active, requestKey, model?.country, chartKind, retry) {
+        if (!active) return@LaunchedEffect
         val current = model ?: return@LaunchedEffect
         val kind = chartKind?.takeIf { it in GENRE_CHARTS } ?: return@LaunchedEffect
         val country = current.country ?: return@LaunchedEffect
@@ -217,6 +233,10 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (_: Exception) { /* The optional genre picker never clears a successful chart. */ }
     }
+    LaunchedEffect(active) {
+        if (!active) moreJob?.cancel()
+    }
+
 
 
 
@@ -315,13 +335,21 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
             }
         }
 
-        if (loading) {
-            item(key = "loading") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 64.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+        if (loading && model == null) {
+            items(3, key = { "initial-skeleton:$it" }) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page, top = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(width = 150.dp, height = 18.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        repeat(3) {
+                            Box(Modifier.size(width = 96.dp, height = 132.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+                        }
+                    }
                 }
             }
-        } else if (error != null) {
+        } else if (error != null && model == null) {
             item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -332,6 +360,24 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                 }
             }
         } else {
+            if (model != null && loading) item(key = "refresh-indicator") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
+            }
+            if (model != null && error != null) item(key = "refresh-error") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(error.orEmpty(), Modifier.weight(1f), color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { retry++ }) { Text(stringResource(R.string.catalog_retry)) }
+                }
+            }
             val current = model
             if (current == null || current.sections.isEmpty() || (showBricks && bricks.isEmpty())) {
                 item(key = "empty") {
@@ -414,7 +460,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                     item(key = "load-more") {
                         TextButton(
                             onClick = {
-                                if (!loadingMore) {
+                                if (active && !loadingMore) {
                                     loadingMore = true
                                     moreJob = scope.launch {
                                         val pageModel = model
@@ -426,7 +472,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         try {
                                             val response = app.apple.page(cursor, params = TRACK_PAGE_PARAMS)
                                             currentCoroutineContext().ensureActive()
-                                            if (app.apple.originCacheKey() != appleSourceIdentity) return@launch
+                                            if (!active || app.apple.originCacheKey() != appleSourceIdentity) return@launch
                                             val chart = pageModel.nextChartKind
                                             val page = if (chart != null) response.charts(chart).firstOrNull() else null
                                             val more = page?.data ?: response.data
@@ -448,11 +494,11 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
-                                            if (app.apple.originCacheKey() == appleSourceIdentity) {
+                                            if (active && app.apple.originCacheKey() == appleSourceIdentity) {
                                                 error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_next_page_failed)
                                             }
                                         } finally {
-                                            if (app.apple.originCacheKey() == appleSourceIdentity) loadingMore = false
+                                            if (active && currentCoroutineContext().isActive && app.apple.originCacheKey() == appleSourceIdentity) loadingMore = false
                                         }
                                     }
                                 }
@@ -464,14 +510,16 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
             }
         }
     }
+
     val menuEntry = songOptionsEntry
     val menuHit = menuEntry?.let { appleSongHitForCurrentCountry(it, storefront) }
     val menuTrack = menuHit?.track
-    LaunchedEffect(menuEntry, storefront, appleSourceIdentity) {
+    LaunchedEffect(active, menuEntry, storefront, appleSourceIdentity) {
+        if (!active) return@LaunchedEffect
         if (menuEntry != null && menuHit == null) songOptionsEntry = null
     }
-    BackHandler(enabled = menuEntry != null) { songOptionsEntry = null }
-    if (menuEntry != null && menuHit != null && menuTrack != null) {
+    BackHandler(enabled = active && menuEntry != null) { songOptionsEntry = null }
+    if (active && menuEntry != null && menuHit != null && menuTrack != null) {
         val dismissMenu = { songOptionsEntry = null }
         GlassSheet(menuHit.title, onDismissRequest = dismissMenu, showHeader = false) {
             MediaActionContent(
@@ -794,6 +842,15 @@ private fun CategoryBrick(brick: CategoryBrick, modifier: Modifier, onClick: () 
         )
     }
 }
+private data class DiscoveryLoadKey(
+    val country: String,
+    val radio: Boolean,
+    val area: String,
+    val target: BrowseTarget?,
+    val chartKind: String?,
+    val genreId: String,
+    val sourceIdentity: String?,
+)
 
 private data class BrowseTarget(val kind: String, val id: String, val title: String, val country: String? = null)
 private data class DiscoveryEntry(

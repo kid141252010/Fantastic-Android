@@ -110,5 +110,7 @@
     <string name="home_apple_token_missing">The Apple Music account token is not ready. Sign in again in Settings.</string>
     <string name="home_apple_failed_http">Apple Music recommendations could not be loaded (HTTP %1$d).</string>
     <string name="home_apple_failed">Apple Music recommendations are unavailable right now.</string>
-    <string name="home_apple_empty">This account has no Apple Music recommendations yet.</string>
+    <string name="home_apple_empty">No Apple Music recommendations yet.</string>
+    <string name="home_qq_recommended">Recommended by QQ Music</string>
+    <string name="home_netease_recommended">Recommended by NetEase Cloud Music</string>
 </resources>
