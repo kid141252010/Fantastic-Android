@@ -269,6 +269,11 @@ internal fun MediaActionContent(
             Text(if (relationIntent == "artist") stringResource(R.string.library_no_related_artist) else stringResource(R.string.library_no_related_album),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
+    if (hit.kind == "song") {
+        val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
+            ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
+        OnlineLibrarySongActions(app, cloudTrack)
+    }
     if (media) {
         if (!inLibrary || hit.kind == "album") SheetAction(
             if (!inLibrary) stringResource(R.string.library_add_to_library) else stringResource(R.string.library_update_library_album), Icons.Outlined.LibraryAdd,
@@ -305,11 +310,6 @@ internal fun MediaActionContent(
                     playlists = true
                 }
             }))
-    }
-    if (hit.kind == "song") {
-        val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
-            ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
-        OnlineLibrarySongActions(app, cloudTrack)
     }
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null

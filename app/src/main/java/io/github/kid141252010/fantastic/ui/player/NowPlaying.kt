@@ -29,7 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,7 +53,6 @@ import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SearchCatalog
-import io.github.kid141252010.fantastic.data.librarySongHit
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.PlayerConnection
@@ -133,7 +131,7 @@ internal fun NowPlayingContent(
         latestOpenCatalog(entity)
     }
     SideEffect { onArtworkUnobscuredChange(panel == null) }
-    val libraryState by library.snapshot.collectAsStateWithLifecycle()
+    val libraryState by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val hit = remember(rawTrack) { rawTrack?.let(SearchCatalog::trackHit) }
     var resolvedRelations by remember(identity) { mutableStateOf<SongRelations?>(null) }
     var relationError by remember(identity) { mutableStateOf<String?>(null) }
@@ -200,13 +198,7 @@ internal fun NowPlayingContent(
         it.key.source == song.source && it.key.kind == song.kind && it.key.id == song.id
     } }
     val favorite = libraryEntry?.isFavorite == true
-    val scope = rememberCoroutineScope()
-    val toggleFavorite: (() -> Unit)? = hit?.let { song ->
-        {
-            if (libraryEntry?.isFavorite == true) library.toggleFavorite(libraryEntry.hit)
-            else scope.launch { library.toggleFavorite(app.librarySongHit(song)) }
-        }
-    }
+    val openTrackActions: (() -> Unit)? = hit?.let { song -> { changePanel(PlayerPanel.Track) } }
     val openEntities: () -> Unit = {
         if (identityCurrent()) {
             if (entities.size == 1) commit(entities.single()) else changePanel(PlayerPanel.Entities)
@@ -266,7 +258,7 @@ internal fun NowPlayingContent(
                                 artwork = { modifier -> artworkSlot(target, modifier) },
                                 marquee = interactive,
                                 favorite = favorite,
-                                onFavorite = toggleFavorite,
+                                onFavorite = openTrackActions,
                                 onMore = showTrackMenu,
                                 onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
                                 modifier = Modifier.then(sheetDragModifier),
@@ -280,7 +272,7 @@ internal fun NowPlayingContent(
                                 marquee = interactive,
                                 drag = sheetDragModifier,
                                 favorite = favorite,
-                                onFavorite = toggleFavorite,
+                                onFavorite = openTrackActions,
                                 onMore = showTrackMenu,
                                 onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
                                 controls = controls,

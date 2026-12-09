@@ -8,18 +8,27 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
-/** Read-only, process-wide union. Online resources never become persistent local library entries. */
+/** Read-only projection of local entries and cached account-scoped platform libraries. */
 internal class LibraryDisplay(app: FantasticApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val snapshot = combine(app.library.snapshot, app.onlineLibraryStore.snapshot,
         app.appleRuntime.state, app.providerAccounts.summaries) { local, online, _, _ ->
         val entries = LinkedHashMap<LibraryKey, LibraryEntry>()
+        val playlists = LinkedHashMap<String, LibraryPlaylist>()
         local.items.forEach { entries[it.key] = it }
+        local.playlists.forEach { playlists[it.id] = it }
+
         for (source in Source.entries) {
             val account = app.onlineLibraryAdapter(source).currentAccount() ?: continue
-            val stored = online.accounts.firstOrNull { it.account == account } ?: continue
-            for (resource in stored.project().resources) {
-                val track = resource.toTrack(account)
+            val stored = online.accounts.firstOrNull { it.account == account }
+                ?: online.accounts.firstOrNull { it.account.sameAccount(account) }
+                ?: continue
+            val projection = stored.project()
+            val songsByRemoteId = projection.resources.asSequence()
+                .filter { it.kind == OnlineResourceKind.Song }
+                .associateBy { it.remoteId }
+
+            for (resource in projection.resources) {
                 val kind = when (resource.kind) {
                     OnlineResourceKind.Song -> "song"
                     OnlineResourceKind.Album -> "album"
@@ -27,17 +36,56 @@ internal class LibraryDisplay(app: FantasticApp) {
                     OnlineResourceKind.Playlist -> continue
                 }
                 val id = if (source == Source.Apple) resource.catalogId else resource.catalogId ?: resource.remoteId
-                if (id == null || !validCatalogId(source, kind, id) || kind == "song" && track == null) continue
+                if (id == null || !validCatalogId(source, kind, id)) continue
+                val track = resource.toTrack(account)
+                if (kind == "song" && track == null) continue
                 val key = LibraryKey(source, kind, id)
-                // Original local timestamps, favorites and playlist references always win.
-                if (key !in entries) entries[key] = LibraryEntry(
-                    CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
-                        country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
-                    resource.observedAtMs,
-                    favoriteAt = if (resource.favorite) resource.observedAtMs else 0,
+                val old = entries[key]
+                if (old == null) {
+                    entries[key] = LibraryEntry(
+                        CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
+                            country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
+                        resource.observedAtMs,
+                        favoriteAt = if (resource.favorite) resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis() else 0,
+                    )
+                } else if (resource.favorite) {
+                    entries[key] = old.copy(onlineFavorite = true)
+                }
+            }
+
+            projection.resources.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.forEach { playlist ->
+                val playlistTracks = projection.occurrences.asSequence()
+                    .filter { it.playlistId == playlist.remoteId }
+                    .sortedBy { it.position }
+                    .mapNotNull { occurrence ->
+                        val song = songsByRemoteId[occurrence.songId] ?: return@mapNotNull null
+                        val playable = song.toTrack(account)
+                        val id = playable?.id ?: (if (source == Source.Apple) song.catalogId else song.catalogId ?: song.remoteId)
+                        if (id == null || !validCatalogId(source, "song", id)) return@mapNotNull null
+                        val hit = CatalogHit(source, "song", id, song.title, song.artist, song.artwork,
+                            track = playable, country = song.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry())
+                        LibraryPlaylistTrack(
+                            uid = "${source.mediaPrefix}:${account.accountId}:${playlist.remoteId}:${occurrence.occurrenceId}",
+                            addedAt = occurrence.addedAtMs.takeIf { it > 0 } ?: playlist.observedAtMs,
+                            hit = hit,
+                        )
+                    }.toList()
+                val id = "online.${source.mediaPrefix}.${account.accountId}.${playlist.remoteId}"
+                playlists[id] = LibraryPlaylist(
+                    id = id,
+                    name = playlist.title,
+                    description = "",
+                    folderId = "",
+                    favoriteAt = if (playlist.favorite) playlist.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis() else 0,
+                    createdAt = playlist.observedAtMs,
+                    updatedAt = playlist.observedAtMs,
+                    tracks = playlistTracks,
+                    source = source,
+                    accountId = account.accountId,
+                    remoteId = playlist.remoteId,
                 )
             }
         }
-        local.copy(items = entries.values.toList())
+        local.copy(items = entries.values.toList(), playlists = playlists.values.toList())
     }.stateIn(scope, SharingStarted.Eagerly, app.library.snapshot.value)
 }

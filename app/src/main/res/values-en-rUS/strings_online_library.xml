@@ -4,7 +4,7 @@
     <string name="online_library_screen_configure">Configure sync</string>
     <string name="online_library_screen_browse">Browse online mirror</string>
     <string name="online_library_screen_migration">Migration and write-back</string>
-    <string name="online_library_screen_read_only">The online mirror is read-only and never enters the local library.</string>
+    <string name="online_library_screen_read_only">Selected content is cached in the local library and refreshed for the configured scope. A failed refresh keeps the last successful copy.</string>
     <string name="online_library_screen_signed_in_as">Signed in as %1$s</string>
     <string name="online_library_screen_signed_out">Not signed in</string>
     <string name="online_library_screen_refresh">Refresh mirror</string>
@@ -53,11 +53,11 @@
     <string name="online_library_screen_unknown">Unknown item</string>
     <string name="online_library_screen_migration_title">Library migration</string>
     <string name="online_library_screen_migration_notice">Local and online libraries stay separate. Cloud write-back is off by default and confirmed per provider.</string>
-    <string name="online_library_screen_migration_keep">Keep local</string>
-    <string name="online_library_screen_migration_replace">Replace local</string>
-    <string name="online_library_screen_migration_merge">Merge display</string>
+    <string name="online_library_screen_migration_keep">Keep local content</string>
+    <string name="online_library_screen_migration_replace">Use platform libraries only</string>
+    <string name="online_library_screen_migration_merge">Merge into platform library</string>
     <string name="online_library_screen_migration_apply">Apply local policy</string>
-    <string name="online_library_screen_migration_replace_confirm">Back up, then clear %1$d local items, %2$d playlists and %3$d folders. Downloads and playback caches remain untouched.</string>
+    <string name="online_library_screen_migration_replace_confirm">Back up the full local library, then remove %1$d entries and playlist tracks from this platform and %2$d local playlists containing only its songs. Keep %3$d folders, downloads, playback caches and other platforms. The current account must have a completed online sync.</string>
     <string name="online_library_screen_migration_backup">Back up local library now</string>
     <string name="online_library_screen_migration_restore">Restore migration backups without replacing new content</string>
     <string name="online_library_screen_migration_backup_available">Backup available: %1$s</string>
@@ -99,4 +99,5 @@
     <string name="online_library_migration_abandon">End this recovery record</string>
     <string name="online_library_migration_abandon_detail">Stop further local write-back only. Completed provider actions are not undone; no cloud songs or playlists are deleted.</string>
     <string name="online_library_resolve_confirm">Resume the pending write into playlist “%1$s” (ID: %2$s), account: %3$s. Only missing songs will be added.</string>
+    <string name="online_library_screen_migration_replace_requires_sync">Sign in and complete a full sync for this account first. Failed or incomplete syncs never remove local content.</string>
 </resources>

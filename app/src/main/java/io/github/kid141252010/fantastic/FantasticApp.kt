@@ -13,6 +13,7 @@ import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import io.github.kid141252010.fantastic.data.ServerRegions
 import io.github.kid141252010.fantastic.data.FantasticApi
+import io.github.kid141252010.fantastic.data.LibraryDatabase
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.MusicProvider
 import io.github.kid141252010.fantastic.data.ProviderAccountClient
@@ -85,16 +86,23 @@ class FantasticApp : Application() {
     internal val qqAccount by lazy { QqAccountClient(providerAccounts) }
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
-    val library by lazy { MusicLibrary(this) }
+    internal val libraryDatabase by lazy { LibraryDatabase.get(this) }
+    val library by lazy { MusicLibrary(this, libraryDatabase) }
     internal val onlineAppleLibrary by lazy { AppleOnlineLibraryAdapter(apple, appleRuntime) }
+    internal val librarySyncCoordinator by lazy { LibrarySyncCoordinator(onlineLibraryStore) }
     internal val onlineQqLibrary get() = qqAccount
     internal val onlineNeteaseLibrary get() = neteaseAccount
-    internal val onlineLibraryStore by lazy { OnlineLibraryStore(this) }
-    internal val librarySyncCoordinator by lazy { LibrarySyncCoordinator(onlineLibraryStore) }
+    internal val onlineLibraryStore by lazy { OnlineLibraryStore(this, libraryDatabase) }
     internal val libraryDisplay by lazy { LibraryDisplay(this) }
     internal val onlineLibrarySync by lazy { OnlineLibrarySync(this) }
     internal val libraryMigration by lazy {
-        LibraryMigrationCoordinator(this, library) { onlineLibraryStore.account(it)?.writeBlocks().orEmpty() }
+        LibraryMigrationCoordinator(
+            context = this,
+            library = library,
+            onlineLibraryStore = onlineLibraryStore,
+            isCurrentAccount = { expected -> onlineLibraryAdapter(expected.source).currentAccount() == expected },
+            currentBlocks = { onlineLibraryStore.account(it)?.writeBlocks().orEmpty() },
+        )
     }
 
     internal fun onlineLibraryAdapter(source: Source): ProviderOnlineLibraryAdapter = when (source) {

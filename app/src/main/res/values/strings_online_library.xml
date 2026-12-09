@@ -4,7 +4,7 @@
     <string name="online_library_screen_configure">配置同步</string>
     <string name="online_library_screen_browse">浏览在线镜像</string>
     <string name="online_library_screen_migration">迁移与写回</string>
-    <string name="online_library_screen_read_only">在线镜像只读，不会把内容写入本地资料库。</string>
+    <string name="online_library_screen_read_only">所选内容会缓存到本机资料库，并按同步范围刷新；刷新失败时保留上次成功内容。</string>
     <string name="online_library_screen_signed_in_as">已登录：%1$s</string>
     <string name="online_library_screen_signed_out">未登录</string>
     <string name="online_library_screen_refresh">刷新镜像</string>
@@ -53,11 +53,11 @@
     <string name="online_library_screen_unknown">未知项目</string>
     <string name="online_library_screen_migration_title">资料库迁移</string>
     <string name="online_library_screen_migration_notice">本地资料库与在线资料库相互独立。云端写回默认关闭，并按平台分别确认。</string>
-    <string name="online_library_screen_migration_keep">保留本地</string>
-    <string name="online_library_screen_migration_replace">替换本地</string>
-    <string name="online_library_screen_migration_merge">合并展示</string>
+    <string name="online_library_screen_migration_keep">保留本地内容</string>
+    <string name="online_library_screen_migration_replace">只使用平台资料库</string>
+    <string name="online_library_screen_migration_merge">合并到平台资料库</string>
     <string name="online_library_screen_migration_apply">应用本地策略</string>
-    <string name="online_library_screen_migration_replace_confirm">替换会先备份，再清除本地 %1$d 个项目、%2$d 个歌单和 %3$d 个文件夹；下载与播放缓存不受影响。</string>
+    <string name="online_library_screen_migration_replace_confirm">先备份整个本地资料库，再移除这个平台来源的 %1$d 个条目及歌单曲目；移除只含该平台歌曲的 %2$d 个本地歌单。保留 %3$d 个文件夹、下载、播放缓存和其他平台内容。执行前须完成当前账号的在线同步。</string>
     <string name="online_library_screen_migration_backup">立即备份本地资料库</string>
     <string name="online_library_screen_migration_restore">恢复迁移备份（合并新增内容）</string>
     <string name="online_library_screen_migration_backup_available">已有备份：%1$s</string>
@@ -99,4 +99,5 @@
     <string name="online_library_migration_abandon">结束此恢复记录</string>
     <string name="online_library_migration_abandon_detail">只停止本机继续写回，不撤销已完成的平台操作，也不会删除云端歌曲或歌单。</string>
     <string name="online_library_resolve_confirm">将未完成的写回恢复到歌单“%1$s”（ID：%2$s），账号：%3$s。只会补入尚不存在的歌曲。</string>
+    <string name="online_library_screen_migration_replace_requires_sync">请先登录此平台并完成一次完整同步。同步失败或不完整时不会移除本地内容。</string>
 </resources>

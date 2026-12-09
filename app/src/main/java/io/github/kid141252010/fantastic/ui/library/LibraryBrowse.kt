@@ -158,9 +158,12 @@ internal fun LibraryPlaylist.coverUrl(): String? = tracks.firstNotNullOfOrNull {
     item.hit.track?.artwork(480) ?: item.hit.artwork
 }
 
-internal fun LibraryPlaylist.caption(): String = if (tracks.any { it.hit.kind != "song" })
-    AppText.quantity(R.plurals.library_count_items, tracks.size, tracks.size)
-else AppText.quantity(R.plurals.library_count_songs, tracks.size, tracks.size)
+internal fun LibraryPlaylist.caption(): String {
+    val count = if (tracks.any { it.hit.kind != "song" })
+        AppText.quantity(R.plurals.library_count_items, tracks.size, tracks.size)
+    else AppText.quantity(R.plurals.library_count_songs, tracks.size, tracks.size)
+    return source?.librarySubtitle(count, showSource = true) ?: count
+}
 
 private sealed interface RecentCollection {
     val time: Long
