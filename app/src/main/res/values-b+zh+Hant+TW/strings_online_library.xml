@@ -4,7 +4,7 @@
     <string name="online_library_screen_configure">設定同步</string>
     <string name="online_library_screen_browse">瀏覽線上鏡像</string>
     <string name="online_library_screen_migration">遷移與寫回</string>
-    <string name="online_library_screen_read_only">線上鏡像為唯讀，不會寫入本機資料庫。</string>
+    <string name="online_library_screen_read_only">所選內容會快取至本機資料庫，並依同步範圍更新；更新失敗時保留上次成功內容。</string>
     <string name="online_library_screen_signed_in_as">已登入：%1$s</string>
     <string name="online_library_screen_signed_out">未登入</string>
     <string name="online_library_screen_refresh">重新整理鏡像</string>
@@ -53,11 +53,11 @@
     <string name="online_library_screen_unknown">未知項目</string>
     <string name="online_library_screen_migration_title">資料庫遷移</string>
     <string name="online_library_screen_migration_notice">本機與線上資料庫保持分離。雲端寫回預設關閉，並按平台分別確認。</string>
-    <string name="online_library_screen_migration_keep">保留本機</string>
-    <string name="online_library_screen_migration_replace">取代本機</string>
-    <string name="online_library_screen_migration_merge">合併顯示</string>
+    <string name="online_library_screen_migration_keep">保留本機內容</string>
+    <string name="online_library_screen_migration_replace">僅使用平台資料庫</string>
+    <string name="online_library_screen_migration_merge">合併至平台資料庫</string>
     <string name="online_library_screen_migration_apply">套用本機策略</string>
-    <string name="online_library_screen_migration_replace_confirm">取代前會先備份，再清除本機 %1$d 個項目、%2$d 個播放清單和 %3$d 個資料夾；下載與播放快取不受影響。</string>
+    <string name="online_library_screen_migration_replace_confirm">先備份整個本機資料庫，再移除這個平台來源的 %1$d 個項目及播放清單曲目；移除只含該平台歌曲的 %2$d 個本機播放清單。保留 %3$d 個資料夾、下載、播放快取和其他平台內容。執行前須完成目前帳號的線上同步。</string>
     <string name="online_library_screen_migration_backup">立即備份本機資料庫</string>
     <string name="online_library_screen_migration_restore">還原遷移備份（合併新增內容）</string>
     <string name="online_library_screen_migration_backup_available">已有備份：%1$s</string>
@@ -99,4 +99,5 @@
     <string name="online_library_migration_abandon">結束此恢復記錄</string>
     <string name="online_library_migration_abandon_detail">只停止本機繼續寫回，不撤銷已完成的平台操作，也不會刪除雲端歌曲或播放清單。</string>
     <string name="online_library_resolve_confirm">將未完成寫回恢復到播放清單「%1$s」（ID：%2$s），帳號：%3$s。只補入尚不存在的歌曲。</string>
+    <string name="online_library_screen_migration_replace_requires_sync">請先登入此平台並完成一次完整同步。同步失敗或不完整時不會移除本機內容。</string>
 </resources>

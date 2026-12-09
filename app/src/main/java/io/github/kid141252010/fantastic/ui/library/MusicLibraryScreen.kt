@@ -206,8 +206,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         }
     }
     if (onlinePage.isNotEmpty()) {
-        if (onlinePage == "migration") LibraryMigrationScreen(app, onBack = { onlinePage = "" })
-        else OnlineLibraryScreen(app, onBack = { onlinePage = "" }, startInBrowse = true)
+        LibraryMigrationScreen(app, onBack = { onlinePage = "" })
         return
     }
     val currentCategory = category
@@ -403,7 +402,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                 Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.library_action_create_playlist))
             }
         }
-        if (selectedPlaylist != null || favoriteSongs) {
+        if ((selectedPlaylist != null && !selectedPlaylist.isOnline) || favoriteSongs) {
             IconButton(onClick = { overflowOpen = true },
                 enabled = !snapshot.loading && (selectedPlaylist != null || collectionTracks.isNotEmpty())) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
@@ -414,10 +413,6 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             }
             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                 if (isHome) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.online_library_screen_title)) },
-                        onClick = { overflowOpen = false; onlinePage = "online" },
-                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.online_library_screen_migration)) },
                         onClick = { overflowOpen = false; onlinePage = "migration" },
@@ -570,8 +565,9 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     onQueueSwipe = if (track.hit.kind == "song") ({ insertion ->
                                         app.player.insertQueueItems(listOf(asTrack(track.hit)), insertion)
                                     }) else null,
-                                    canMoveUp = index > 0,
-                                    canMoveDown = index < selectedPlaylist.tracks.lastIndex,
+                                    canMoveUp = selectedPlaylist.isOnline.not() && index > 0,
+                                    canMoveDown = !selectedPlaylist.isOnline && index < selectedPlaylist.tracks.lastIndex,
+                                    editable = !selectedPlaylist.isOnline,
                                     onPlay = { playPlaylistFrom(app, selectedPlaylist, track.uid) },
                                     onOpen = { onOpen(track.hit) },
                                     onUp = { app.library.movePlaylistTrack(selectedPlaylist.id, index, index - 1) },
@@ -1023,6 +1019,7 @@ private fun PlaylistTrackRow(
     queueSwipeActions: List<QueueInsertion>,
     onQueueSwipe: ((QueueInsertion) -> Unit)?,
     canMoveDown: Boolean,
+    editable: Boolean,
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onUp: () -> Unit,
@@ -1038,9 +1035,11 @@ private fun PlaylistTrackRow(
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.library_row_view_details)) }, onClick = { menuOpen = false; onOpen() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_up)) }, enabled = canMoveUp, onClick = { menuOpen = false; onUp() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_down)) }, enabled = canMoveDown, onClick = { menuOpen = false; onDown() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.library_row_remove_from_playlist)) }, onClick = { menuOpen = false; onRemove() })
+                if (editable) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_up)) }, enabled = canMoveUp, onClick = { menuOpen = false; onUp() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.library_row_move_down)) }, enabled = canMoveDown, onClick = { menuOpen = false; onDown() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.library_row_remove_from_playlist)) }, onClick = { menuOpen = false; onRemove() })
+                }
             }
         }
     }

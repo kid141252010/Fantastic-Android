@@ -3,7 +3,6 @@ package io.github.kid141252010.fantastic.data
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -270,39 +269,45 @@ internal data class OnlineSyncRunResult(
     val errorClass: String? = null,
 )
 
-/**
- * Account-scoped online mirror. It stores no credential material and only replaces a mirror after a
- * complete read. The local MusicLibrary remains independent and is never cleared by this store.
- */
-internal class OnlineLibraryStore(context: Context) {
+/** Account-scoped online mirror; Room stores metadata and playlist relationships, never credentials. */
+internal class OnlineLibraryStore(context: Context, private val database: LibraryDatabase) {
     private val file = AtomicFile(File(context.applicationContext.noBackupFilesDir, "online-library.json"))
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val lock = Any()
+    private val mutex = Mutex()
     private val _snapshot = MutableStateFlow(OnlineLibraryDiskSnapshot())
     private var loaded = false
 
     suspend fun loadedSnapshot(): OnlineLibraryDiskSnapshot = withContext(Dispatchers.IO) {
-        synchronized(lock) { ensureLoaded(); _snapshot.value }
+        mutex.withLock { ensureLoaded(); _snapshot.value }
     }
     val snapshot: StateFlow<OnlineLibraryDiskSnapshot> = _snapshot.asStateFlow()
 
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            synchronized(lock) { ensureLoaded() }
+            mutex.withLock { ensureLoaded() }
         }
     }
 
-    private fun ensureLoaded() {
+    private suspend fun ensureLoaded() {
         if (loaded) return
-        _snapshot.value = load()
+        _snapshot.value = try {
+            val document = database.documents().get(ONLINE_LIBRARY_DOCUMENT)
+            if (document != null) decode(document.payload)
+            else loadLegacy().also { legacy ->
+                if (!legacy.storageError) persist(legacy)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            OnlineLibraryDiskSnapshot(storageError = true)
+        }
         loaded = true
     }
 
-    fun account(account: OnlineAccountKey): OnlineLibraryAccountSnapshot? = synchronized(lock) {
+    fun account(account: OnlineAccountKey): OnlineLibraryAccountSnapshot? =
         _snapshot.value.accounts.firstOrNull { it.account == account }
-    }
 
-    fun activate(account: OnlineAccountKey, policy: OnlineSyncPolicy = OnlineSyncPolicy(account)) {
+    suspend fun activate(account: OnlineAccountKey, policy: OnlineSyncPolicy = OnlineSyncPolicy(account)) {
         require(policy.account == account)
         mutate { disk ->
             val exact = disk.accounts.firstOrNull { it.account == account }
@@ -310,25 +315,29 @@ internal class OnlineLibraryStore(context: Context) {
             if (exact != null) {
                 require(policy.revision > exact.policy.revision || policy == exact.policy) { "Stale online library policy" }
             }
-            val next = old?.copy(account = account, policy = policy,
+            val next = old?.copy(
+                account = account,
+                policy = policy,
                 blocks = old.blocks.map { it.copy(account = account) },
-                sync = if (exact == null && old.sync.status == OnlineSyncStatus.Running) old.sync.copy(status = OnlineSyncStatus.Never) else old.sync)
-                ?: OnlineLibraryAccountSnapshot(account, policy)
+                sync = if (exact == null || old.policy != policy) OnlineSyncState() else old.sync,
+            ) ?: OnlineLibraryAccountSnapshot(account, policy)
             disk.copy(accounts = disk.accounts.filterNot { it.account.sameAccount(account) } + next)
         }
     }
 
-    fun updatePolicy(policy: OnlineSyncPolicy) {
+    suspend fun updatePolicy(policy: OnlineSyncPolicy) {
         mutate { disk ->
             val index = disk.accounts.indexOfFirst { it.account == policy.account }
             require(index >= 0) { "Online library account is not active" }
             val old = disk.accounts[index]
             require(policy.revision > old.policy.revision || policy == old.policy) { "Stale online library policy" }
-            disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = old.copy(policy = policy) })
+            disk.copy(accounts = disk.accounts.toMutableList().also {
+                it[index] = old.copy(policy = policy, sync = if (policy == old.policy) old.sync else OnlineSyncState())
+            })
         }
     }
 
-    fun setBlock(rule: OnlineLibraryBlockRule) {
+    suspend fun setBlock(rule: OnlineLibraryBlockRule) {
         mutate { disk ->
             val index = disk.accounts.indexOfFirst { it.account == rule.account }
             require(index >= 0) { "Online library account is not active" }
@@ -339,7 +348,7 @@ internal class OnlineLibraryStore(context: Context) {
         }
     }
 
-    fun replaceComplete(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult) {
+    suspend fun replaceComplete(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult) {
         require(result.complete) { "Incomplete online library read cannot replace mirror" }
         validateRead(result)
         mutate { disk ->
@@ -366,11 +375,11 @@ internal class OnlineLibraryStore(context: Context) {
         }
     }
 
-    fun markStarted(account: OnlineAccountKey) {
+    suspend fun markStarted(account: OnlineAccountKey) {
         mutate { disk -> updateSync(disk, account, OnlineSyncState(OnlineSyncStatus.Running, System.currentTimeMillis())) }
     }
 
-    fun markFailed(account: OnlineAccountKey, status: OnlineSyncStatus, errorClass: String) {
+    suspend fun markFailed(account: OnlineAccountKey, status: OnlineSyncStatus, errorClass: String) {
         require(status == OnlineSyncStatus.Partial || status == OnlineSyncStatus.Failed || status == OnlineSyncStatus.AccountChanged)
         mutate { disk ->
             val old = disk.accounts.firstOrNull { it.account == account } ?: return@mutate disk
@@ -378,13 +387,12 @@ internal class OnlineLibraryStore(context: Context) {
         }
     }
 
-    fun clear(account: OnlineAccountKey) {
+    suspend fun clear(account: OnlineAccountKey) {
         mutate { disk -> disk.copy(accounts = disk.accounts.filterNot { it.account == account }) }
     }
 
-    fun visible(account: OnlineAccountKey): OnlineLibraryProjection? = synchronized(lock) {
+    fun visible(account: OnlineAccountKey): OnlineLibraryProjection? =
         _snapshot.value.accounts.firstOrNull { it.account == account }?.project()
-    }
 
     private fun updateSync(
         disk: OnlineLibraryDiskSnapshot,
@@ -406,25 +414,30 @@ internal class OnlineLibraryStore(context: Context) {
         require(result.occurrences.distinctBy { it.playlistId to it.occurrenceId }.size == result.occurrences.size)
     }
 
-    private fun mutate(transform: (OnlineLibraryDiskSnapshot) -> OnlineLibraryDiskSnapshot) = synchronized(lock) {
+    private suspend fun mutate(transform: (OnlineLibraryDiskSnapshot) -> OnlineLibraryDiskSnapshot) = mutex.withLock {
         ensureLoaded()
         check(!_snapshot.value.storageError) { "Online library cache is unreadable; original file was preserved" }
         val next = transform(_snapshot.value)
-        if (next == _snapshot.value) return@synchronized
+        if (next == _snapshot.value) return@withLock
         require(next.accounts.size <= MAX_ACCOUNTS)
         persist(next)
         _snapshot.value = next
     }
 
-    private fun load(): OnlineLibraryDiskSnapshot = try {
+    private fun loadLegacy(): OnlineLibraryDiskSnapshot = try {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) OnlineLibraryDiskSnapshot()
         else file.openRead().use {
             require(it.channel.size() <= MAX_FILE_BYTES) { "Online library file exceeds limit" }
-            json.decodeFromString<OnlineLibraryDiskSnapshot>(it.bufferedReader(Charsets.UTF_8).readText()).also(::validateDisk)
+            decode(it.bufferedReader(Charsets.UTF_8).readText())
         }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
     } catch (_: Exception) {
         OnlineLibraryDiskSnapshot(storageError = true)
     }
+
+    private fun decode(payload: String): OnlineLibraryDiskSnapshot =
+        json.decodeFromString<OnlineLibraryDiskSnapshot>(payload).also(::validateDisk)
 
     private fun validateDisk(disk: OnlineLibraryDiskSnapshot) {
         require(disk.accounts.size <= MAX_ACCOUNTS)
@@ -435,21 +448,13 @@ internal class OnlineLibraryStore(context: Context) {
         }
     }
 
-    private fun persist(value: OnlineLibraryDiskSnapshot) {
-        val output = file.startWrite()
-        try {
-            val encoded = json.encodeToString(value).toByteArray(Charsets.UTF_8)
-            require(encoded.size <= MAX_FILE_BYTES) { "Online library file exceeds limit" }
-            output.write(encoded)
-            file.finishWrite(output)
-        } catch (error: Exception) {
-            file.failWrite(output)
-            throw IOException("Unable to persist online library", error)
-        }
+    private suspend fun persist(value: OnlineLibraryDiskSnapshot) {
+        val encoded = json.encodeToString(value)
+        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { "Online library file exceeds limit" }
+        database.documents().put(LibraryDocument(ONLINE_LIBRARY_DOCUMENT, encoded, System.currentTimeMillis()))
     }
 
     private companion object {
-        const val SCHEMA = 1
         const val MAX_ACCOUNTS = 12
         const val MAX_RESOURCES = 100_000
         const val MAX_OCCURRENCES = 200_000

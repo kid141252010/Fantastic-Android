@@ -48,6 +48,7 @@ import io.github.kid141252010.fantastic.data.OnlineMigrationItemStatus
 import io.github.kid141252010.fantastic.data.OnlineMigrationWriteReport
 import io.github.kid141252010.fantastic.data.OnlineResourceKind
 import io.github.kid141252010.fantastic.data.OnlineSyncPolicy
+import io.github.kid141252010.fantastic.data.OnlineSyncStatus
 import io.github.kid141252010.fantastic.data.OnlineWriteTargetKind
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
@@ -72,8 +73,16 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
     val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
     var source by rememberSaveable { mutableStateOf(Source.Apple) }
     val account = remember(source, runtime, providers) { app.onlineLibraryAdapter(source).currentAccount() }
+    val onlineDisk by app.onlineLibraryStore.snapshot.collectAsStateWithLifecycle()
+    val cachedAccount = account?.let { expected -> onlineDisk.accounts.firstOrNull { it.account.sameAccount(expected) } }
+    val sourceSyncReady = cachedAccount?.let { it.policy.enabled && it.sync.status == OnlineSyncStatus.Complete } == true
     val tracks = remember(local) { app.libraryMigration.localTracks() }
     val sourceTracks = remember(tracks, source) { tracks.filter { it.source == source } }
+    val sourceEntryCount = local.items.count { it.hit.source == source } +
+        local.playlists.sumOf { playlist -> playlist.tracks.count { it.hit.source == source } }
+    val sourceOnlyPlaylistCount = local.playlists.count { playlist ->
+        playlist.tracks.isNotEmpty() && playlist.tracks.all { it.hit.source == source }
+    }
     val pending = state.pending.firstOrNull { account?.sameAccount(it.account) == true }
     val scope = rememberOnlineLibraryCommandScope(account)
     var busy by remember { mutableStateOf(false) }
@@ -119,8 +128,15 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                         LocalLibraryMigrationMode.Merge -> R.string.online_library_screen_migration_merge
                     })
                     FilterChip(selected = state.mode == mode, enabled = ready, onClick = {
-                        if (mode == LocalLibraryMigrationMode.Replace) replace = true
-                        else command { app.libraryMigration.apply(mode) }
+                        when (mode) {
+                            LocalLibraryMigrationMode.Keep -> command { app.libraryMigration.apply(mode) }
+                            LocalLibraryMigrationMode.Replace -> replace = true
+                            LocalLibraryMigrationMode.Merge -> when {
+                                account == null -> error = AppText.get(R.string.online_library_screen_no_account)
+                                sourceTracks.isEmpty() -> error = AppText.get(R.string.online_library_screen_migration_empty)
+                                else -> write = true
+                            }
+                        }
                     }, label = { Text(label) })
                 }
             }
@@ -140,6 +156,8 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                 }
                 Text(if (account == null) AppText.get(R.string.online_library_screen_no_account)
                     else AppText.get(R.string.online_library_screen_signed_in_as, account.accountId))
+                if (account != null && !sourceSyncReady) Text(AppText.get(R.string.online_library_screen_migration_replace_requires_sync),
+                    color = MaterialTheme.colorScheme.error)
                 Text(AppText.get(R.string.online_library_screen_migration_count, sourceTracks.size))
                 Button(enabled = ready && account != null && sourceTracks.isNotEmpty() && pending == null, onClick = { write = true }) {
                     Text(AppText.get(R.string.online_library_screen_migration_writeback, onlineSourceLabel(source)))
@@ -168,13 +186,39 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
         }
     }
     if (replace) AlertDialog(onDismissRequest = { replace = false }, title = { Text(AppText.get(R.string.online_library_screen_migration_replace)) },
-        text = { Text(AppText.get(R.string.online_library_screen_migration_replace_confirm, local.items.size, local.playlists.size, local.folders.size)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(AppText.get(R.string.online_library_screen_migration_replace_confirm,
+                    sourceEntryCount, sourceOnlyPlaylistCount, local.folders.size))
+                if (!sourceSyncReady) Text(AppText.get(R.string.online_library_screen_migration_replace_requires_sync),
+                    color = MaterialTheme.colorScheme.error)
+            }
+        },
         dismissButton = { TextButton(onClick = { replace = false }) { Text(AppText.get(R.string.library_cancel)) } },
-        confirmButton = { TextButton(enabled = ready, onClick = { replace = false; command { app.libraryMigration.apply(LocalLibraryMigrationMode.Replace) } }) {
-            Text(AppText.get(R.string.online_library_screen_migration_replace))
-        } })
+        confirmButton = { TextButton(enabled = ready && account != null && sourceSyncReady, onClick = {
+            val expected = account ?: return@TextButton
+            replace = false
+            command { app.libraryMigration.apply(LocalLibraryMigrationMode.Replace, source, expected) }
+        }) { Text(AppText.get(R.string.online_library_screen_migration_replace)) } })
     if (write && account != null) key(account) {
-        OnlineWriteDialog(app, account, sourceTracks, onDismiss = { write = false }, onReport = { write = false; report = it })
+        val expected = account
+        OnlineWriteDialog(app, expected, sourceTracks, onDismiss = { write = false }, onReport = { result ->
+            write = false
+            report = result
+            if (result.items.size == sourceTracks.size && result.items.isNotEmpty() &&
+                result.items.all { it.status == OnlineMigrationItemStatus.Confirmed }) {
+                command {
+                    val cached = app.onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
+                        ?: error("Configure online library sync before merging")
+                    val policy = if (cached.policy.account == expected) cached.policy else cached.policy.copy(account = expected)
+                    check(policy.enabled) { "Enable sync for this platform before merging" }
+                    app.onlineLibraryStore.activate(expected, policy)
+                    val sync = app.librarySyncCoordinator.sync(app.onlineLibraryAdapter(source), policy)
+                    check(sync.status == OnlineSyncStatus.Complete) { "The platform library could not be refreshed after write-back" }
+                    app.libraryMigration.apply(LocalLibraryMigrationMode.Merge, source, expected)
+                }
+            }
+        })
     }
     if (candidates != null) AlertDialog(onDismissRequest = { candidates = null },
         title = { Text(AppText.get(R.string.online_library_screen_migration_choose_playlist)) }, text = {

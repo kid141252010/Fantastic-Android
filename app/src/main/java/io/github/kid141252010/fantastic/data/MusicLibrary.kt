@@ -53,9 +53,10 @@ data class LibraryEntry(
     val folderId: String = "",
     val metadata: JsonObject? = null,
     val albumTracks: List<Track> = emptyList(),
+    val onlineFavorite: Boolean = false,
 ) {
     val key: LibraryKey get() = LibraryKey(hit.source, hit.kind, hit.id)
-    val isFavorite: Boolean get() = favoriteAt > 0
+    val isFavorite: Boolean get() = favoriteAt > 0 || onlineFavorite
 }
 
 /** Only top-level saved songs establish album membership, never reference or playlist tracks. */
@@ -73,7 +74,13 @@ data class LibraryPlaylist(
     val createdAt: Long,
     val updatedAt: Long,
     val tracks: List<LibraryPlaylistTrack>,
-)
+    val source: Source? = null,
+    val accountId: String? = null,
+    val remoteId: String? = null,
+) {
+    val isOnline: Boolean get() = source != null && accountId != null && remoteId != null
+}
+
 data class LibraryFolder(val id: String, val name: String, val parentId: String, val createdAt: Long, val updatedAt: Long)
 data class MusicLibrarySnapshot(
     val items: List<LibraryEntry> = emptyList(),
@@ -91,11 +98,10 @@ internal fun MusicLibrarySnapshot.albumMetadataRevision(source: Source, albumId:
 data class LibraryImportReport(val items: Int, val playlists: Int, val folders: Int, val skipped: Int)
 
 /**
- * Small, offline-first catalog library backed by an atomic private app file. Exports use the
- * Fantastic web client's versioned am-hook-library v1 JSON format, with source-aware extensions.
- * Mutations are serialized off the main thread; [snapshot] publishes immutable snapshots.
+ * Offline-first catalog library stored in Room. Exports keep the versioned am-hook-library v1 JSON format;
+ * the legacy AtomicFile is read once and kept untouched after migration.
  */
-class MusicLibrary(context: Context) {
+class MusicLibrary internal constructor(context: Context, private val database: LibraryDatabase) {
     private val file = File(context.applicationContext.filesDir, "music-library.json")
     private val atomicFile = AtomicFile(file)
     private data class Command(
@@ -117,11 +123,11 @@ class MusicLibrary(context: Context) {
 
     init {
         scope.launch {
-            val stored = readStoredSnapshot()
+            val stored = loadRoomOrLegacySnapshot()
             var current = repairSongOrderFromAlbumTracks(stored)
             if (current !== stored) {
                 try {
-                    atomicWrite(encodeSnapshot(current))
+                    persistSnapshot(encodeSnapshot(current))
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -133,7 +139,7 @@ class MusicLibrary(context: Context) {
                 if (command.durable) {
                     try {
                         val next = command.mutate(current).copy(loading = false, persistenceError = false)
-                        atomicWrite(encodeSnapshot(next))
+                        persistSnapshot(encodeSnapshot(next))
                         current = next
                         mutableSnapshot.value = current
                         command.completion?.complete(Unit)
@@ -154,7 +160,7 @@ class MusicLibrary(context: Context) {
                     current = next
                     mutableSnapshot.value = current
                     try {
-                        atomicWrite(encodeSnapshot(current))
+                        persistSnapshot(encodeSnapshot(current))
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
@@ -682,16 +688,32 @@ class MusicLibrary(context: Context) {
         return LibraryImportReport(parsed.items.size, parsed.playlists.size, parsed.folders.size, parsed.skipped)
     }
 
-    /** The backup callback runs on the command queue, before the durable clear, never on an exported UI snapshot. */
-    internal suspend fun migrationBackup(clear: Boolean, saveVerifiedBackup: (String) -> Unit) {
+    /** Persist a verified full backup before changing local entries for the selected platform. */
+    internal suspend fun migrationBackup(
+        clear: Boolean,
+        source: Source? = null,
+        saveVerifiedBackup: (String) -> Unit,
+    ) {
         durableMigration { current ->
             check(!current.persistenceError) { "Local library persistence must recover before migration" }
             saveVerifiedBackup(encodeSnapshot(current))
             if (!clear) current else {
-                val ids = current.items.mapNotNull { appleAlbumId(it.hit) }.toSet() +
-                    current.albumMetadata.filter { it.source == Source.Apple }.map { it.albumId }
-                invalidateAppleAlbumMetadata(current, ids).copy(items = emptyList(), playlists = emptyList(),
-                    folders = emptyList(), albumMetadata = emptyList())
+                val selectedSource = requireNotNull(source) { "Choose a platform before replacing local content" }
+                val appleAlbums = if (selectedSource == Source.Apple) current.items.asSequence()
+                    .filter { it.hit.source == selectedSource }
+                    .mapNotNull { appleAlbumId(it.hit) }
+                    .toSet() + current.albumMetadata.filter { it.source == selectedSource }.map { it.albumId } else emptySet()
+                val playlists = current.playlists.mapNotNull { playlist ->
+                    val remaining = playlist.tracks.filterNot { it.hit.source == selectedSource }
+                    if (remaining.isEmpty() && playlist.tracks.isNotEmpty()) null else playlist.copy(tracks = remaining)
+                }
+                invalidateAppleAlbumMetadata(current, appleAlbums).copy(
+                    items = current.items.filterNot { it.hit.source == selectedSource }.map { entry ->
+                        entry.copy(albumTracks = entry.albumTracks.filterNot { it.source == selectedSource })
+                    },
+                    playlists = playlists,
+                    albumMetadata = current.albumMetadata.filterNot { it.source == selectedSource },
+                )
             }
         }
     }
@@ -757,16 +779,14 @@ class MusicLibrary(context: Context) {
     }
 
 
-    private fun readStoredSnapshot(): MusicLibrarySnapshot {
+    private suspend fun loadRoomOrLegacySnapshot(): MusicLibrarySnapshot {
         return try {
-            if (!file.exists() && !File(file.path + ".bak").exists()) MusicLibrarySnapshot(loading = false)
+            val stored = database.documents().get(LOCAL_LIBRARY_DOCUMENT)
+            if (stored != null) parseStoredSnapshot(stored.payload)
             else {
-                val text = atomicFile.openRead().use { input ->
-                    require(input.channel.size() <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
-                    input.bufferedReader(Charsets.UTF_8).readText()
-                }
-                val parsed = parseImport(text)
-                repairFolders(MusicLibrarySnapshot(parsed.items, parsed.playlists, parsed.folders, loading = false, albumMetadata = parsed.albumMetadata))
+                val legacy = readLegacySnapshot()
+                if (!legacy.persistenceError) persistSnapshot(encodeSnapshot(legacy))
+                legacy.copy(persistenceError = legacy.persistenceError)
             }
         } catch (error: CancellationException) {
             throw error
@@ -775,17 +795,33 @@ class MusicLibrary(context: Context) {
         }
     }
 
-    private fun atomicWrite(text: String) {
+    private fun readLegacySnapshot(): MusicLibrarySnapshot {
+        return try {
+            if (!file.exists() && !File(file.path + ".bak").exists()) MusicLibrarySnapshot(loading = false)
+            else {
+                val text = atomicFile.openRead().use { input ->
+                    require(input.channel.size() <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                }
+                parseStoredSnapshot(text)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            MusicLibrarySnapshot(loading = false, persistenceError = true)
+        }
+    }
+
+    private fun parseStoredSnapshot(text: String): MusicLibrarySnapshot {
+        val parsed = parseImport(text)
+        return repairFolders(MusicLibrarySnapshot(parsed.items, parsed.playlists, parsed.folders, loading = false,
+            albumMetadata = parsed.albumMetadata))
+    }
+
+    private suspend fun persistSnapshot(text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_FILE_BYTES) { BackendText.libraryFileTooLarge }
-        val stream = atomicFile.startWrite()
-        try {
-            stream.write(bytes)
-            atomicFile.finishWrite(stream)
-        } catch (error: Exception) {
-            atomicFile.failWrite(stream)
-            throw error
-        }
+        database.documents().put(LibraryDocument(LOCAL_LIBRARY_DOCUMENT, text, now()))
     }
 
     private fun now() = System.currentTimeMillis()

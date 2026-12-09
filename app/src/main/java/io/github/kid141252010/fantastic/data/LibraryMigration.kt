@@ -53,6 +53,7 @@ internal data class OnlineMigrationOperation(
     val targetKind: String = OnlineWriteTargetKind.Playlist.name,
     val tracks: List<Track> = emptyList(),
     val blocks: List<OnlineLibraryBlockRule> = emptyList(),
+    val confirmedAtMs: Long = 0,
 )
 
 internal data class LibraryMigrationState(
@@ -94,6 +95,8 @@ private data class MigrationDisk(
 internal class LibraryMigrationCoordinator(
     context: Context,
     private val library: MusicLibrary,
+    private val onlineLibraryStore: OnlineLibraryStore,
+    private val isCurrentAccount: (OnlineAccountKey) -> Boolean,
     private val currentBlocks: ((OnlineAccountKey) -> List<OnlineLibraryBlockRule>)? = null,
 ) {
     private val directory = File(context.applicationContext.noBackupFilesDir, "library-migration")
@@ -111,10 +114,45 @@ internal class LibraryMigrationCoordinator(
         ioScope.launch { mutex.withLock { ensureLoaded() } }
     }
 
-    suspend fun apply(mode: LocalLibraryMigrationMode) = withContext(Dispatchers.IO) {
+    suspend fun apply(
+        mode: LocalLibraryMigrationMode,
+        source: Source? = null,
+        account: OnlineAccountKey? = null,
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoaded(); requireJournal()
-            if (mode == LocalLibraryMigrationMode.Replace) backupLocked(clear = true)
+            when (mode) {
+                LocalLibraryMigrationMode.Keep -> Unit
+                LocalLibraryMigrationMode.Replace -> {
+                    val selectedSource = requireNotNull(source) { "Choose a platform before replacing local content" }
+                    val expected = requireNotNull(account) { "Sign in before replacing local content" }
+                    require(expected.source == selectedSource && isCurrentAccount(expected)) { "Online account changed" }
+                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
+                        ?: throw IllegalStateException("Sync the selected account before replacing local content")
+                    check(stored.policy.enabled && stored.sync.status == OnlineSyncStatus.Complete && stored.sync.completedAtMs > 0) {
+                        "A complete sync is required before replacing local content"
+                    }
+                    backupLocked(clear = true, source = selectedSource)
+                }
+                LocalLibraryMigrationMode.Merge -> {
+                    val selectedSource = requireNotNull(source) { "Choose a platform before merging local content" }
+                    val expected = requireNotNull(account) { "Sign in before merging local content" }
+                    require(expected.source == selectedSource && isCurrentAccount(expected)) { "Online account changed" }
+                    val tracks = localTracks().filter { it.source == selectedSource }.mapTo(hashSetOf()) { it.source to it.id }
+                    check(tracks.isNotEmpty()) { "No local songs are available to merge" }
+                    val operation = disk.operations.filter { it.account.sameAccount(expected) && it.confirmedAtMs > 0 }
+                        .maxByOrNull { it.confirmedAtMs }
+                        ?: throw IllegalStateException("Write and verify every local song before merging")
+                    val confirmed = operation.items.asSequence().filter { it.status == OnlineMigrationItemStatus.Confirmed }
+                        .mapTo(hashSetOf()) { it.source to it.id }
+                    check(tracks.all { it in confirmed }) { "Some local songs are not confirmed on the selected platform" }
+                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
+                        ?: throw IllegalStateException("The selected account has no cached library")
+                    check(stored.sync.status == OnlineSyncStatus.Complete && stored.sync.completedAtMs >= operation.confirmedAtMs) {
+                        "Refresh and verify the platform library after writing local songs"
+                    }
+                }
+            }
             save(disk.copy(mode = mode))
         }
     }
@@ -129,7 +167,7 @@ internal class LibraryMigrationCoordinator(
             check(disk.backups.isNotEmpty()) { "No migration backup is available" }
             val backups = disk.backups.sortedByDescending { it.atMs }.map { readBackup(it).library }
             library.migrationRestore(backups)
-            save(disk.copy(mode = LocalLibraryMigrationMode.Merge))
+            save(disk.copy(mode = LocalLibraryMigrationMode.Keep))
         }
     }
 
@@ -143,6 +181,7 @@ internal class LibraryMigrationCoordinator(
         }
         snapshot.items.forEach { entry ->
             addHit(entry.hit)
+            entry.albumTracks.forEach(::add)
         }
         snapshot.playlists.forEach { playlist -> playlist.tracks.forEach { addHit(it.hit) } }
         return tracks.values.toList()
@@ -306,9 +345,13 @@ internal class LibraryMigrationCoordinator(
             put(operation)
             if (!current || receipt == null) return report(operation)
         }
-        operation = operation.copy(stage = if (operation.items.all {
-            it.status == OnlineMigrationItemStatus.Confirmed || it.status == OnlineMigrationItemStatus.Skipped
-        }) OnlineMigrationStage.Complete else OnlineMigrationStage.NeedsReview)
+        val allConfirmed = operation.items.isNotEmpty() && operation.items.all { it.status == OnlineMigrationItemStatus.Confirmed }
+        operation = operation.copy(
+            stage = if (operation.items.all {
+                it.status == OnlineMigrationItemStatus.Confirmed || it.status == OnlineMigrationItemStatus.Skipped
+            }) OnlineMigrationStage.Complete else OnlineMigrationStage.NeedsReview,
+            confirmedAtMs = if (allConfirmed) System.currentTimeMillis() else 0,
+        )
         put(operation)
         return report(operation)
     }
@@ -359,8 +402,8 @@ internal class LibraryMigrationCoordinator(
         save(disk.copy(operations = next))
     }
 
-    private suspend fun backupLocked(clear: Boolean) {
-        library.migrationBackup(clear) { text ->
+    private suspend fun backupLocked(clear: Boolean, source: Source? = null) {
+        library.migrationBackup(clear, source) { text ->
             library.validateMigrationBackup(text)
             val backup = MigrationBackup(atMs = System.currentTimeMillis(), version = BuildConfig.VERSION_NAME,
                 sha256 = sha256(text), library = text)
