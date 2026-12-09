@@ -7,7 +7,8 @@ import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.kid141252010.fantastic.BuildConfig
+import io.github.kid141252010.fantastic.data.AppleAccountTokenMissingException
+import io.github.kid141252010.fantastic.data.AppleCatalogTokenMissingException
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
@@ -42,6 +43,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
 
@@ -81,6 +83,8 @@ class LyricsController(
     val error = _error.asStateFlow()
     private val _diag = MutableStateFlow("")
     val diag = _diag.asStateFlow()
+    private var diagnosticSummary = ""
+    private val sourceDiagnostics = ArrayList<String>(10)
     internal data class Annotations(val translation: Boolean = false, val pronunciation: Boolean = false)
     private val _annotations = MutableStateFlow(Annotations())
     internal val annotations = _annotations.asStateFlow()
@@ -290,14 +294,22 @@ class LyricsController(
     }
 
     private fun reportSourceResult(source: String, result: Int, error: Exception?) {
-        if (!BuildConfig.DEBUG) return
+        // Keep fixed numeric outcomes in the copyable report, including Release builds.
         val sourceCode = lyricSourceCode(source)
         val http = when (error) {
             is AppleCatalogHttpException -> error.statusCode
             is ProviderHttpException -> error.statusCode
             else -> 0
         }
-        Log.d("FantasticLyrics", "source=$sourceCode result=${if (http in 400..499) 5 else result} http=$http")
+        val failure = when (error) {
+            null -> 0
+            is AppleAccountTokenMissingException -> 1
+            is AppleCatalogTokenMissingException -> 2
+            is AppleCatalogHttpException, is ProviderHttpException -> 3
+            is IOException -> 4
+            else -> 5
+        }
+        recordSourceDiagnostic("source=$sourceCode result=${if (http in 400..499) 5 else result} http=$http failure=$failure")
     }
 
     private fun lyricSourceCode(source: String): Int = when (source) {
@@ -305,7 +317,23 @@ class LyricsController(
     }
 
     private fun reportSourceDecision(source: String, decision: Int) {
-        if (BuildConfig.DEBUG) Log.d("FantasticLyrics", "source=${lyricSourceCode(source)} decision=$decision")
+        recordSourceDiagnostic("source=${lyricSourceCode(source)} decision=$decision")
+    }
+
+    private fun recordSourceDiagnostic(event: String) {
+        sourceDiagnostics.add(event)
+        updateDiagnostic()
+        Log.d("FantasticLyrics", event)
+    }
+
+    private fun updateDiagnostic() {
+        _diag.value = buildString {
+            append(diagnosticSummary)
+            sourceDiagnostics.forEach { event ->
+                if (isNotEmpty()) append('\n')
+                append(event)
+            }
+        }
     }
 
 
@@ -320,6 +348,9 @@ class LyricsController(
         _annotations.value = Annotations()
         surface?.setSong(null)
         _error.value = null
+        diagnosticSummary = ""
+        sourceDiagnostics.clear()
+        _diag.value = ""
         val parts = mediaId?.split(':', limit = 2)
         val kind = parts?.firstOrNull()
         val id = parts?.getOrNull(1)
@@ -333,6 +364,7 @@ class LyricsController(
         fun isCurrentLoad() = generation == loadGeneration && isCurrent(mediaId, occurrence, country) &&
             (kind != "apple" || options == appleOptions)
         _status.value = Status.Loading
+        note(mediaId, if (kind == "apple") BackendText.lyricParallelRequest("") else BackendText.lyricRequest(kind, "", ""))
         loadJob = scope.launch {
             val loadStartedAt = SystemClock.elapsedRealtime()
             var cachePublished = false
@@ -348,8 +380,12 @@ class LyricsController(
             val sources = LyricsSourceLoader(
                 timeoutMs = api.client.callTimeoutMillis.toLong(),
                 request = { source -> requestCandidate(source, kind, id, options, matchingTrack, country) },
-                report = ::reportSourceResult,
-                reportDecision = ::reportSourceDecision,
+                report = { source, result, error ->
+                    if (isCurrentLoad()) reportSourceResult(source, result, error)
+                },
+                reportDecision = { source, decision ->
+                    if (isCurrentLoad()) reportSourceDecision(source, decision)
+                },
             )
             val publishResolved: suspend (ParsedLyrics) -> Unit = { value ->
                 if (isActive && isCurrentLoad()) {
@@ -504,7 +540,8 @@ class LyricsController(
         val safeEvent = event.replace(DIAGNOSTIC_URL, BackendText.addressRedacted)
             .replace(DIAGNOSTIC_BEARER) { "${it.groupValues[1]}${BackendText.credentialRedacted}" }
         val diagnostic = BackendText.lyricDiagnostic(id ?: "-", _status.value.label, safeEvent)
-        _diag.value = diagnostic
+        diagnosticSummary = diagnostic
+        updateDiagnostic()
         Log.d("FantasticLyrics", diagnostic)
     }
 
