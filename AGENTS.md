@@ -70,6 +70,7 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及上次交付的本地正式版/Debug APK；保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
 - 将该 `main` 同步到本地 `fix/debug-side-by-side` 时使用相同的版本，不为同步、重建或重新签名再次升级；保留两线各自的应用 ID 和签名。打包后用 `aapt2 dump badging` 核对最终 `versionName`/`versionCode`，交付时说明本次采用 patch 或 minor 的依据。
 - 交付前核对两种应用 ID、APK 签名、其余本地字体资产、苹方未入包、可信苹方目录及 SHA-256，分别给出 Release 和 Debug 路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
+- 合入 `main` 后，将最终签名的 Release APK 和配套 Debug APK 放到主仓库根目录以 `versionName` 命名的文件夹下（如 `2.1.5/`），文件分别命名为 `fantastic-2.1.5.apk`、`fantastic-2.1.5-debug.apk`；该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
 
 ## Code Conventions & Common Patterns
 
