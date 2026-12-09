@@ -12,6 +12,8 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import org.json.JSONObject
 
+private const val MAX_ENCRYPTED_SESSION_CHARS = 1_048_576
+
 internal fun appleAccountKey(accountId: String): String = HiroCrypto.hex(HiroCrypto.sha256(accountId.toByteArray(Charsets.UTF_8)))
 
 /** Sensitive structured state is serialized only into the service's Keystore envelope. */
@@ -76,8 +78,12 @@ internal class AppleAccountSessionStore(
         catch (_: Exception) { throw IOException("apple_session_storage_unreadable") }
     }
     fun save(session: AppleHiroPersistedSession) {
-        try { writeEncrypted(JSONObject().put("schema", 2).put("ciphertext", cipher.encrypt(AAD, session.toJson().toString())).toString()) }
-        catch (_: Exception) { throw IOException("apple_session_storage_failed") }
+        try {
+            val encrypted = cipher.encrypt(AAD, session.toJson().toString())
+            val encoded = JSONObject().put("schema", 2).put("ciphertext", encrypted).toString()
+            if (encoded.length > MAX_ENCRYPTED_SESSION_CHARS) throw IOException("apple_session_storage_too_large")
+            writeEncrypted(encoded)
+        } catch (_: Exception) { throw IOException("apple_session_storage_failed") }
     }
     fun clear() {
         try { writeEncrypted(null) } catch (_: Exception) { throw IOException("apple_session_storage_failed") }
@@ -88,7 +94,7 @@ internal class AppleAccountSessionStore(
             val text = StringBuilder()
             val block = CharArray(4096)
             while (true) { val count = reader.read(block); if (count < 0) break
-                if (text.length + count > 1_048_576) throw IOException("apple_session_storage_unreadable")
+                if (text.length + count > MAX_ENCRYPTED_SESSION_CHARS) throw IOException("apple_session_storage_unreadable")
                 text.append(block, 0, count)
             }
             text.toString()
@@ -99,6 +105,7 @@ internal class AppleAccountSessionStore(
                 check(!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists() && !File(file.baseFile.path + ".new").exists())
                 return
             }
+            if (value.length > MAX_ENCRYPTED_SESSION_CHARS) throw IOException("apple_session_storage_too_large")
             val output = file.startWrite()
             try { output.write(value.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
             catch (failure: Exception) { file.failWrite(output); throw failure }
@@ -155,6 +162,12 @@ internal class AppleSessionRecovery(private val store: AppleAccountSessionStore,
         active = if (authenticated) session else null
         diagnostics = AppleSessionDiagnostics(4, if (authenticated) 2 else 4)
     }
+    fun discardActive() = synchronized(lock) {
+        revision++
+        active = null
+        diagnostics = AppleSessionDiagnostics(2, 4)
+    }
+
     fun clear(reason: Int): Long = synchronized(lock) { clearLocked(reason); revision }
     private fun clearLocked(reason: Int, persistence: Int = 5) {
         revision++; active = null; store.clear()

@@ -24,7 +24,11 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** One service-owned protocol writer. Challenge answers/cancel never queue behind login. */
 class AppleRuntimeService : Service() {
-    private companion object { val protocolActor = Executors.newSingleThreadExecutor() }
+    private companion object {
+        val protocolActor = Executors.newSingleThreadExecutor()
+        const val MAX_LOGIN_REQUEST_RECORDS = 64
+        const val LOGIN_REQUEST_RECORD_TTL_MS = 60_000L
+    }
     private val actor = protocolActor
     private val notifications = Executors.newSingleThreadExecutor()
     private val lock = Any()
@@ -42,7 +46,8 @@ class AppleRuntimeService : Service() {
     private var answer: CompletableFuture<String>? = null
     private var activeLoginRequest: String? = null
     private var loggingOut = false
-    private val cancelledLoginRequests = mutableSetOf<String>()
+    private val cancelledLoginRequests = linkedMapOf<String, Long>()
+    private val completedLoginRequests = linkedMapOf<String, Pair<Long, Long>>()
     private val leases = mutableMapOf<String, String>()
     private val callbacks = object : RemoteCallbackList<IAppleRuntimeCallback>() {
         override fun onCallbackDied(callback: IAppleRuntimeCallback?) {
@@ -98,6 +103,7 @@ class AppleRuntimeService : Service() {
                 } catch (failure: Exception) {
                     synchronized(lock) { if (generation.get() == g) {
                         if (failure is HiroError && failure.diagnostic == "apple_store_session_rejected") recovery.clear(failure.httpStatus)
+                        else recovery.discardActive()
                         runtime.close(); fail(if (failure is HiroError && failure.diagnostic == "apple_amp_token_failed")
                             "apple_amp_token_failed" else "apple_session_validation_deferred")
                     } }
@@ -107,9 +113,11 @@ class AppleRuntimeService : Service() {
         override fun login(username: String?, password: String?, requestId: String?): String {
             checkCaller(); require(!username.isNullOrBlank() && !password.isNullOrEmpty() && !requestId.isNullOrBlank())
             val captured = synchronized(lock) {
-                check(!cancelledLoginRequests.remove(requestId)) { "apple_login_cancelled" }
+                pruneLoginRequestRecords()
+                check(cancelledLoginRequests.remove(requestId) == null) { "apple_login_cancelled" }
                 check(authenticating.get() == 0L && !loggingOut) { "apple_login_in_progress" }
                 val revision = recovery.clear(7)
+                completedLoginRequests.clear()
                 val next = generation.incrementAndGet()
                 runtime.cancel()
                 activeLoginRequest = requestId; authenticating.set(next); challenge = null; leases.clear()
@@ -127,7 +135,9 @@ class AppleRuntimeService : Service() {
                         synchronized(lock) { checkGeneration(g); recovery.saveIfRevision(stored, captured.second, false) }
                         val complete = runtime.acquireTokens { stage, value -> loginStage(stage, value, g) }
                         synchronized(lock) {
-                            checkGeneration(g); recovery.saveIfRevision(complete, captured.second, true); publishSignedIn(complete, g)
+                            checkGeneration(g); recovery.saveIfRevision(complete, captured.second, true)
+                            rememberCompletedLoginRequest(requestId, g)
+                            publishSignedIn(complete, g)
                         }
                         current().publicJson()
                     }
@@ -172,7 +182,21 @@ class AppleRuntimeService : Service() {
         }
         override fun cancelLoginRequest(requestId: String?) {
             checkCaller(); require(!requestId.isNullOrBlank())
-            synchronized(lock) { if (activeLoginRequest == requestId) invalidate(8) else cancelledLoginRequests.add(requestId) }
+            synchronized(lock) {
+                val now = System.currentTimeMillis()
+                pruneLoginRequestRecords(now)
+                if (activeLoginRequest == requestId) {
+                    invalidate(8)
+                } else {
+                    val completed = completedLoginRequests.remove(requestId)
+                    if (completed == null) {
+                        rememberCancelledLoginRequest(requestId, now)
+                    } else if (completed.first == generation.get() && state.loginGeneration == completed.first &&
+                        state.login == AppleLoginState.SignedIn) {
+                        invalidate(8)
+                    }
+                }
+            }
         }
         override fun logout() {
             checkCaller()
@@ -257,6 +281,7 @@ class AppleRuntimeService : Service() {
             generation.incrementAndGet()
             answer?.completeExceptionally(HiroError("apple_login_cancelled"))
             answer = null; challenge = null; leases.clear()
+            cancelledLoginRequests.clear(); completedLoginRequests.clear()
             runtime.cancel()
         }
         actor.execute { runtime.close(); notifications.execute { callbacks.kill() }; notifications.shutdown() }
@@ -297,6 +322,7 @@ class AppleRuntimeService : Service() {
         val old = authenticating.get()
         if (old != 0L) cancelledGeneration.set(old)
         recovery.clear(reason)
+        completedLoginRequests.clear()
         answer?.completeExceptionally(HiroError("apple_login_cancelled"))
         closeChallenge(generation.get())
         runtime.cancel()
@@ -310,6 +336,27 @@ class AppleRuntimeService : Service() {
         publishSignedOut(next, diagnostic)
         actor.execute { if (generation.get() == next) runtime.close() }
         next
+    }
+
+    private fun pruneLoginRequestRecords(nowMs: Long = System.currentTimeMillis()) {
+        val cancelled = cancelledLoginRequests.entries.iterator()
+        while (cancelled.hasNext()) if (cancelled.next().value <= nowMs) cancelled.remove()
+        val completed = completedLoginRequests.entries.iterator()
+        while (completed.hasNext()) if (completed.next().value.second <= nowMs) completed.remove()
+    }
+
+    private fun rememberCancelledLoginRequest(requestId: String, nowMs: Long) {
+        cancelledLoginRequests.remove(requestId)
+        cancelledLoginRequests[requestId] = nowMs + LOGIN_REQUEST_RECORD_TTL_MS
+        while (cancelledLoginRequests.size > MAX_LOGIN_REQUEST_RECORDS) cancelledLoginRequests.remove(cancelledLoginRequests.keys.first())
+    }
+
+    private fun rememberCompletedLoginRequest(requestId: String, loginGeneration: Long) {
+        val now = System.currentTimeMillis()
+        pruneLoginRequestRecords(now)
+        completedLoginRequests.remove(requestId)
+        completedLoginRequests[requestId] = loginGeneration to (now + LOGIN_REQUEST_RECORD_TTL_MS)
+        while (completedLoginRequests.size > MAX_LOGIN_REQUEST_RECORDS) completedLoginRequests.remove(completedLoginRequests.keys.first())
     }
     private fun loginStage(stage: String, value: Int, g: Long) {
         if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return

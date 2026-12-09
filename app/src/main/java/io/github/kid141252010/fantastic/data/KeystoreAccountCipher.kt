@@ -17,17 +17,41 @@ internal class KeystoreAccountCipher(private val key: () -> SecretKey) {
     fun encrypt(storageKey: String, text: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        cipher.updateAAD(storageKey.toByteArray(Charsets.UTF_8))
-        return Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8)))
+        val aad = storageKey.toByteArray(Charsets.UTF_8)
+        val plaintext = text.toByteArray(Charsets.UTF_8)
+        try {
+            cipher.updateAAD(aad)
+            val encrypted = cipher.doFinal(plaintext)
+            try {
+                val iv = cipher.iv ?: throw IOException("Invalid encrypted session")
+                try {
+                    val payload = iv + encrypted
+                    try { return Base64.getEncoder().encodeToString(payload) }
+                    finally { payload.fill(0) }
+                } finally { iv.fill(0) }
+            } finally { encrypted.fill(0) }
+        } finally {
+            plaintext.fill(0)
+            aad.fill(0)
+        }
     }
 
     fun decrypt(storageKey: String, value: String): String {
         val payload = Base64.getDecoder().decode(value)
-        if (payload.size <= 28) throw IOException("Invalid encrypted session")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, payload, 0, 12))
-        cipher.updateAAD(storageKey.toByteArray(Charsets.UTF_8))
-        return cipher.doFinal(payload, 12, payload.size - 12).toString(Charsets.UTF_8)
+        try {
+            if (payload.size <= 28) throw IOException("Invalid encrypted session")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, payload, 0, 12))
+            val aad = storageKey.toByteArray(Charsets.UTF_8)
+            try {
+                cipher.updateAAD(aad)
+                val plaintext = cipher.doFinal(payload, 12, payload.size - 12)
+                try { return plaintext.toString(Charsets.UTF_8) }
+                finally { plaintext.fill(0) }
+            } finally { aad.fill(0) }
+        } finally {
+            payload.fill(0)
+        }
     }
 
     private companion object {
