@@ -16,6 +16,7 @@ internal class HiroDeviceProfile(
     init {
         hiroCheck(androidId.isNotEmpty() && guid.length == 111 && storeGuid.matches(Regex("[0-9A-F]{12}")) && deviceId.length == 36)
     }
+    fun clear() = state.clear()
     val profileData: ByteArray get() = state.profileData
     fun machineIdHeader(): String = HiroCrypto.b64(state.profileData)
     fun otpHeader(nowMs: Long = System.currentTimeMillis()): String {

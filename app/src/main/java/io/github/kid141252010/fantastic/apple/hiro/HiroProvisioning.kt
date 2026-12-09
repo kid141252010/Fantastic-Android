@@ -4,6 +4,7 @@
 // Modified 2026-12-09: pure Kotlin store path, bounded Apple HTTPS transport, secret cleanup.
 package io.github.kid141252010.fantastic.apple.hiro
 
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.net.URI
 import java.time.Instant
@@ -11,6 +12,18 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.security.MessageDigest
 
+
+private fun hiroPlistInt(value: Any?): Int? = when (value) {
+    is Byte -> value.toInt()
+    is Short -> value.toInt()
+    is Int -> value
+    is Long -> value.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+    is BigInteger -> value.takeIf { it >= BigInteger.valueOf(Int.MIN_VALUE.toLong()) && it <= BigInteger.valueOf(Int.MAX_VALUE.toLong()) }?.toInt()
+    is Number -> value.toDouble().let { number ->
+        number.takeIf { it.isFinite() && it % 1.0 == 0.0 && it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt()
+    }
+    else -> null
+}
 internal fun hiroAppleUrl(value: Any?, diagnostic: String): String {
     val url = value as? String ?: throw HiroError(diagnostic)
     val uri = try { URI(url) } catch (_: Exception) { throw HiroError(diagnostic) }
@@ -48,8 +61,8 @@ internal object HiroProvisioning {
         fun checkStatus(document: Map<String, Any?>) {
             val status = document["Status"] as? Map<*, *> ?: return
             val code = status["ec"] ?: return
-            if (code !is Number || code.toLong() !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) fail(HiroProvisionReason.Data)
-            if (code.toLong() != 0L) fail(HiroProvisionReason.Rejected, code.toInt())
+            val numericCode = hiroPlistInt(code) ?: fail(HiroProvisionReason.Data)
+            if (numericCode != 0) fail(HiroProvisionReason.Rejected, numericCode)
         }
         try {
             val adiHeaders = mapOf("User-Agent" to STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist","Accept-Language" to "en-US")
@@ -63,6 +76,7 @@ internal object HiroProvisioning {
                 try {
                     progress("hiro_provision_http", response.status)
                     if (response.status != 200) fail(HiroProvisionReason.Http, response.status)
+                    progress("hiro_provision_body_format", HiroPlist.bodyFormatCode(response.body))
                     return HiroPlist.decode(response.body)
                 } finally { response.body.fill(0) }
             }
@@ -75,25 +89,36 @@ internal object HiroProvisioning {
             val startUrl = hiroAppleUrl(urls["midStartProvisioning"], DIAG)
             val finishUrl = hiroAppleUrl(bag["amd-finish-provisioning"], DIAG)
             enter(HiroProvisionStep.Start)
-            val started = hiroDocument(request(startUrl, control,
-                HiroPlist.encode(mapOf("Header" to emptyMap<String, Any?>(), "Request" to emptyMap<String, Any?>())), "POST")["Response"], DIAG)
-            checkStatus(started)
-            enter(HiroProvisionStep.Exchange)
-            val exchange = HiroStoreProvisionExchange(hiroBinary(started, "spim", DIAG), identity.hardwareHash)
+            val startBody = HiroPlist.encode(mapOf("Header" to emptyMap<String, Any?>(), "Request" to emptyMap<String, Any?>()))
+            val startResponse = try { request(startUrl, control, startBody, "POST") } finally { startBody.fill(0) }
             try {
-                enter(HiroProvisionStep.Finish)
-                val finished = request(finishUrl, adiHeaders,
-                    HiroPlist.encode(mapOf("clientData" to HiroCrypto.b64(exchange.packet), "guid" to identity.storeGuid)), "POST")
-                checkStatus(finished)
-                enter(HiroProvisionStep.Verify)
-                val trust = hiroBinary(finished, "transportKey", DIAG)
+                val started = hiroDocument(startResponse["Response"], DIAG)
+                checkStatus(started)
+                enter(HiroProvisionStep.Exchange)
+                val challenge = hiroBinary(started, "spim", DIAG)
                 try {
-                    hiroCheck(trust.size == 16, DIAG)
-                    val state = exchange.finish(hiroBinary(finished, "settingInfo", DIAG), trust)
-                    return HiroDeviceProfile(identity.androidId, identity.wrapperGuid, state,
-                        storeGuid = identity.storeGuid, deviceId = identity.deviceId)
-                } finally { trust.fill(0) }
-            } finally { exchange.close() }
+                    val exchange = HiroStoreProvisionExchange(challenge, identity.hardwareHash)
+                    try {
+                        enter(HiroProvisionStep.Finish)
+                        val finishBody = HiroPlist.encode(mapOf("clientData" to HiroCrypto.b64(exchange.packet), "guid" to identity.storeGuid))
+                        val finished = try { request(finishUrl, adiHeaders, finishBody, "POST") } finally { finishBody.fill(0) }
+                        try {
+                            checkStatus(finished)
+                            enter(HiroProvisionStep.Verify)
+                            val trust = hiroBinary(finished, "transportKey", DIAG)
+                            try {
+                                hiroCheck(trust.size == 16, DIAG)
+                                val settingInfo = hiroBinary(finished, "settingInfo", DIAG)
+                                try {
+                                    val state = exchange.finish(settingInfo, trust)
+                                    return HiroDeviceProfile(identity.androidId, identity.wrapperGuid, state,
+                                        storeGuid = identity.storeGuid, deviceId = identity.deviceId)
+                                } finally { settingInfo.fill(0) }
+                            } finally { trust.fill(0) }
+                        } finally { HiroPlist.wipe(finished) }
+                    } finally { exchange.close() }
+                } finally { challenge.fill(0) }
+            } finally { HiroPlist.wipe(startResponse) }
         } catch (failure: HiroError) {
             if (failure.diagnostic == "apple_login_cancelled" || HiroProvisionDiagnostic.parse(failure.diagnostic) != null) throw failure
             val reason = when (failure.diagnostic) {
@@ -139,16 +164,31 @@ internal class HiroResponseParameters(reader:HiroReader) {
     }
     fun recover(material:ByteArray):ByteArray {
         hiroCheck(material.size==240)
-        val inverses=hiroMatrices(material.copyOfRange(176,240),codecs).map { invert(it) }
+        val matrixBytes=material.copyOfRange(176,240)
+        val matrices=try { hiroMatrices(matrixBytes,codecs) } finally { matrixBytes.fill(0) }
+        val inverses=ArrayList<ByteArray>(4)
         val rounds=List(11) { ByteArray(16) }
-        for (position in masks.indices) {
-            val row=position%4
-            val encodedByte=hiroLinear(encoded[row],material.u(position)) xor masks.u(position)
-            rounds[position/16][position%16]=hiroLinear(decoded[row],hiroLinear(inverses[row],encodedByte)).toByte()
+        try {
+            matrices.forEach { inverses.add(invert(it)) }
+            for (position in masks.indices) {
+                val row=position%4
+                val encodedByte=hiroLinear(encoded[row],material.u(position)) xor masks.u(position)
+                rounds[position/16][position%16]=hiroLinear(decoded[row],hiroLinear(inverses[row],encodedByte)).toByte()
+            }
+            val expanded=HiroAesSchedule.expand(rounds[0])
+            try { hiroCheck(rounds.indices.all { MessageDigest.isEqual(rounds[it],expanded[it]) }); return rounds[0].copyOf() }
+            finally { expanded.forEach { it.fill(0) } }
+        } finally {
+            matrices.forEach { it.fill(0) }
+            inverses.forEach { it.fill(0) }
+            rounds.forEach { it.fill(0) }
         }
-        val expanded=HiroAesSchedule.expand(rounds[0])
-        try { hiroCheck(rounds.indices.all { MessageDigest.isEqual(rounds[it],expanded[it]) }); return rounds[0].copyOf() }
-        finally { rounds.forEach { it.fill(0) }; expanded.forEach { it.fill(0) } }
+    }
+    fun clear() {
+        codecs.forEach { codec -> codec.basis.fill(0); codec.columns.forEach { it.map.fill(0) } }
+        encoded.forEach { it.fill(0) }
+        decoded.forEach { it.fill(0) }
+        masks.fill(0)
     }
 }
 internal class HiroStoreProvisionExchange(private val challenge:ByteArray,hardware:ByteArray) {
@@ -158,58 +198,96 @@ internal class HiroStoreProvisionExchange(private val challenge:ByteArray,hardwa
         hiroCheck(hardware.size==20 && challenge.size>=324 && challenge.size<=1_048_576)
         fun word(at:Int)=ByteBuffer.wrap(challenge,at,4).int
         hiroCheck(word(0)==4 && word(4)==240 && word(264)==52 && word(268)==4)
-        val r=HiroReader(HiroAuthTables.request)
-        val selectorKey=r.bytes(16); val selectorIv=r.bytes(16); val selectorMask=r.bytes(16)
-        val hardwareParameters=r.bytes(272)
-        val spimKey=r.bytes(16); val spimIv=r.bytes(16)
-        val response=HiroResponseParameters(r)
-        val suffix=r.bytes(24); val digestKey=r.bytes(16)
-        hiroCheck(r.cursor==988)
-        val sourceKey=r.bytes(16); val sourceIv=r.bytes(16)
-        hiroCheck(r.cursor==r.data.size)
-        val selected=ByteArray(32)
-        for (i in selected.indices) { var b=0; while(b==0) b=HiroCrypto.random(1).u(0); selected[i]=b.toByte() }
-        val selector=HiroCrypto.aesCbcEncrypt(sourceKey,sourceIv,selected)
-        // make_selector_input XOR and encrypt_input input whitening cancel byte-for-byte.
-        val encrypted=HiroCrypto.aesCbcEncrypt(selectorKey,selectorIv,selector)
-        val digest=HiroHardware.digest(hardware,hardwareParameters.copyOfRange(0,256))
-        val encryptedDigest=HiroCrypto.aesEcbEncrypt(hardwareParameters.copyOfRange(256,272),digest.copyOfRange(0,16))
-        encryptedDigest.copyInto(digest)
-        val body=ByteBuffer.wrap(startBody)
-        body.putInt(32).put(encrypted).putInt(32).put(HiroCrypto.random(32)).put(digest)
-            .put(HiroCrypto.random(20)).put(HiroCrypto.random(20)).putLong(-1L)
-            .putInt((System.currentTimeMillis()/1000).toInt()).putInt(2).put(HiroCrypto.random(12))
-        val material=HiroCrypto.aesCbcDecrypt(spimKey,spimIv,challenge.copyOfRange(8,248))
-        val key=response.recover(material)
-        val nonce=HiroCrypto.random(16)
-        val cipher=HiroCrypto.aesCbcEncrypt(key,nonce,startBody.copyOfRange(0,144))
-        val parameter=HiroCrypto.aesEcbDecrypt(digestKey,challenge.copyOfRange(248,264))
-        val tag=HiroCrypto.sha256(cipher+parameter+suffix)
-        packet=ByteBuffer.allocate(260).putInt(4).put(nonce).putInt(144).put(cipher).put(tag).put(challenge,264,60).array()
-        selected.fill(0); selector.fill(0); encrypted.fill(0); digest.fill(0); encryptedDigest.fill(0)
-        material.fill(0); key.fill(0); parameter.fill(0); selectorKey.fill(0); selectorIv.fill(0); selectorMask.fill(0)
-        sourceKey.fill(0); sourceIv.fill(0)
+        val temporary=ArrayList<ByteArray>()
+        fun keep(bytes:ByteArray):ByteArray { temporary.add(bytes); return bytes }
+        var response:HiroResponseParameters?=null
+        var complete=false
+        try {
+            val r=HiroReader(HiroAuthTables.request)
+            val selectorKey=keep(r.bytes(16)); val selectorIv=keep(r.bytes(16)); keep(r.bytes(16))
+            val hardwareParameters=keep(r.bytes(272))
+            val spimKey=keep(r.bytes(16)); val spimIv=keep(r.bytes(16))
+            val parameters=HiroResponseParameters(r)
+            response=parameters
+            val suffix=keep(r.bytes(24)); val digestKey=keep(r.bytes(16))
+            hiroCheck(r.cursor==988)
+            val sourceKey=keep(r.bytes(16)); val sourceIv=keep(r.bytes(16))
+            hiroCheck(r.cursor==r.data.size)
+            val selected=keep(ByteArray(32))
+            for (i in selected.indices) {
+                var value=0
+                while(value==0) { val random=keep(HiroCrypto.random(1)); value=random.u(0) }
+                selected[i]=value.toByte()
+            }
+            val selector=keep(HiroCrypto.aesCbcEncrypt(sourceKey,sourceIv,selected))
+            // make_selector_input XOR and encrypt_input input whitening cancel byte-for-byte.
+            val encrypted=keep(HiroCrypto.aesCbcEncrypt(selectorKey,selectorIv,selector))
+            val hardwareBlock=keep(hardwareParameters.copyOfRange(0,256))
+            val digest=keep(HiroHardware.digest(hardware,hardwareBlock))
+            val digestKeyBytes=keep(hardwareParameters.copyOfRange(256,272))
+            val digestInput=keep(digest.copyOfRange(0,16))
+            val encryptedDigest=keep(HiroCrypto.aesEcbEncrypt(digestKeyBytes,digestInput))
+            encryptedDigest.copyInto(digest)
+            val body=ByteBuffer.wrap(startBody)
+            body.putInt(32).put(encrypted).putInt(32).put(keep(HiroCrypto.random(32))).put(digest)
+                .put(keep(HiroCrypto.random(20))).put(keep(HiroCrypto.random(20))).putLong(-1L)
+                .putInt((System.currentTimeMillis()/1000).toInt()).putInt(2).put(keep(HiroCrypto.random(12)))
+            val challengeMaterial=keep(challenge.copyOfRange(8,248))
+            val material=keep(HiroCrypto.aesCbcDecrypt(spimKey,spimIv,challengeMaterial))
+            val key=keep(parameters.recover(material))
+            val nonce=keep(HiroCrypto.random(16))
+            val startPlain=keep(startBody.copyOfRange(0,144))
+            val cipher=keep(HiroCrypto.aesCbcEncrypt(key,nonce,startPlain))
+            val parameterInput=keep(challenge.copyOfRange(248,264))
+            val parameter=keep(HiroCrypto.aesEcbDecrypt(digestKey,parameterInput))
+            val tagInput=keep(cipher+parameter+suffix)
+            val tag=keep(HiroCrypto.sha256(tagInput))
+            packet=ByteBuffer.allocate(260).putInt(4).put(nonce).putInt(144).put(cipher).put(tag).put(challenge,264,60).array()
+            complete=true
+        } finally {
+            temporary.forEach { it.fill(0) }
+            response?.clear()
+            if(!complete) startBody.fill(0)
+        }
     }
     fun finish(ptm:ByteArray,trust:ByteArray):HiroAdiState {
-        val r=HiroReader(HiroAuthTables.end)
-        val spimKey=r.bytes(16); val spimIv=r.bytes(16); val response=HiroResponseParameters(r)
-        val derivation=r.bytes(16); val authentication=r.bytes(16)
-        hiroCheck(r.cursor==r.data.size && trust.size==16 && ptm.size==375)
-        val p=ByteBuffer.wrap(ptm)
-        hiroCheck(p.int==4 && ByteBuffer.wrap(ptm,20,4).int==320 && ByteBuffer.wrap(ptm,ptm.size-31,4).int==0xed9281d8.toInt())
-        val digest=HiroCrypto.sha1(ptm.copyOfRange(4,ptm.size-27))
-        val transformed=HiroCrypto.aesEcbEncrypt(authentication,digest.copyOfRange(0,16)) + digest.copyOfRange(16,20)
-        hiroCheck(MessageDigest.isEqual(transformed,ptm.copyOfRange(ptm.size-27,ptm.size-7)))
-        val material=HiroCrypto.aesCbcDecrypt(spimKey,spimIv,challenge.copyOfRange(8,248))
-        val responseKey=response.recover(material)
-        val intermediate=HiroCrypto.aesEcbEncrypt(responseKey,trust)
-        val key=HiroCrypto.aesEcbEncrypt(derivation,intermediate)
-        val payload=HiroCrypto.aesCbcDecrypt(key,ptm.copyOfRange(4,20),ptm.copyOfRange(24,344))
+        val temporary=ArrayList<ByteArray>()
+        fun keep(bytes:ByteArray):ByteArray { temporary.add(bytes); return bytes }
+        var response:HiroResponseParameters?=null
         try {
+            val r=HiroReader(HiroAuthTables.end)
+            val spimKey=keep(r.bytes(16)); val spimIv=keep(r.bytes(16))
+            val parameters=HiroResponseParameters(r)
+            response=parameters
+            val derivation=keep(r.bytes(16)); val authentication=keep(r.bytes(16))
+            hiroCheck(r.cursor==r.data.size && trust.size==16 && ptm.size==375)
+            val p=ByteBuffer.wrap(ptm)
+            hiroCheck(p.int==4 && ByteBuffer.wrap(ptm,20,4).int==320 && ByteBuffer.wrap(ptm,ptm.size-31,4).int==0xed9281d8.toInt())
+            val digestInput=keep(ptm.copyOfRange(4,ptm.size-27))
+            val digest=keep(HiroCrypto.sha1(digestInput))
+            val digestHead=keep(digest.copyOfRange(0,16))
+            val transformedHead=keep(HiroCrypto.aesEcbEncrypt(authentication,digestHead))
+            val digestTail=keep(digest.copyOfRange(16,20))
+            val transformed=keep(transformedHead+digestTail)
+            val transformedExpected=keep(ptm.copyOfRange(ptm.size-27,ptm.size-7))
+            hiroCheck(MessageDigest.isEqual(transformed,transformedExpected))
+            val challengeMaterial=keep(challenge.copyOfRange(8,248))
+            val material=keep(HiroCrypto.aesCbcDecrypt(spimKey,spimIv,challengeMaterial))
+            val responseKey=keep(parameters.recover(material))
+            val intermediate=keep(HiroCrypto.aesEcbEncrypt(responseKey,trust))
+            val key=keep(HiroCrypto.aesEcbEncrypt(derivation,intermediate))
+            val payloadIv=keep(ptm.copyOfRange(4,20))
+            val payloadCipher=keep(ptm.copyOfRange(24,344))
+            val payload=keep(HiroCrypto.aesCbcDecrypt(key,payloadIv,payloadCipher))
             hiroCheck(ByteBuffer.wrap(payload).int==272 && ByteBuffer.wrap(payload,276,4).int==32)
-            hiroCheck(MessageDigest.isEqual(startBody.copyOfRange(40,72),payload.copyOfRange(280,312)))
+            val startBodyCheck=keep(startBody.copyOfRange(40,72))
+            val payloadCheck=keep(payload.copyOfRange(280,312))
+            hiroCheck(MessageDigest.isEqual(startBodyCheck,payloadCheck))
             return HiroAdiState(startBody.copyOfRange(72,132),payload.copyOfRange(4,276),startBody.copyOfRange(4,36))
-        } finally { digest.fill(0); transformed.fill(0); material.fill(0); responseKey.fill(0); intermediate.fill(0); key.fill(0); payload.fill(0) }
+        } finally {
+            temporary.forEach { it.fill(0) }
+            response?.clear()
+        }
     }
     fun close() { startBody.fill(0); packet.fill(0); challenge.fill(0) }
 }

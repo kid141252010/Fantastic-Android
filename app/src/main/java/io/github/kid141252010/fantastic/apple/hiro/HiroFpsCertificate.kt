@@ -49,14 +49,17 @@ internal class HiroFpsCertificate(context: Context, private val http: HiroHttp) 
         } catch (_: IOException) {
             throw HiroError("apple_fps_certificate_fetch_failed")
         }
-        val uri = try { URI(response.url) } catch (_: java.net.URISyntaxException) { invalid() }
-        val host = uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
-        if (uri.scheme != "https" || uri.rawUserInfo != null || uri.port !in intArrayOf(-1, 443) ||
-            !(host == "mzstatic.com" || host.endsWith(".mzstatic.com") ||
-                host == "apple.com" || host.endsWith(".apple.com"))
-        ) invalid()
-        if (response.status != 200) throw HiroError("apple_fps_certificate_fetch_failed", response.status)
-        val bytes = normalize(response.body)
+        val bytes = response.useBody { source ->
+            val uri = try { URI(response.url) } catch (_: java.net.URISyntaxException) { invalid() }
+            val host = uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+            if (uri.scheme != "https" || uri.rawUserInfo != null || uri.port !in intArrayOf(-1, 443) ||
+                !(host == "mzstatic.com" || host.endsWith(".mzstatic.com") ||
+                    host == "apple.com" || host.endsWith(".apple.com"))
+            ) invalid()
+            if (response.status != 200) throw HiroError("apple_fps_certificate_fetch_failed", response.status)
+            val normalized = normalize(source)
+            try { normalized.copyOf() } finally { if (normalized !== source) normalized.fill(0) }
+        }
         selectLeaf(bytes)
         val output = try { cache.startWrite() } catch (_: IOException) {
             throw HiroError("apple_fps_certificate_cache_failed")

@@ -37,15 +37,23 @@ internal object HiroSap {
                 "Accept-Language" to "en-US","X-Apple-AMD-M" to profile.machineIdHeader(),"X-Apple-AMD" to profile.otpHeader(),
                 "X-Apple-Store-Front" to profile.storefront)
             val certResponse=http.request(hiroAppleUrl(bag["sign-sap-setup-cert"],DIAG),headers=headers,maxBytes=1_048_576)
-            hiroCheck(certResponse.status==200,DIAG)
-            val cert=hiroBinary(HiroPlist.decode(certResponse.body),"sign-sap-setup-cert",DIAG)
-            val setup=HiroSapHandshake(cert)
+            val cert=certResponse.useBody {
+                hiroCheck(certResponse.status==200,DIAG)
+                hiroBinary(HiroPlist.decode(it),"sign-sap-setup-cert",DIAG)
+            }
             try {
-                val response=http.request(hiroAppleUrl(bag["sign-sap-setup"],DIAG),HiroPlist.encode(mapOf("sign-sap-setup-buffer" to setup.request)),headers,"POST",1_048_576)
-                hiroCheck(response.status==200,DIAG)
-                val reply=hiroBinary(HiroPlist.decode(response.body),"sign-sap-setup-buffer",DIAG)
-                return try { setup.finish(reply) } finally { reply.fill(0) }
-            } finally { setup.close() }
+                val setup=HiroSapHandshake(cert)
+                try {
+                    val body=HiroPlist.encode(mapOf("sign-sap-setup-buffer" to setup.request))
+                    val response=try { http.request(hiroAppleUrl(bag["sign-sap-setup"],DIAG),body,headers,"POST",1_048_576) }
+                    finally { body.fill(0) }
+                    val reply=response.useBody {
+                        hiroCheck(response.status==200,DIAG)
+                        hiroBinary(HiroPlist.decode(it),"sign-sap-setup-buffer",DIAG)
+                    }
+                    return try { setup.finish(reply) } finally { reply.fill(0) }
+                } finally { setup.close() }
+            } finally { cert.fill(0) }
         } catch(e:HiroError) {
             if(e.diagnostic=="apple_login_cancelled") throw e
             throw HiroError(DIAG,e.httpStatus)
@@ -61,45 +69,88 @@ private class HiroSapHandshake(certificate:ByteArray):AutoCloseable {
     private val profile=profileEntropy.copyOfRange(0,16+profileEntropy.u(32)%17)
     val request:ByteArray
     init {
-        val r=HiroReader(certificate)
-        hiroCheck(r.byte()==1,"apple_sap_failed")
-        val count=r.byte()
-        hiroCheck(count in 1..8,"apple_sap_failed")
-        var leaf:ByteArray=byteArrayOf()
-        repeat(count) { val size=r.word(); hiroCheck(size>0,"apple_sap_failed"); leaf=r.bytes(size) }
-        val cert=CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(leaf)) as X509Certificate
-        val publicKey=cert.publicKey as? RSAPublicKey ?: throw HiroError("apple_sap_failed")
-        hiroCheck(publicKey.modulus.bitLength()==2048 && publicKey.publicExponent==BigInteger.valueOf(65537),"apple_sap_failed")
-        val rawSerial=cert.serialNumber.toByteArray().let { if(it.size>1 && it[0]==0.toByte()) it.copyOfRange(1,it.size) else it }
-        val serial=if(rawSerial.size<8) ByteArray(8-rawSerial.size)+rawSerial else rawSerial
-        val rsa=HiroCrypto.rsaOaepEncrypt(publicKey,entropy.copyOfRange(0,36))
-        hiroCheck(rsa.size==256,"apple_sap_failed")
-        val plain=ByteBuffer.allocate(48).put(2).putInt(66).put(loader).put(nonce).put(HiroAuthTables.padding).array()
-        val encrypted=HiroCrypto.aesCbcEncrypt(entropy.copyOfRange(0,16),entropy.copyOfRange(88,104),plain)
-        val authentication=HiroCrypto.hmacSha1(entropy.copyOfRange(16,36),encrypted)
-        request=ByteBuffer.allocate(354).put(1).put(8).put(serial,0,8).put(rsa).put(entropy,88,16).putInt(48).put(encrypted).put(authentication).array()
-        plain.fill(0); encrypted.fill(0); authentication.fill(0); rsa.fill(0)
-        entropy.fill(0); profileEntropy.fill(0)
+        val temporary=ArrayList<ByteArray>()
+        var complete=false
+        fun keep(bytes:ByteArray):ByteArray { temporary.add(bytes); return bytes }
+        try {
+            val r=HiroReader(certificate)
+            hiroCheck(r.byte()==1,"apple_sap_failed")
+            val count=r.byte()
+            hiroCheck(count in 1..8,"apple_sap_failed")
+            var leaf:ByteArray=byteArrayOf()
+            repeat(count) { val size=r.word(); hiroCheck(size>0,"apple_sap_failed"); leaf=keep(r.bytes(size)) }
+            val cert=CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(leaf)) as X509Certificate
+            val publicKey=cert.publicKey as? RSAPublicKey ?: throw HiroError("apple_sap_failed")
+            hiroCheck(publicKey.modulus.bitLength()==2048 && publicKey.publicExponent==BigInteger.valueOf(65537),"apple_sap_failed")
+            val rawSerial=cert.serialNumber.toByteArray().let { if(it.size>1 && it[0]==0.toByte()) it.copyOfRange(1,it.size) else it }
+            val serial=if(rawSerial.size<8) ByteArray(8-rawSerial.size)+rawSerial else rawSerial
+            val rsaSeed=keep(entropy.copyOfRange(0,36))
+            val rsa=keep(HiroCrypto.rsaOaepEncrypt(publicKey,rsaSeed))
+            hiroCheck(rsa.size==256,"apple_sap_failed")
+            val plain=keep(ByteBuffer.allocate(48).put(2).putInt(66).put(loader).put(nonce).put(HiroAuthTables.padding).array())
+            val aesKey=keep(entropy.copyOfRange(0,16))
+            val aesIv=keep(entropy.copyOfRange(88,104))
+            val encrypted=keep(HiroCrypto.aesCbcEncrypt(aesKey,aesIv,plain))
+            val macSeed=keep(entropy.copyOfRange(16,36))
+            val authentication=keep(HiroCrypto.hmacSha1(macSeed,encrypted))
+            request=ByteBuffer.allocate(354).put(1).put(8).put(serial,0,8).put(rsa).put(entropy,88,16).putInt(48).put(encrypted).put(authentication).array()
+            complete=true
+        } finally {
+            temporary.forEach { it.fill(0) }
+            entropy.fill(0)
+            profileEntropy.fill(0)
+            if(!complete) { loader.fill(0); nonce.fill(0); profile.fill(0) }
+        }
     }
     fun finish(reply:ByteArray):HiroSapSession {
         hiroCheck(reply.size==1428 && reply.u(0)==2 && reply.u(17)==0 && reply.u(18)==0 && reply.u(19)==4 && reply.u(20)==0xe0,"apple_sap_failed")
-        val logical=HiroSapKeys.decodeMaterial(reply.copyOfRange(21,1269),loader,reply.copyOfRange(1,17))
-        val r=HiroReader(ByteArray(logical.size) { (logical.u(it) xor HiroAuthTables.decoder.u(32+it%16)).toByte() })
-        fun field(size:Int):ByteArray { hiroCheck(r.word()==size,"apple_sap_failed"); return r.bytes(size) }
-        val small=List(3) { field(16) }
-        val large=List(2) { field(576) }
-        val final=field(16)
+        val encoded=reply.copyOfRange(21,1269)
+        val iv=reply.copyOfRange(1,17)
+        val logical=try { HiroSapKeys.decodeMaterial(encoded,loader,iv) } finally { encoded.fill(0); iv.fill(0) }
+        val decoded=ByteArray(logical.size) { (logical.u(it) xor HiroAuthTables.decoder.u(32+it%16)).toByte() }
+        val r=HiroReader(decoded)
+        val small=ArrayList<ByteArray>(3)
+        val large=ArrayList<ByteArray>(2)
+        var nonceEcho:ByteArray?=null
+        var profileHead:ByteArray?=null
+        var encryptedProfile:ByteArray?=null
+        var ownedMac:ByteArray?=null
+        var ownedBlob:ByteArray?=null
         try {
-            hiroCheck(MessageDigest.isEqual(final,nonce),"apple_sap_failed")
+            fun field(size:Int):ByteArray { hiroCheck(r.word()==size,"apple_sap_failed"); return r.bytes(size) }
+            repeat(3) { small.add(field(16)) }
+            repeat(2) { large.add(field(576)) }
+            val echo=field(16)
+            nonceEcho=echo
+            hiroCheck(MessageDigest.isEqual(echo,nonce),"apple_sap_failed")
             while(r.cursor<r.data.size) hiroCheck(r.byte()==0,"apple_sap_failed")
             val mac=HiroSapKeys.macKey(large[1])
+            ownedMac=mac
             val certificate=ByteArray(256) { HiroAuthTables.pattern[it%HiroAuthTables.pattern.size] }
+            val profileHeadBytes=profile.copyOfRange(0,16)
+            profileHead=profileHeadBytes
+            val encryptedProfileBytes=HiroCrypto.aesEcbEncrypt(small[2],profileHeadBytes)
+            encryptedProfile=encryptedProfileBytes
             val blob=ByteBuffer.allocate((432+profile.size+15) and -16)
             blob.put(3).putInt(66).putInt(certificate.size).put(certificate).putInt(profile.size)
-                .put(HiroCrypto.aesEcbEncrypt(small[2],profile.copyOfRange(0,16)))
-                .put(profile,16,profile.size-16).putInt(159).put(reply,1269,159)
-            return HiroSapSession(mac,blob.array())
-        } finally { logical.fill(0); r.data.fill(0); small.forEach { it.fill(0) }; large.forEach { it.fill(0) }; final.fill(0) }
+                .put(encryptedProfileBytes).put(profile,16,profile.size-16).putInt(159).put(reply,1269,159)
+            val blobBytes=blob.array()
+            ownedBlob=blobBytes
+            val result=HiroSapSession(mac,blobBytes)
+            ownedMac=null
+            ownedBlob=null
+            return result
+        } finally {
+            logical.fill(0)
+            r.data.fill(0)
+            small.forEach { it.fill(0) }
+            large.forEach { it.fill(0) }
+            nonceEcho?.fill(0)
+            profileHead?.fill(0)
+            encryptedProfile?.fill(0)
+            ownedMac?.fill(0)
+            ownedBlob?.fill(0)
+        }
     }
     override fun close() { entropy.fill(0); loader.fill(0); nonce.fill(0); profile.fill(0); profileEntropy.fill(0); request.fill(0) }
 }
@@ -178,7 +229,7 @@ private object HiroSapKeys {
             }
             ByteArray(4) { mixed[it].toByte() }
         }
-        try { return recoverObserved(observed) } finally { words.fill(0); pool.fill(0); observed.forEach { it.fill(0) } }
+        try { return recoverObserved(observed) } finally { words.fill(0); pool.fill(0); observed.forEach { it.fill(0) }; program.forEach { it.fill(0) } }
     }
     private fun recoverObserved(observed:List<ByteArray>):ByteArray {
         val t=HiroAuthTables

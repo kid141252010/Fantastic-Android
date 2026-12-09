@@ -146,6 +146,7 @@ internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stag
     "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
     "hiro_provision_step" -> value in 1..7
     "hiro_provision_http" -> value in 100..599
+    "hiro_provision_body_format" -> value in 1..5
     else -> false
 }
 

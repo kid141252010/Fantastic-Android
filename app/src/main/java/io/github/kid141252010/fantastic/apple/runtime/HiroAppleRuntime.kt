@@ -48,8 +48,8 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         close()
         stage("hiro_provision", 1)
         val device = reusable ?: HiroProvisioning.provisionStore(http, identity, stage)
-        fence()
         profile = device
+        fence()
         stage("hiro_provision", 2)
         val store = HiroStoreClient(http, device)
         client = store
@@ -129,7 +129,8 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
     fun decrypt(buffer: ByteBuffer, byteCount: Int, offsets: IntArray, sizes: IntArray,
         adamIds: Array<out String>, keyUris: Array<out String>, metadata: ByteArray,
         authorizationAdamId: Long, download: Boolean, binding: HiroRuntimeBinding) {
-        val samples = HiroSampleMetadataCodec.decode(metadata, sizes)
+        val samples = try { HiroSampleMetadataCodec.decode(metadata, sizes) } finally { metadata.fill(0) }
+        try {
         HiroSampleMetadataCodec.validateSegment(buffer, byteCount, offsets, sizes, samples)
         val authorizationKey = AuthorizationKey(binding, authorizationAdamId, download)
         val authorization = authorizations[authorizationKey] ?: run {
@@ -167,6 +168,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         for (i in offsets.indices) { fence(); HiroCbcs.decryptSample(buffer, offsets[i], sizes[i], contentKeys[i], samples[i]) }
         fence()
         while (keys.size > 256) keys.remove(keys.keys.first())?.clear()
+        } finally { samples.forEach { it.clear() } }
     }
     private fun evictAuthorization(identity: AuthorizationKey) {
         authorizations.remove(identity)?.clear()
@@ -178,7 +180,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         authorizations.values.forEach(HiroAuthorization::clear); authorizations.clear()
         client?.sap?.close(); client = null
         session?.clear(); session = null; tokens = null; entitlement = null
-        profile?.state?.let { it.profileData.fill(0); it.secondary.fill(0); it.encryptedSeed.fill(0); it.extraData.fill(0) }
+        profile?.clear()
         profile = null
     }
 }

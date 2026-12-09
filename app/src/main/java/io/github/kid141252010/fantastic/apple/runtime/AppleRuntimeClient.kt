@@ -561,22 +561,24 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         require(bytes.isNotEmpty() && offsets.isNotEmpty() && offsets.size == sizes.size &&
             offsets.size == adamIds.size && offsets.size == keyUris.size)
         val sampleMetadata = HiroSampleMetadataCodec.encode(metadata, sizes)
-        checkSession(link, session)
-        AppleSharedMemoryNative.load()
-        link.api.allocateSharedMemory(bytes.size).use { memory ->
-            val mapped = AppleSharedMemoryNative.map(memory.fd, bytes.size)
-            try {
-                mapped.put(bytes)
-                checkSession(link, session)
-                link.api.decrypt(memory, bytes.size, offsets, sizes, adamIds, keyUris,
-                    sampleMetadata, authorizationAdamId, download, session.epoch, session.generation, session.accountKey)
-                currentCoroutineContext().ensureActive()
-                checkSession(link, session)
-                mapped.position(0)
-                mapped.get(bytes)
-                bytes
-            } finally { AppleSharedMemoryNative.unmap(mapped) }
-        }
+        try {
+            checkSession(link, session)
+            AppleSharedMemoryNative.load()
+            link.api.allocateSharedMemory(bytes.size).use { memory ->
+                val mapped = AppleSharedMemoryNative.map(memory.fd, bytes.size)
+                try {
+                    mapped.put(bytes)
+                    checkSession(link, session)
+                    link.api.decrypt(memory, bytes.size, offsets, sizes, adamIds, keyUris,
+                        sampleMetadata, authorizationAdamId, download, session.epoch, session.generation, session.accountKey)
+                    currentCoroutineContext().ensureActive()
+                    checkSession(link, session)
+                    mapped.position(0)
+                    mapped.get(bytes)
+                    bytes
+                } finally { AppleSharedMemoryNative.unmap(mapped) }
+            }
+        } finally { sampleMetadata.fill(0) }
     }
 
     private fun operationFailed(code: String) {

@@ -13,7 +13,9 @@ internal class HiroSampleMetadata(
     val cryptBlocks: Int,
     val skipBlocks: Int,
     val subsamples: List<HiroSubsample>,
-)
+) {
+    fun clear() { iv?.fill(0) }
+}
 
 /** HSC1 is a bounded, big-endian Binder metadata envelope, never a key envelope. */
 internal object HiroSampleMetadataCodec {

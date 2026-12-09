@@ -78,12 +78,12 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
         for (hop in 0..3) {
             val response = http.request(url, headers = mapOf("User-Agent" to HIRO_STORE_AGENT))
             if (response.status in HiroOkHttp.REDIRECTS) {
-                if (hop == 3) throw HiroError("apple_store_bag_failed")
-                url = HiroUrls.redirect(url, response.header("Location"))
+                if (hop == 3) { response.body.fill(0); throw HiroError("apple_store_bag_failed") }
+                url = try { HiroUrls.redirect(url, response.header("Location")) } finally { response.body.fill(0) }
                 continue
             }
-            if (response.status != 200) throw HiroError("apple_store_bag_failed", response.status)
-            val document = HiroPlist.decode(response.body)
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_store_bag_failed", response.status) }
+            val document = response.useBody { HiroPlist.decode(it) }
             val loaded = document["urlBag"].hiroMap() ?: document
             storefront = loaded["storeFrontId"].hiroString().let { id -> if (id.isEmpty()) "143441" else id + loaded["storefront-header-suffix"].hiroString() }
             bag = loaded
@@ -112,16 +112,17 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
                 "appleId" to username, "password" to password + code, "rmp" to "0", "createSession" to "true", "why" to "signIn", "guid" to profile.guid))
             val headers = baseHeaders()
             jar.headerFor(url).takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
-            headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signer.sign(body))
+            val signature = signer.sign(body)
+            try { headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signature) } finally { signature.fill(0) }
             val response = try { http.request(url, body, headers, "POST") } finally { body.fill(0) }
             jar.updateFromHeaders(url, response.headers)
             if (response.status == 302 || response.status == 307) {
-                if (++redirects > 3) throw HiroError("apple_store_login_failed")
-                url = HiroUrls.redirect(url, response.header("Location"))
+                if (++redirects > 3) { response.body.fill(0); throw HiroError("apple_store_login_failed") }
+                url = try { HiroUrls.redirect(url, response.header("Location")) } finally { response.body.fill(0) }
                 continue
             }
-            if (response.status != 200) throw HiroError("apple_store_login_failed", response.status)
-            val result = try { HiroPlist.decode(response.body) } catch (_: HiroError) { throw HiroError("apple_store_login_failed") }
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_store_login_failed", response.status) }
+            val result = try { response.useBody { HiroPlist.decode(it) } } catch (_: HiroError) { throw HiroError("apple_store_login_failed") }
             val action = result["action"].hiroMap()
             val allowed = result["m-allowed"] == true
             val acceptedAction = action?.get("kind") == "SetUserAndReset" || result["action"] == null || action?.isEmpty() == true
@@ -166,13 +167,19 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
             final["X-Token"] = session.passwordToken
             final["X-Apple-Store-Front"] = session.storefront
             session.cookies.headerFor(target).takeIf { it.isNotEmpty() }?.let { final["Cookie"] = it }
-            if (sign) final["X-Apple-ActionSignature"] = HiroCrypto.b64((sap ?: throw HiroError("apple_sap_failed")).sign(signaturePayload ?: payload))
+            if (sign) {
+                val signature = (sap ?: throw HiroError("apple_sap_failed")).sign(signaturePayload ?: payload)
+                try { final["X-Apple-ActionSignature"] = HiroCrypto.b64(signature) } finally { signature.fill(0) }
+            }
             val response = http.request(target, payload, final, verb)
             session.cookies.updateFromHeaders(target, response.headers)
-            if (response.status == 401 || response.status == 403) throw HiroError("apple_store_session_rejected", response.status)
+            if (response.status == 401 || response.status == 403) {
+                response.body.fill(0)
+                throw HiroError("apple_store_session_rejected", response.status)
+            }
             if (response.status !in HiroOkHttp.REDIRECTS || !followRedirects) return response
-            if (hop == 3) throw HiroError("apple_http_redirect_invalid")
-            target = HiroUrls.redirect(target, response.header("Location"))
+            if (hop == 3) { response.body.fill(0); throw HiroError("apple_http_redirect_invalid") }
+            target = try { HiroUrls.redirect(target, response.header("Location")) } finally { response.body.fill(0) }
             if (response.status == 303 || (response.status in setOf(301, 302) && verb == "POST")) {
                 verb = "GET"
                 payload = byteArrayOf()
@@ -203,8 +210,8 @@ internal fun precheckSubscriptionDetails(client: HiroStoreClient, session: HiroS
             if (failure.diagnostic == "apple_store_session_rejected") return HiroSubscriptionPrecheck(failure.httpStatus, null)
             continue
         }
-        if (response.status != 200) continue
-        val document = try { HiroPlist.decode(response.body) } catch (_: HiroError) { continue }
+        if (response.status != 200) { response.body.fill(0); continue }
+        val document = try { response.useBody { HiroPlist.decode(it) } } catch (_: HiroError) { continue }
         // A body-level rejection is not invented HTTP 401/403, nor a positive authentication proof.
         if (document["failureType"].hiroString().isNotEmpty() || document["errorCode"].hiroString() !in setOf("", "0") ||
             document["status"].let { it is Number && it.toLong() != 0L }) continue

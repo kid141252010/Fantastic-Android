@@ -98,6 +98,7 @@ internal class HiroAdiState(
     val option: Int? = null,
 ) {
     init { hiroCheck(profileData.size == 60 && secondary.size == 272 && encryptedSeed.size == 32 && extraData.size == 8) }
+    fun clear() { profileData.fill(0); secondary.fill(0); encryptedSeed.fill(0); extraData.fill(0) }
     fun seed(): ByteArray = HiroCrypto.aesCbcDecrypt(
         HiroAuthTables.state.copyOfRange(92, 108), HiroAuthTables.state.copyOfRange(108, 124), encryptedSeed)
 }

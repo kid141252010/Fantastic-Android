@@ -40,13 +40,13 @@ internal class HiroAuthorization(
     val manifestUrl: String,
     val adamId: Long,
     val download: Boolean,
-    val playlist: Map<String, Any?>?,
-    val inlineCkc: ByteArray?,
+    var inlineCkc: ByteArray?,
     var keybag: ByteArray?,
     val lease: HiroSubscriptionLease?,
 ) {
     fun clear() {
         inlineCkc?.fill(0)
+        inlineCkc = null
         keybag?.fill(0)
         keybag = null
         lease?.clear()
@@ -65,17 +65,19 @@ internal object HiroSubPlayback {
             val headers = mapOf("Authorization" to "Bearer " + tokens.apiToken, "media-user-token" to tokens.musicUserToken,
                 "Content-Type" to "application/json", "Origin" to "https://music.apple.com", "User-Agent" to session.userAgent)
             val response = try { requestWeb(client.http, WEB_PLAYBACK, body, headers) } finally { body.fill(0) }
-            if (response.status != 200) throw HiroError("apple_playback_authorization_rejected", response.status)
-            val document = HiroPlist.decode(response.body)
-            validateReply(document, "apple_playback_authorization_rejected")
-            val item = document["data"].hiroList().firstOrNull().hiroMap() ?: throw HiroError("apple_playback_authorization_rejected")
-            val attributes = item["attributes"].hiroMap() ?: throw HiroError("apple_playback_authorization_rejected")
-            val hls = (attributes["hls"] as? String)?.takeIf { it.isNotEmpty() }
-                ?: attributes["assets"].hiroList().firstNotNullOfOrNull { raw ->
-                    val asset = raw.hiroMap()
-                    (asset?.get("URL") as? String)?.takeIf { asset?.get("flavor") == "28:ctrp256" && it.isNotEmpty() }
-                } ?: throw HiroError("apple_playback_authorization_rejected")
-            HiroAuthorization(HiroUrls.requireApple(hls).toString(), adamId, false, document, null, null, null)
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_playback_authorization_rejected", response.status) }
+            val document = response.useBody { HiroPlist.decode(it) }
+            try {
+                validateReply(document, "apple_playback_authorization_rejected")
+                val item = document["data"].hiroList().firstOrNull().hiroMap() ?: throw HiroError("apple_playback_authorization_rejected")
+                val attributes = item["attributes"].hiroMap() ?: throw HiroError("apple_playback_authorization_rejected")
+                val hls = (attributes["hls"] as? String)?.takeIf { it.isNotEmpty() }
+                    ?: attributes["assets"].hiroList().firstNotNullOfOrNull { raw ->
+                        val asset = raw.hiroMap()
+                        (asset?.get("URL") as? String)?.takeIf { asset?.get("flavor") == "28:ctrp256" && it.isNotEmpty() }
+                    } ?: throw HiroError("apple_playback_authorization_rejected")
+                HiroAuthorization(HiroUrls.requireApple(hls).toString(), adamId, false, null, null, null)
+            } finally { HiroPlist.wipe(document) }
         }
 
     fun download(client: HiroStoreClient, session: HiroStoreSession, tokens: HiroTokenState, adamId: Long): HiroAuthorization =
@@ -86,7 +88,7 @@ internal object HiroSubPlayback {
             if (subscription.active == false || subscription.restricted) throw HiroError("apple_download_authorization_rejected")
             // Unknown precheck does not manufacture eligibility: the mandatory lease and track grants decide it.
             val leaseDocument = leaseRequest(client, session, "lease-start", null)
-            val lease = createLease(client.profile.guid, leaseDocument)
+            val lease = try { createLease(client.profile.guid, leaseDocument) } finally { HiroPlist.wipe(leaseDocument) }
             try {
                 val packet = HiroSbsync.build(client.profile, session.dsid, HiroSbsync.SYNC_TYPE_TRACK)
                 val body = try { HiroPlist.encode(linkedMapOf("guid" to client.profile.guid, "salableAdamId" to adamId.toString(),
@@ -94,16 +96,18 @@ internal object HiroSubPlayback {
                 finally { packet.fill(0) }
                 val response = try { client.request(session, DISPATCH, body, "POST", mapOf("Content-Type" to "application/x-apple-plist", "Accept" to "*/*")) }
                 finally { body.fill(0) }
-                if (response.status != 200) throw HiroError("apple_download_authorization_rejected", response.status)
-                val document = HiroPlist.decode(response.body)
-                validateReply(document, "apple_download_authorization_rejected")
-                val item = document["songList"].hiroList().firstOrNull().hiroMap() ?: throw HiroError("apple_download_authorization_rejected")
-                validateReply(item, "apple_download_authorization_rejected")
-                val url = listOf("mp-hls-playlist-url", "hls-playlist-url").firstNotNullOfOrNull { (item[it] as? String)?.takeIf(String::isNotBlank) }
-                    ?: item["assets"].hiroList().firstNotNullOfOrNull { (it.hiroMap()?.get("URL") as? String)?.takeIf(String::isNotBlank) }
-                    ?: throw HiroError("apple_download_authorization_rejected")
-                HiroAuthorization(HiroUrls.requireApple(url).toString(), adamId, true, document,
-                    decodeBinary(item["ckc"]), extractKeybag(document) ?: lease.keybag?.copyOf(), lease)
+                if (response.status != 200) { response.body.fill(0); throw HiroError("apple_download_authorization_rejected", response.status) }
+                val document = response.useBody { HiroPlist.decode(it) }
+                try {
+                    validateReply(document, "apple_download_authorization_rejected")
+                    val item = document["songList"].hiroList().firstOrNull().hiroMap() ?: throw HiroError("apple_download_authorization_rejected")
+                    validateReply(item, "apple_download_authorization_rejected")
+                    val url = listOf("mp-hls-playlist-url", "hls-playlist-url").firstNotNullOfOrNull { (item[it] as? String)?.takeIf(String::isNotBlank) }
+                        ?: item["assets"].hiroList().firstNotNullOfOrNull { (it.hiroMap()?.get("URL") as? String)?.takeIf(String::isNotBlank) }
+                        ?: throw HiroError("apple_download_authorization_rejected")
+                    HiroAuthorization(HiroUrls.requireApple(url).toString(), adamId, true,
+                        decodeBinary(item["ckc"]), extractKeybag(document) ?: lease.keybag?.copyOf(), lease)
+                } finally { HiroPlist.wipe(document) }
             } catch (failure: Exception) { lease.clear(); throw failure }
         }
 
@@ -117,19 +121,21 @@ internal object HiroSubPlayback {
             if (!lease.active) throw HiroError("apple_download_authorization_rejected")
             if (!lease.needsRenew()) return@protocol
             val document = leaseRequest(client, session, "lease-renew", authorization.adamId)
-            val (duration, available) = validateLease(document)
-            val now = System.currentTimeMillis()
-            lease.renewedAtMs = now
-            lease.durationSeconds = duration
-            lease.expiresAtMs = now + duration * 1000
-            if (available != null) lease.offlineSlotAvailable = available
-            lease.renewCount++
-            extractKeybag(document)?.let { bag ->
-                lease.keybag?.fill(0)
-                lease.keybag = bag
-                authorization.keybag?.fill(0)
-                authorization.keybag = bag.copyOf()
-            }
+            try {
+                val (duration, available) = validateLease(document)
+                val now = System.currentTimeMillis()
+                lease.renewedAtMs = now
+                lease.durationSeconds = duration
+                lease.expiresAtMs = now + duration * 1000
+                if (available != null) lease.offlineSlotAvailable = available
+                lease.renewCount++
+                extractKeybag(document)?.let { bag ->
+                    lease.keybag?.fill(0)
+                    lease.keybag = bag
+                    authorization.keybag?.fill(0)
+                    authorization.keybag = bag.copyOf()
+                }
+            } finally { HiroPlist.wipe(document) }
         }
     }
 
@@ -143,10 +149,12 @@ internal object HiroSubPlayback {
                 .put("spc", HiroCrypto.b64(spc)).put("keyUri", keyUri).toString().toByteArray(Charsets.UTF_8)
             val response = try { client.request(session, FPS, body, "POST", mapOf("Content-Type" to "application/json")) }
             finally { body.fill(0) }
-            if (response.status != 200) throw HiroError("apple_fps_failed", response.status)
-            val document = HiroPlist.decode(response.body)
-            validateReply(document, "apple_fps_failed")
-            decodeBinary(document["ckc"]) ?: throw HiroError("apple_fps_failed")
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_fps_failed", response.status) }
+            val document = response.useBody { HiroPlist.decode(it) }
+            try {
+                validateReply(document, "apple_fps_failed")
+                decodeBinary(document["ckc"]) ?: throw HiroError("apple_fps_failed")
+            } finally { HiroPlist.wipe(document) }
         }
 
     private fun requestWeb(http: HiroHttp, initial: String, initialBody: ByteArray, headers: Map<String, String>): HiroHttpResponse {
@@ -156,8 +164,8 @@ internal object HiroSubPlayback {
         for (hop in 0..3) {
             val response = http.request(url, body, headers, method)
             if (response.status !in HiroOkHttp.REDIRECTS) return response
-            if (hop == 3) throw HiroError("apple_http_redirect_invalid")
-            url = HiroUrls.redirect(url, response.header("Location"))
+            if (hop == 3) { response.body.fill(0); throw HiroError("apple_http_redirect_invalid") }
+            url = try { HiroUrls.redirect(url, response.header("Location")) } finally { response.body.fill(0) }
             if (response.status == 303 || response.status in setOf(301, 302)) { method = "GET"; body = byteArrayOf() }
         }
         throw HiroError("apple_http_redirect_invalid")
@@ -165,14 +173,15 @@ internal object HiroSubPlayback {
 
     private fun leaseRequest(client: HiroStoreClient, session: HiroStoreSession, action: String, adamId: Long?): Map<String, Any?> {
         val packet = HiroSbsync.build(client.profile, session.dsid, HiroSbsync.SYNC_TYPE_LEASE)
-        val document = JSONObject().put("guid", client.profile.guid).put("action", action).put("sbsync", HiroCrypto.b64(packet))
-        packet.fill(0)
-        if (adamId != null) document.put("salableAdamId", adamId)
-        val body = document.toString().toByteArray(Charsets.UTF_8)
-        val response = try { client.request(session, DISPATCH, body, "POST", mapOf("Content-Type" to "application/json", "Accept" to "*/*")) }
-        finally { body.fill(0) }
-        if (response.status != 200) throw HiroError("apple_download_authorization_rejected", response.status)
-        return HiroPlist.decode(response.body)
+        try {
+            val document = JSONObject().put("guid", client.profile.guid).put("action", action).put("sbsync", HiroCrypto.b64(packet))
+            if (adamId != null) document.put("salableAdamId", adamId)
+            val body = document.toString().toByteArray(Charsets.UTF_8)
+            val response = try { client.request(session, DISPATCH, body, "POST", mapOf("Content-Type" to "application/json", "Accept" to "*/*")) }
+            finally { body.fill(0) }
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_download_authorization_rejected", response.status) }
+            return response.useBody { HiroPlist.decode(it) }
+        } finally { packet.fill(0) }
     }
 
     private fun createLease(guid: String, document: Map<String, Any?>): HiroSubscriptionLease {

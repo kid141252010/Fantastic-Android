@@ -25,6 +25,11 @@ internal interface HiroHttp {
 
 internal class HiroHttpResponse(val status: Int, val body: ByteArray, val headers: List<Pair<String, String>>, val url: String) {
     fun header(name: String): String = headers.firstOrNull { it.first.equals(name, true) }?.second.orEmpty()
+    inline fun <T> useBody(block: (ByteArray) -> T): T = try { block(body) } finally { body.fill(0) }
+}
+
+private class WipingByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+    fun wipe() { buf.fill(0); reset() }
 }
 
 /** Raw redirects are returned to StoreClient so cookies and signatures are rebuilt per hop. */
@@ -71,20 +76,24 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
                 val responseBody = response.body ?: throw HiroError("apple_http_body_invalid", response.code)
                 val length = responseBody.contentLength()
                 if (length > maxBytes) throw HiroError("apple_http_body_invalid", response.code)
-                val output = ByteArrayOutputStream(if (length in 0..maxBytes.toLong()) length.toInt() else minOf(8192, maxBytes))
-                responseBody.byteStream().use { input ->
-                    val chunk = ByteArray(8192)
-                    var count = 0
-                    while (true) {
-                        if (generation != cancellation.get()) throw HiroError("apple_login_cancelled")
-                        val n = input.read(chunk)
-                        if (n < 0) break
-                        if (n > maxBytes - count) throw HiroError("apple_http_body_invalid", response.code)
-                        output.write(chunk, 0, n)
-                        count += n
+                val output = WipingByteArrayOutputStream(if (length in 0..maxBytes.toLong()) length.toInt() else minOf(8192, maxBytes))
+                try {
+                    responseBody.byteStream().use { input ->
+                        val chunk = ByteArray(8192)
+                        try {
+                            var count = 0
+                            while (true) {
+                                if (generation != cancellation.get()) throw HiroError("apple_login_cancelled")
+                                val n = input.read(chunk)
+                                if (n < 0) break
+                                if (n > maxBytes - count) throw HiroError("apple_http_body_invalid", response.code)
+                                output.write(chunk, 0, n)
+                                count += n
+                            }
+                        } finally { chunk.fill(0) }
                     }
-                }
-                HiroHttpResponse(response.code, output.toByteArray(), pairs, target.toString())
+                    HiroHttpResponse(response.code, output.toByteArray(), pairs, target.toString())
+                } finally { output.wipe() }
             }
         } catch (failure: HiroError) {
             throw failure

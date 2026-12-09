@@ -60,8 +60,8 @@ internal object HiroAmpTokens {
                     "X-Apple-Requesting-Bundle-Id" to "com.apple.android.music", "X-Apple-Requesting-Bundle-Version" to BUNDLE_VERSION,
                 ), sign = false)
             } finally { body.fill(0) }
-            if (response.status != 200) throw HiroError("apple_amp_token_failed", response.status)
-            val document = HiroPlist.decode(response.body)
+            if (response.status != 200) { response.body.fill(0); throw HiroError("apple_amp_token_failed", response.status) }
+            val document = response.useBody { HiroPlist.decode(it) }
             val media = (document["token"] as? String)?.takeIf { it.isNotEmpty() }
                 ?: document.entries.firstNotNullOfOrNull { (key, value) -> (value as? String)?.takeIf { key.endsWith("_token") && it.isNotEmpty() } }
                 ?: throw HiroError("apple_amp_token_failed")
@@ -86,17 +86,19 @@ internal object HiroAmpTokens {
         }.toByteArray(Charsets.UTF_8)
         val response = try { client.request(session, url.toString(), headers = mapOf("Accept" to "*/*"), signData = payload) }
         finally { payload.fill(0) }
-        if (response.status != 200) throw HiroError("apple_amp_token_failed", response.status)
-        return (HiroPlist.decode(response.body)["token"] as? String)?.takeIf { it.isNotEmpty() } ?: throw HiroError("apple_amp_token_failed")
+        if (response.status != 200) { response.body.fill(0); throw HiroError("apple_amp_token_failed", response.status) }
+        return response.useBody { (HiroPlist.decode(it)["token"] as? String)?.takeIf { token -> token.isNotEmpty() } }
+            ?: throw HiroError("apple_amp_token_failed")
     }
 
     /** Hiro's fallback discovers the current first-party bundle, not a hardcoded JWT or cached app token. */
     private fun scrapeDeveloperToken(http: HiroHttp): String {
         val page = get(http, WEB, 8_388_608)
-        val asset = SCRIPT.find(page.body.toString(Charsets.UTF_8))?.value ?: throw HiroError("apple_amp_token_failed")
+        val asset = page.useBody { SCRIPT.find(it.toString(Charsets.UTF_8))?.value ?: throw HiroError("apple_amp_token_failed") }
         val url = HiroUrls.redirect(WEB, asset)
         val bundle = get(http, url, 16_777_216)
-        return JWT.find(bundle.body.toString(Charsets.UTF_8))?.value?.takeIf { it.length <= 65_536 } ?: throw HiroError("apple_amp_token_failed")
+        return bundle.useBody { JWT.find(it.toString(Charsets.UTF_8))?.value?.takeIf { token -> token.length <= 65_536 } }
+            ?: throw HiroError("apple_amp_token_failed")
     }
 
     private fun get(http: HiroHttp, source: String, maxBytes: Int): HiroHttpResponse {
@@ -104,10 +106,10 @@ internal object HiroAmpTokens {
         for (hop in 0..3) {
             val response = http.request(url, headers = mapOf("User-Agent" to HIRO_STORE_AGENT, "Accept" to "*/*"), maxBytes = maxBytes)
             if (response.status in HiroOkHttp.REDIRECTS) {
-                if (hop == 3) throw HiroError("apple_amp_token_failed")
-                url = HiroUrls.redirect(url, response.header("Location"))
+                if (hop == 3) { response.body.fill(0); throw HiroError("apple_amp_token_failed") }
+                url = try { HiroUrls.redirect(url, response.header("Location")) } finally { response.body.fill(0) }
             } else {
-                if (response.status != 200) throw HiroError("apple_amp_token_failed", response.status)
+                if (response.status != 200) { response.body.fill(0); throw HiroError("apple_amp_token_failed", response.status) }
                 return response
             }
         }

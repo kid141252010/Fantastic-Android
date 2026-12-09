@@ -136,6 +136,7 @@ class AppleRuntimeService : Service() {
                 val diagnostic = if (cancelledGeneration.get() == g) "apple_login_cancelled" else loginFailure(failure)
                 synchronized(lock) { if (generation.get() == g) {
                     if (failure is HiroError && failure.diagnostic == "apple_store_session_rejected") recovery.clear(failure.httpStatus)
+                    actor.execute { if (generation.get() == g) runtime.close() }
                     fail(diagnostic)
                 } }
                 throw IllegalStateException(diagnostic)
@@ -301,7 +302,12 @@ class AppleRuntimeService : Service() {
         runtime.cancel()
         val next = generation.incrementAndGet()
         leases.clear()
-        publishSignedOut(next, if (reason in setOf(401, 403, 8)) "apple_auth_account_missing" else "apple_runtime_ready")
+        val diagnostic = when {
+            reason in setOf(401, 403) -> "apple_auth_account_missing"
+            reason == 8 && old != 0L -> "apple_login_cancelled"
+            else -> "apple_runtime_ready"
+        }
+        publishSignedOut(next, diagnostic)
         actor.execute { if (generation.get() == next) runtime.close() }
         next
     }

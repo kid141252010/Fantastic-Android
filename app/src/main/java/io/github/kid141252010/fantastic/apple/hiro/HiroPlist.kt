@@ -7,6 +7,8 @@ package io.github.kid141252010.fantastic.apple.hiro
 
 import java.io.StringReader
 import java.io.StringWriter
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -21,11 +23,49 @@ internal object HiroPlist {
         """<!DOCTYPE\s+plist\s+PUBLIC\s+(["'])-//Apple(?: Computer)?//DTD PLIST 1\.0//EN\1\s+(["'])https?://www\.apple\.com/DTDs/PropertyList-1\.0\.dtd\2\s*>""",
         RegexOption.IGNORE_CASE,
     )
+    fun bodyFormatCode(bytes: ByteArray): Int {
+        if (HiroBinaryPlist.isBinary(bytes)) return 4
+        val text = (try { decodeText(bytes) } catch (_: HiroError) { return 5 })
+            .trimStart('\uFEFF', ' ', '\t', '\n', '\r')
+        return when {
+            text.startsWith('<') -> if (xmlEncoding(bytes) != 0) 2 else 1
+            text.startsWith('{') -> 3
+            else -> 5
+        }
+    }
+
+    private fun xmlEncoding(bytes: ByteArray): Int = when {
+        hasPrefix(bytes, 0xff, 0xfe) || hasPrefix(bytes, 0xfe, 0xff) ||
+            hasPrefix(bytes, 0x00, 0x3c, 0x00, 0x3f) || hasPrefix(bytes, 0x3c, 0x00, 0x3f, 0x00) -> 2
+        else -> 0
+    }
+
+    private fun decodeText(bytes: ByteArray): String {
+        val (charset, offset) = when {
+            hasPrefix(bytes, 0xef, 0xbb, 0xbf) -> Charsets.UTF_8 to 3
+            hasPrefix(bytes, 0xff, 0xfe) -> Charsets.UTF_16LE to 2
+            hasPrefix(bytes, 0xfe, 0xff) -> Charsets.UTF_16BE to 2
+            hasPrefix(bytes, 0x00, 0x3c, 0x00, 0x3f) -> Charsets.UTF_16BE to 0
+            hasPrefix(bytes, 0x3c, 0x00, 0x3f, 0x00) -> Charsets.UTF_16LE to 0
+            else -> Charsets.UTF_8 to 0
+        }
+        return try {
+            charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
+        } catch (_: Exception) {
+            throw HiroError("apple_plist_invalid")
+        }
+    }
+
+    private fun hasPrefix(bytes: ByteArray, vararg prefix: Int): Boolean =
+        bytes.size >= prefix.size && prefix.indices.all { (bytes[it].toInt() and 0xff) == prefix[it] }
 
     fun decode(bytes: ByteArray): Map<String, Any?> {
         if (bytes.isEmpty() || bytes.size > 16_777_216) throw HiroError("apple_plist_invalid")
         try {
-            val text = bytes.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\n', '\r')
+            if (HiroBinaryPlist.isBinary(bytes)) return HiroBinaryPlist.decode(bytes)
+            val text = decodeText(bytes).trimStart('\uFEFF', ' ', '\t', '\n', '\r')
             if (text.startsWith('{')) {
                 // Bound recursive JSONTokener parsing before entering its recursive implementation.
                 var depth = 0
@@ -65,6 +105,19 @@ internal object HiroPlist {
         } catch (_: Exception) {
             throw HiroError("apple_plist_invalid")
         }
+    }
+
+    /** Wipes binary plist leaves after extracting the fields retained by the caller. */
+    fun wipe(document: Map<*, *>) {
+        fun wipeValue(value: Any?) {
+            when (value) {
+                is ByteArray -> value.fill(0)
+                is Map<*, *> -> value.values.forEach { wipeValue(it) }
+                is Iterable<*> -> value.forEach { wipeValue(it) }
+                is Array<*> -> value.forEach { wipeValue(it) }
+            }
+        }
+        document.values.forEach { wipeValue(it) }
     }
 
     private fun parseValue(parser: XmlPullParser, depth: Int, budget: IntArray): Any {
