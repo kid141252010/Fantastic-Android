@@ -158,6 +158,16 @@ fun SettingsScreen(
                 }
                 prefs.baseUrl = normalized
                 checkedAddress = normalized
+                try {
+                    app.serverRegions.refresh(normalized, status)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (serverRequestGeneration == requestGeneration &&
+                        SourceStatus.normalizeBaseUrl(prefs.baseUrl) == normalized) {
+                        saveError = AppText.get(R.string.settings_regions_refresh_error, error.message ?: AppText.get(R.string.settings_unknown_error))
+                    }
+                }
                 val capabilitiesResult = sourceResult { app.netease.capabilities(normalized) }
                 if (serverRequestGeneration == requestGeneration &&
                     SourceStatus.normalizeBaseUrl(prefs.baseUrl) == normalized) {
