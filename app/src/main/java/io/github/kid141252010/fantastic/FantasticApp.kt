@@ -23,6 +23,15 @@ import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqApi
 import io.github.kid141252010.fantastic.data.LyricPhraseDictionary
+import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.ProviderOnlineLibraryAdapter
+import io.github.kid141252010.fantastic.data.AppleOnlineLibraryAdapter
+import io.github.kid141252010.fantastic.data.OnlineLibraryStore
+import io.github.kid141252010.fantastic.data.LibrarySyncCoordinator
+import io.github.kid141252010.fantastic.data.LibraryMigrationCoordinator
+import io.github.kid141252010.fantastic.data.OnlineLibrarySync
+import io.github.kid141252010.fantastic.data.LibraryDisplay
+import io.github.kid141252010.fantastic.data.writeBlocks
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.fonts.FontRepository
 import io.github.kid141252010.fantastic.playback.AudioFileTransfer
@@ -77,6 +86,22 @@ class FantasticApp : Application() {
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
     val library by lazy { MusicLibrary(this) }
+    internal val onlineAppleLibrary by lazy { AppleOnlineLibraryAdapter(apple, appleRuntime) }
+    internal val onlineQqLibrary get() = qqAccount
+    internal val onlineNeteaseLibrary get() = neteaseAccount
+    internal val onlineLibraryStore by lazy { OnlineLibraryStore(this) }
+    internal val librarySyncCoordinator by lazy { LibrarySyncCoordinator(onlineLibraryStore) }
+    internal val libraryDisplay by lazy { LibraryDisplay(this) }
+    internal val onlineLibrarySync by lazy { OnlineLibrarySync(this) }
+    internal val libraryMigration by lazy {
+        LibraryMigrationCoordinator(this, library) { onlineLibraryStore.account(it)?.writeBlocks().orEmpty() }
+    }
+
+    internal fun onlineLibraryAdapter(source: Source): ProviderOnlineLibraryAdapter = when (source) {
+        Source.Apple -> onlineAppleLibrary
+        Source.QQ -> onlineQqLibrary
+        Source.Netease -> onlineNeteaseLibrary
+    }
     internal val lyricPhraseDictionary by lazy { LyricPhraseDictionary(this, prefs) }
     private val lyricsDelegate = lazy { LyricsController(this, api, apple, netease, player, prefs) }
     val lyrics by lyricsDelegate
@@ -102,10 +127,16 @@ class FantasticApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var started = 0
             override fun onActivityStarted(activity: Activity) {
-                if (++started == 1) fonts.foregroundChanged(true)
+                if (++started == 1) {
+                    fonts.foregroundChanged(true)
+                    onlineLibrarySync.foregroundChanged(true)
+                }
             }
             override fun onActivityStopped(activity: Activity) {
-                if (--started == 0 && !activity.isChangingConfigurations) fonts.foregroundChanged(false)
+                if (--started == 0 && !activity.isChangingConfigurations) {
+                    fonts.foregroundChanged(false)
+                    onlineLibrarySync.foregroundChanged(false)
+                }
             }
             override fun onActivityCreated(activity: Activity, state: Bundle?) {}
             override fun onActivityResumed(activity: Activity) {}

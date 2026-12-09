@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -96,7 +98,18 @@ data class LibraryImportReport(val items: Int, val playlists: Int, val folders: 
 class MusicLibrary(context: Context) {
     private val file = File(context.applicationContext.filesDir, "music-library.json")
     private val atomicFile = AtomicFile(file)
-    private val commands = Channel<(MusicLibrarySnapshot) -> MusicLibrarySnapshot>(Channel.UNLIMITED)
+    private data class Command(
+        val mutate: (MusicLibrarySnapshot) -> MusicLibrarySnapshot,
+        val durable: Boolean = false,
+        val completion: CompletableDeferred<Unit>? = null,
+    )
+    private class CommandQueue {
+        private val channel = Channel<Command>(Channel.UNLIMITED)
+        fun trySend(mutate: (MusicLibrarySnapshot) -> MusicLibrarySnapshot) = channel.trySend(Command(mutate))
+        suspend fun send(command: Command) = channel.send(command)
+        operator fun iterator() = channel.iterator()
+    }
+    private val commands = CommandQueue()
     private val mutableSnapshot = MutableStateFlow(MusicLibrarySnapshot())
     val snapshot: StateFlow<MusicLibrarySnapshot> = mutableSnapshot.asStateFlow()
     internal val albumMetadataMutex = Mutex()
@@ -117,8 +130,21 @@ class MusicLibrary(context: Context) {
             }
             mutableSnapshot.value = current
             for (command in commands) {
+                if (command.durable) {
+                    try {
+                        val next = command.mutate(current).copy(loading = false, persistenceError = false)
+                        atomicWrite(encodeSnapshot(next))
+                        current = next
+                        mutableSnapshot.value = current
+                        command.completion?.complete(Unit)
+                    } catch (error: Exception) {
+                        command.completion?.completeExceptionally(error)
+                        if (error is CancellationException) throw error
+                    }
+                    continue
+                }
                 val next = try {
-                    command(current).copy(loading = false, persistenceError = false)
+                    command.mutate(current).copy(loading = false, persistenceError = false)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -654,6 +680,80 @@ class MusicLibrary(context: Context) {
         val parsed = parseImport(text)
         commands.trySend { state -> mergeImport(state, parsed, replace) }
         return LibraryImportReport(parsed.items.size, parsed.playlists.size, parsed.folders.size, parsed.skipped)
+    }
+
+    /** The backup callback runs on the command queue, before the durable clear, never on an exported UI snapshot. */
+    internal suspend fun migrationBackup(clear: Boolean, saveVerifiedBackup: (String) -> Unit) {
+        durableMigration { current ->
+            check(!current.persistenceError) { "Local library persistence must recover before migration" }
+            saveVerifiedBackup(encodeSnapshot(current))
+            if (!clear) current else {
+                val ids = current.items.mapNotNull { appleAlbumId(it.hit) }.toSet() +
+                    current.albumMetadata.filter { it.source == Source.Apple }.map { it.albumId }
+                invalidateAppleAlbumMetadata(current, ids).copy(items = emptyList(), playlists = emptyList(),
+                    folders = emptyList(), albumMetadata = emptyList())
+            }
+        }
+    }
+
+    /** Recovery preserves current values and unions playlist occurrences by their stable local UID. */
+    internal suspend fun migrationRestore(backups: List<String>) {
+        val parsed = backups.map(::parseMigrationBackup)
+        durableMigration { current ->
+            var restored = current
+            for (backup in parsed) {
+                val items = backup.items.associateBy { it.key }.toMutableMap()
+                restored.items.forEach { entry ->
+                    val old = items[entry.key]
+                    items[entry.key] = entry.copy(hit = mergeSongMetadata(entry.hit, old?.hit),
+                        albumTracks = mergeRecoveryTracks(entry.albumTracks, old?.albumTracks.orEmpty()))
+                }
+                val folders = backup.folders.associateBy { it.id }.toMutableMap()
+                restored.folders.forEach { folders[it.id] = it }
+                val playlists = backup.playlists.associateBy { it.id }.toMutableMap()
+                restored.playlists.forEach { playlist ->
+                    val old = playlists[playlist.id]
+                    val seen = playlist.tracks.mapTo(HashSet()) { it.uid }
+                    playlists[playlist.id] = if (old == null) playlist else playlist.copy(
+                        tracks = playlist.tracks + old.tracks.filter { seen.add(it.uid) })
+                }
+                require(items.size <= MAX_ITEMS && folders.size <= MAX_FOLDERS && playlists.size <= MAX_PLAYLISTS &&
+                    playlists.values.all { it.tracks.size <= MAX_TRACKS_PER_PLAYLIST } &&
+                    playlists.values.sumOf { it.tracks.size } <= MAX_TOTAL_TRACKS) { "Recovered library exceeds storage limits" }
+                val metadata = backup.albumMetadata.associateBy(::albumMetadataKey).toMutableMap()
+                restored.albumMetadata.forEach { metadata[albumMetadataKey(it)] = it }
+                restored = repairSongOrderFromAlbumTracks(repairFolders(restored.copy(items = items.values.toList(),
+                    folders = folders.values.toList(), playlists = playlists.values.toList(),
+                    albumMetadata = boundedAlbumMetadata(metadata.values.mapNotNull { normalizeAlbumMetadata(it, items.values.toList()) }))))
+            }
+            restored
+        }
+    }
+
+    private fun mergeRecoveryTracks(current: List<Track>, backup: List<Track>): List<Track> {
+        val seen = current.mapTo(HashSet()) { it.source to it.id }
+        val result = mergeAlbumTracks(current, backup) + backup.filter { seen.add(it.source to it.id) }
+        require(result.size <= MAX_ITEMS) { "Recovered album exceeds storage limits" }
+        return result
+    }
+
+    internal fun validateMigrationBackup(text: String) { parseMigrationBackup(text) }
+
+    private fun parseMigrationBackup(text: String): Imported {
+        val parsed = parseImport(text)
+        require(parsed.skipped == 0) { "Migration backup contains unsupported records" }
+        return parsed
+    }
+
+    private suspend fun durableMigration(mutate: (MusicLibrarySnapshot) -> MusicLibrarySnapshot) {
+        currentCoroutineContext().ensureActive()
+        val completion = CompletableDeferred<Unit>()
+        // Once queued, wait for disk completion even if the caller is cancelled. The backup callback
+        // must not outlive the coordinator's mutex and race a newer journal command.
+        withContext(NonCancellable) {
+            commands.send(Command(mutate, durable = true, completion = completion))
+            completion.await()
+        }
     }
 
 

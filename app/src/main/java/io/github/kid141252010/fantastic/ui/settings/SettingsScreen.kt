@@ -320,6 +320,7 @@ fun SettingsScreen(
                             summary = AppText.get(R.string.settings_sources_summary),
                             trailing = { Switch(checked = showLibrarySources, onCheckedChange = onShowLibrarySourcesChange) },
                         )
+                        OnlineLibrarySettingsSection(app)
 
                     }
                     if (settingsSection == SettingsSection.Playback) {
