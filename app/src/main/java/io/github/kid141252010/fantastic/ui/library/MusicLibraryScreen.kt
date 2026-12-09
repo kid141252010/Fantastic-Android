@@ -1,8 +1,7 @@
 package io.github.kid141252010.fantastic.ui.library
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
+import androidx.compose.ui.res.stringResource
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -132,12 +131,17 @@ import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import java.text.Collator
+import androidx.compose.ui.res.pluralStringResource
 
-/** Offline catalog library, favorites, local playlists and nested playlist folders. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavigationRequest: Int, backEnabled: Boolean,
     onOpen: (CatalogHit) -> Unit, onOpenAlbumArtist: (CatalogHit, Int) -> Unit) {
+    val downloadEntries by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val downloadedByMediaId = remember(downloadEntries) {
+        downloadEntries.filter { it.status == DownloadStatus.Ready }.associate { it.track.mediaId to it.status }
+    }
+
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -468,7 +472,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     snapshot, albums, body, onCategory = { category = it }, onCatalog = ::openLibraryHit,
                     onCatalogOptions = { menuEntry = it },
                     onPlaylist = { playlistId = it.id }, notice = notice, actions = actions,
-                    showLibrarySources = showLibrarySources,
+                    showLibrarySources = showLibrarySources, downloadedByMediaId = downloadedByMediaId,
                 )
                 currentCategory == LibraryCategory.Albums -> LibraryAlbumsGrid(
                     visibleItems, favoritesOnly, snapshot.loading, body, ::openLibraryHit,
