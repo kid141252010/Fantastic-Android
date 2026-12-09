@@ -58,8 +58,7 @@ internal fun appleCatalogRoute(url: HttpUrl): Int = when {
 }
 
 private fun requiresAppleAccountToken(path: String): Boolean =
-    path.startsWith("/v1/me/") ||
-        (path.startsWith("/v1/catalog/") && path.endsWith("/syllable-lyrics"))
+    path.startsWith("/v1/me/") || appleCatalogLyricsEndpoint(path)
 
 /** Catalogue credentials and their web origin are constructed in one place. */
 internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUserToken: String? = null): Request.Builder {
@@ -77,7 +76,8 @@ internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUser
         .apply {
             if (requiresAppleAccountToken(url.encodedPath)) {
                 val accountToken = appleTransportToken(musicUserToken) ?: throw AppleAccountTokenMissingException()
-                header("Music-User-Token", accountToken)
+                val headerName = if (appleCatalogLyricsEndpoint(url.encodedPath)) "Media-User-Token" else "Music-User-Token"
+                header(headerName, accountToken)
             }
         }
 }

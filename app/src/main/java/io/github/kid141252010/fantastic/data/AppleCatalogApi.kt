@@ -416,7 +416,7 @@ class AppleCatalogApi internal constructor(
         return HttpBody(reply.code, reply.body, reply.retryAfter)
     }
 
-    /** Official TTML participates alongside other backup sources; only the language query is sent. */
+    /** Subscriber TTML from AMP, including the requested translation and pronunciation script. */
     suspend fun songTtml(
         id: String,
         options: AppleLyricsOptions,
@@ -428,7 +428,11 @@ class AppleCatalogApi internal constructor(
             BackendText.appleLyricsTagsInvalid
         }
         val source = captureSource(expectedIdentity)
-        val url = requestUrl("${catalog(storefront)}/songs/${segment(id)}/syllable-lyrics", emptyMap(), options.language)
+        val url = requestUrl("${catalog(storefront)}/songs/${segment(id)}/syllable-lyrics", mapOf(
+            "l[lyrics]" to options.language,
+            "l[script]" to options.script,
+            "extend" to "ttmlLocalizations",
+        ), null)
         val response = fetchApple(url, source)
         ensureSource(source)
         if (response.code == 404 || response.code == 204) return null
@@ -436,7 +440,8 @@ class AppleCatalogApi internal constructor(
         val body = json.parseToJsonElement(response.body) as? JsonObject
             ?: throw IOException(BackendText.catalogNotObject)
         return (body["data"] as? JsonArray)?.firstNotNullOfOrNull { item ->
-            ((item as? JsonObject)?.get("attributes") as? JsonObject)?.nonBlankString("ttml")
+            val attributes = (item as? JsonObject)?.get("attributes") as? JsonObject
+            attributes?.nonBlankString("ttmlLocalizations") ?: attributes?.nonBlankString("ttml")
         }
     }
 

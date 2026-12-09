@@ -3,6 +3,9 @@ package io.github.kid141252010.fantastic.data
 import java.net.URI
 
 private val WEB_CURATOR_ROUTE = Regex("/v1/catalog/[a-z]{2}(?:/(?:apple-curators|curators)(?:/.*)?)?")
+private val LYRICS_ROUTE = Regex("/v1/catalog/[a-z]{2}/songs/[0-9]+/syllable-lyrics")
+
+internal fun appleCatalogLyricsEndpoint(path: String): Boolean = LYRICS_ROUTE.matches(path)
 
 /** Web-only editorial routes use AMP permissions; public catalog and account routes stay unchanged. */
 internal fun appleCatalogWebEndpoint(path: String): Boolean =
@@ -11,6 +14,7 @@ internal fun appleCatalogWebEndpoint(path: String): Boolean =
 
 internal fun appleCatalogHost(path: String): String = when {
     path.startsWith("/v1/recommendations/") -> "amp-api-edge.music.apple.com"
+    appleCatalogLyricsEndpoint(path) -> "amp-api.music.apple.com"
     appleCatalogWebEndpoint(path) -> "amp-api.music.apple.com"
     else -> "api.music.apple.com"
 }
