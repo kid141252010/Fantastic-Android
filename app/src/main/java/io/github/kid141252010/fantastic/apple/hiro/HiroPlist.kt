@@ -17,6 +17,10 @@ import org.xmlpull.v1.XmlSerializer
 internal object HiroPlist {
     private const val MAX_DEPTH = 64
     private const val MAX_NODES = 65_536
+    private val APPLE_PLIST_DOCTYPE = Regex(
+        """<!DOCTYPE\s+plist\s+PUBLIC\s+(["'])-//Apple(?: Computer)?//DTD PLIST 1\.0//EN\1\s+(["'])https?://www\.apple\.com/DTDs/PropertyList-1\.0\.dtd\2\s*>""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun decode(bytes: ByteArray): Map<String, Any?> {
         if (bytes.isEmpty() || bytes.size > 16_777_216) throw HiroError("apple_plist_invalid")
@@ -39,12 +43,14 @@ internal object HiroPlist {
                 if (tokener.nextClean() != '\u0000') throw HiroError("apple_plist_invalid")
                 return jsonMap(root)
             }
-            if (!text.startsWith('<') || text.contains("<!ENTITY", ignoreCase = true)) throw HiroError("apple_plist_invalid")
+            if (!text.startsWith('<')) throw HiroError("apple_plist_invalid")
+            // Remove only Apple's known external plist DTD; never resolve DTDs or entities.
+            val xml = APPLE_PLIST_DOCTYPE.replace(text, "")
+            if (xml.contains("<!DOCTYPE", ignoreCase = true) || xml.contains("<!ENTITY", ignoreCase = true))
+                throw HiroError("apple_plist_invalid")
             val parser = XmlPullParserFactory.newInstance().newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            // Ignoring the plist DOCTYPE does not resolve its external DTD or entities.
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
-            parser.setInput(StringReader(text))
+            parser.setInput(StringReader(xml))
             if (parser.nextTag() != XmlPullParser.START_TAG || parser.name != "plist") throw HiroError("apple_plist_invalid")
             if (parser.nextTag() != XmlPullParser.START_TAG) throw HiroError("apple_plist_invalid")
             val budget = intArrayOf(MAX_NODES)
