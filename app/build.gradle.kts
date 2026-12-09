@@ -56,8 +56,6 @@ android {
         targetSdk = 35
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
-        val releaseVersionCode = 201
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
         val releaseVersionCode = 202
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.coerceAtLeast(releaseVersionCode) ?: releaseVersionCode
         versionName = "2.1.0"
