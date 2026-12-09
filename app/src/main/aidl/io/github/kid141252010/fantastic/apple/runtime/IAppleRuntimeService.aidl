@@ -21,5 +21,6 @@ interface IAppleRuntimeService {
     String manifest(String adamId, boolean download, long epoch, long generation, String accountKey);
     ParcelFileDescriptor allocateSharedMemory(int byteCount);
     void decrypt(in ParcelFileDescriptor memory, int byteCount, in int[] offsets, in int[] sizes,
-        in String[] adamIds, in String[] keyUris, long epoch, long generation, String accountKey);
+        in String[] adamIds, in String[] keyUris, in byte[] sampleMetadata, String authorizationAdamId,
+        boolean download, long epoch, long generation, String accountKey);
 }

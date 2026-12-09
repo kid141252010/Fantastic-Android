@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(fantastic_apple_memory LANGUAGES CXX)
+add_library(fantastic_apple_memory SHARED apple_memory_jni.cpp)
+target_compile_features(fantastic_apple_memory PRIVATE cxx_std_17)
+target_compile_options(fantastic_apple_memory PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(fantastic_apple_memory PRIVATE android)
+target_link_options(fantastic_apple_memory PRIVATE -Wl,-z,max-page-size=16384)

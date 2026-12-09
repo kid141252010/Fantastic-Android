@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,6 +65,8 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     val accountRegion = rememberAppleAccountRegion(app, state)
     val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
     var regionPickerOpen by remember { mutableStateOf(false) }
+    var licenseOpen by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
     val challenge by runtime.challenge.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     // Credentials/challenge answers deliberately never use rememberSaveable or preferences.
@@ -166,6 +169,23 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
         onClick = { regionPickerOpen = true },
     )
     if (regionPickerOpen) AppleRegionPicker(app, accountRegion.country, onDismiss = { regionPickerOpen = false })
+    TextButton(onClick = { licenseOpen = true }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
+        Text(AppText.get(R.string.settings_apple_runtime_license))
+    }
+    if (licenseOpen) {
+        val licenseText = remember(app) { app.assets.open("licenses/hiro-agpl-3.0-only.txt").bufferedReader().use { it.readText() } }
+        AlertDialog(onDismissRequest = { licenseOpen = false },
+            title = { Text(AppText.get(R.string.settings_apple_runtime_license)) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(AppText.get(R.string.settings_apple_runtime_license_notice))
+                Text(licenseText)
+            } },
+            confirmButton = { TextButton(onClick = {
+                uriHandler.openUri("https://github.com/kid141252010/Fantastic-Android/tree/" +
+                    BuildConfig.GIT_SHA.takeUnless { it == "local" }.orEmpty().ifEmpty { "feat/apple-hiro-runtime" })
+            }) { Text(AppText.get(R.string.settings_apple_runtime_license_source)) } },
+            dismissButton = { TextButton(onClick = { licenseOpen = false }) { Text(AppText.get(R.string.settings_apple_runtime_license_close)) } })
+    }
     if (BuildConfig.DEBUG) AppleLoginDiagnostics(app, state)
     challenge?.let { pending ->
         var values by remember(pending) { mutableStateOf(pending.fields.map { it.initialValue }) }
@@ -259,6 +279,14 @@ private fun accountStateLabel(state: AppleRuntimeSnapshot): String = AppText.get
 private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
     val diagnostic = state.diagnostic ?: return null
     val message = when {
+        diagnostic == "apple_session_migration_required" -> R.string.settings_apple_runtime_error_migration
+        diagnostic == "apple_profile_provision_failed" -> R.string.settings_apple_runtime_error_provision
+        diagnostic == "apple_sap_failed" -> R.string.settings_apple_runtime_error_sap
+        diagnostic == "apple_store_login_failed" -> R.string.settings_apple_runtime_error_store
+        diagnostic == "apple_amp_token_failed" -> R.string.settings_apple_runtime_error_amp
+        diagnostic == "apple_session_validation_deferred" -> R.string.settings_apple_runtime_error_deferred
+        diagnostic == "apple_fps_failed" -> R.string.settings_apple_runtime_error_fps
+        diagnostic == "apple_cbc_error" -> R.string.settings_apple_runtime_error_cbc
         diagnostic == "apple_auth_rejected_response_4" -> R.string.settings_apple_runtime_error_response4
         diagnostic == "apple_auth_rejected" || diagnostic.startsWith("apple_auth_rejected_") -> R.string.settings_apple_runtime_error_rejected
         diagnostic == "apple_auth_flow_unavailable" -> R.string.settings_apple_runtime_error_unavailable
@@ -292,8 +320,8 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
             Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Text(AppText.get(when {
-                loginTrace.any { it.stage == "challenge_submitted" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
-                loginTrace.any { it.stage == "needs_code" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
+                loginTrace.any { it.stage == "hiro_verification" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
+                loginTrace.any { it.stage == "hiro_verification" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
                 else -> R.string.settings_apple_runtime_code_not_requested
             }), style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)

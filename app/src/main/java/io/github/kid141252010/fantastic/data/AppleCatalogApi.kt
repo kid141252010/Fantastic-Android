@@ -769,7 +769,7 @@ class AppleCatalogApi internal constructor(
         })
     }
 
-    /** The transport is session-bound and obtains its token only through AppleDeveloperToken. */
+    /** The transport and both tokens belong to the isolated, session-fenced Hiro service. */
     private suspend fun <T> withSearchAccount(
         route: Int,
         storefrontOverride: String? = null,

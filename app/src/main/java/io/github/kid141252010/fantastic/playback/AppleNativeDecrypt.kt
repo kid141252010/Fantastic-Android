@@ -15,6 +15,8 @@ import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
 import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
+import io.github.kid141252010.fantastic.apple.hiro.HiroSampleMetadata
+import io.github.kid141252010.fantastic.apple.hiro.HiroSubsample
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import io.github.kid141252010.fantastic.data.BackendText
@@ -84,14 +86,20 @@ internal data class AppleMediaPlaylist(
     val sourceText: String?,
 )
 
-internal data class AppleSampleRange(
+internal data class AppleEncryptedSample(
     val start: Int,
     val end: Int,
     val startTicks: Long = -1L,
     val durationTicks: Long = -1L,
+    val iv: ByteArray? = null,
+    val cryptBlocks: Int = 0,
+    val skipBlocks: Int = 0,
+    val subsamples: List<HiroSubsample> = emptyList(),
 ) {
     val size: Int get() = end - start
 }
+
+internal class AppleTrackEncryption(val ivSize: Int, val constantIv: ByteArray?, val cryptBlocks: Int, val skipBlocks: Int)
 
 internal data class AppleAlacTiming(val trackId: Long, val timescale: Long, val defaultSampleDuration: Long)
 
@@ -106,6 +114,7 @@ internal data class AppleResolvedTrack(
     val widevineUri: String?,
     val widevinePssh: ByteArray?,
     val alacTiming: AppleAlacTiming? = null,
+    val encryption: Map<Long, Map<Int, AppleTrackEncryption>> = emptyMap(),
 )
 
 internal const val APPLE_ALAC_SEGMENT_BUFFER_BYTES = 8L * 1024 * 1024
@@ -577,7 +586,7 @@ internal class AppleNativeDecrypt(
             }
         }
         val patched = patchInit(rawInit)
-        return AppleResolvedTrack(variant, media, patched, alacCookie, alacConfig, null, null, alacTiming)
+        return AppleResolvedTrack(variant, media, patched, alacCookie, alacConfig, null, null, alacTiming, parseTrackEncryption(rawInit))
     }
 
     suspend fun fetchInit(track: AppleResolvedTrack): ByteArray = track.initBytes
@@ -796,7 +805,7 @@ internal class AppleNativeDecrypt(
         if (segment.keyKind == KeyKind.WIDEVINE) return AppleFetchedSegment(fetched.bytes,
             fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
         val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
-        val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming)
+        val samples = scanFragment(fetched.bytes, encrypted, track.alacTiming, track.encryption)
         val bytes = if (encrypted) {
             val adam = if (segment.keyKind == KeyKind.PREFETCH) "0" else track.media.adamId
             val uri = checkNotNull(segment.keyUri)
@@ -804,7 +813,9 @@ internal class AppleNativeDecrypt(
                 appleSampleProcessing.withRequest(priority) {
                     deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
                         IntArray(samples.size) { samples[it].end - samples[it].start },
-                        Array(samples.size) { adam }, Array(samples.size) { uri }, deviceSession)
+                        Array(samples.size) { adam }, Array(samples.size) { uri },
+                        samples.mapIndexed { sampleIndex, sample -> HiroSampleMetadata(sampleIndex, sample.iv,
+                            sample.cryptBlocks, sample.skipBlocks, sample.subsamples) }, track.media.adamId, preparationDownload, deviceSession)
                 }
             } catch (error: Exception) {
                 if (error !is CancellationException) {
@@ -824,7 +835,7 @@ internal class AppleNativeDecrypt(
             fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
     }
 
-    internal fun sampleRanges(fragment: ByteArray, timing: AppleAlacTiming?): List<AppleSampleRange> =
+    internal fun sampleRanges(fragment: ByteArray, timing: AppleAlacTiming?): List<AppleEncryptedSample> =
         scanFragment(fragment, sanitizeEncryption = false, timing = timing)
 
     fun generatedPlaylist(track: AppleResolvedTrack, requestId: Long): ByteArray {
@@ -1413,12 +1424,112 @@ internal class AppleNativeDecrypt(
             return bytes
         }
 
+        private fun parseTrackEncryption(bytes: ByteArray): Map<Long, Map<Int, AppleTrackEncryption>> {
+            val result = LinkedHashMap<Long, Map<Int, AppleTrackEncryption>>()
+            val defaultDescriptions = LinkedHashMap<Long, Int>()
+            for (moov in boxes(bytes).filter { it.type == "moov" }) {
+                val mvex = findChild(bytes, moov, "mvex") ?: continue
+                for (trex in boxes(bytes, mvex.body, mvex.end).filter { it.type == "trex" }) {
+                    if (trex.body + 12 > trex.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val index = readU32(bytes, trex.body + 8)
+                    if (index !in 1..Int.MAX_VALUE.toLong()) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    defaultDescriptions[readU32(bytes, trex.body + 4)] = index.toInt()
+                }
+            }
+            for (moov in boxes(bytes).filter { it.type == "moov" }) for (trak in boxes(bytes, moov.body, moov.end).filter { it.type == "trak" }) {
+                val tkhd = findChild(bytes, trak, "tkhd") ?: continue
+                if (tkhd.body + 4 > tkhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                val version = bytes[tkhd.body].toInt() and 255
+                val idAt = tkhd.body + when (version) { 0 -> 12; 1 -> 20; else -> throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader) }
+                if (idAt + 4 > tkhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                val trackId = readU32(bytes, idAt)
+                val mdia = findChild(bytes, trak, "mdia") ?: continue
+                val minf = findChild(bytes, mdia, "minf") ?: continue
+                val stbl = findChild(bytes, minf, "stbl") ?: continue
+                val stsd = findChild(bytes, stbl, "stsd") ?: continue
+                if (stsd.body + 8 > stsd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                val descriptions = LinkedHashMap<Int, AppleTrackEncryption>()
+                for ((index, entry) in boxes(bytes, stsd.body + 8, stsd.end).withIndex()) {
+                    val fixed = when (entry.type) { "enca", "alac", "mp4a" -> 28; "encv" -> 78; else -> continue }
+                    if (entry.body + fixed > entry.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val sinf = boxes(bytes, entry.body + fixed, entry.end).firstOrNull { it.type == "sinf" } ?: continue
+                    val scheme = findChild(bytes, sinf, "schm")
+                    if (scheme != null && (scheme.body + 8 > scheme.end || String(bytes, scheme.body + 4, 4, Charsets.US_ASCII) != "cbcs"))
+                        throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val schi = findChild(bytes, sinf, "schi") ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val tenc = findChild(bytes, schi, "tenc") ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    if (tenc.body + 24 > tenc.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val tencVersion = bytes[tenc.body].toInt() and 255
+                    val protected = bytes[tenc.body + 6].toInt() and 255
+                    val ivSize = bytes[tenc.body + 7].toInt() and 255
+                    if (tencVersion !in 0..1 || protected != 1 || ivSize !in intArrayOf(0, 8, 16))
+                        throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    val pattern = if (tencVersion == 1) bytes[tenc.body + 5].toInt() and 255 else 0
+                    val constant = if (ivSize == 0 && tenc.body + 24 < tenc.end) {
+                        val size = bytes[tenc.body + 24].toInt() and 255
+                        if (size !in intArrayOf(8, 16) || tenc.body + 25 + size != tenc.end)
+                            throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                        bytes.copyOfRange(tenc.body + 25, tenc.end)
+                    } else null
+                    if (ivSize != 0 && tenc.body + 24 != tenc.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    descriptions[index + 1] = AppleTrackEncryption(ivSize, constant, pattern ushr 4, pattern and 15)
+                }
+                if (descriptions.isNotEmpty()) {
+                    // Entry zero is the track's trex default; real stsd entries remain one-based.
+                    descriptions[0] = descriptions[defaultDescriptions[trackId] ?: 1]
+                        ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                    result[trackId] = descriptions
+                }
+            }
+            return result
+        }
+
+        private fun sampleEncryption(bytes: ByteArray, traf: List<Box>, defaults: AppleTrackEncryption?,
+            samples: List<AppleEncryptedSample>): List<AppleEncryptedSample> {
+            val sencs = traf.filter { it.type == "senc" }
+            if (sencs.size > 1 || sencs.isEmpty() && traf.any { it.type == "saiz" || it.type == "saio" })
+                throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+            if (sencs.isEmpty()) return samples.map { it.copy(iv = defaults?.constantIv,
+                cryptBlocks = defaults?.cryptBlocks ?: 0, skipBlocks = defaults?.skipBlocks ?: 0) }
+            val senc = sencs.single()
+            val ivSize = defaults?.ivSize ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+            if (senc.body + 8 > senc.end || readU24(bytes, senc.body + 1) and 2.inv() != 0 ||
+                readU32(bytes, senc.body + 4) != samples.size.toLong()) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+            val hasSubsamples = readU24(bytes, senc.body + 1) and 2 != 0
+            var cursor = senc.body + 8
+            val result = samples.map { sample ->
+                val iv = if (ivSize == 0) defaults.constantIv else {
+                    val end = checkedAdvance(cursor, ivSize, senc.end)
+                    bytes.copyOfRange(cursor, end).also { cursor = end }
+                }
+                val subsamples = if (!hasSubsamples) emptyList() else {
+                    val headerEnd = checkedAdvance(cursor, 2, senc.end)
+                    val count = ((bytes[cursor].toInt() and 255) shl 8) or (bytes[cursor + 1].toInt() and 255)
+                    cursor = headerEnd
+                    if (count > (senc.end - cursor) / 6) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+                    var consumed = 0L
+                    List(count) {
+                        val clear = ((bytes[cursor].toInt() and 255) shl 8) or (bytes[cursor + 1].toInt() and 255)
+                        val encrypted = readU32(bytes, cursor + 2)
+                        cursor += 6
+                        consumed += clear.toLong() + encrypted
+                        if (encrypted > Int.MAX_VALUE || consumed > sample.size) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+                        HiroSubsample(clear, encrypted.toInt())
+                    }
+                }
+                sample.copy(iv = iv, cryptBlocks = defaults.cryptBlocks, skipBlocks = defaults.skipBlocks, subsamples = subsamples)
+            }
+            if (cursor != senc.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+            return result
+        }
+
         private fun scanFragment(
             bytes: ByteArray,
             sanitizeEncryption: Boolean,
             timing: AppleAlacTiming? = null,
-        ): List<AppleSampleRange> {
-            val samples = ArrayList<AppleSampleRange>()
+            encryption: Map<Long, Map<Int, AppleTrackEncryption>> = emptyMap(),
+        ): List<AppleEncryptedSample> {
+            val samples = ArrayList<AppleEncryptedSample>()
             val rename = ArrayList<Int>()
             var foundMoof = false
             var timedSamples = 0
@@ -1441,6 +1552,7 @@ internal class AppleNativeDecrypt(
                     val tfhd = trafBoxes.firstOrNull { it.type == "tfhd" }
                     if (tfhd == null && timing != null) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                     var trackId = -1L
+                    var descriptionIndex = 0
                     var defaultSize: Long? = null
                     var defaultDuration: Long? = null
                     if (tfhd != null) {
@@ -1449,7 +1561,12 @@ internal class AppleNativeDecrypt(
                         val flags = readU24(bytes, tfhd.body + 1)
                         var cursor = tfhd.body + 8
                         if (flags and 1 != 0) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentOffset)
-                        if (flags and 2 != 0) cursor = checkedAdvance(cursor, 4, tfhd.end)
+                        if (flags and 2 != 0) {
+                            val end = checkedAdvance(cursor, 4, tfhd.end)
+                            val description = readU32(bytes, cursor)
+                            if (description !in 1..Int.MAX_VALUE.toLong()) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
+                            descriptionIndex = description.toInt(); cursor = end
+                        }
                         if (flags and 8 != 0) {
                             if (cursor + 4 > tfhd.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
                             defaultDuration = readU32(bytes, cursor)
@@ -1466,6 +1583,7 @@ internal class AppleNativeDecrypt(
                     val trackDefaultDuration = if (selectedTrack) {
                         defaultDuration ?: timing?.defaultSampleDuration?.takeIf { it > 0L }
                     } else null
+                    val trafSamples = ArrayList<AppleEncryptedSample>()
                     for (box in trafBoxes) {
                         if (box.type != "trun") continue
                         if (box.body + 8 > box.end) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentHeader)
@@ -1495,20 +1613,22 @@ internal class AppleNativeDecrypt(
                                 pos > bytes.size.toLong() || size > bytes.size.toLong() - pos) {
                                 throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
                             }
-                            if (timing == null || selectedTrack) {
-                                val validDuration = duration?.takeIf { it > 0L && it <= Long.MAX_VALUE }
-                                val startTicks = relativeTicks
-                                samples += AppleSampleRange(pos.toInt(), (pos + size).toInt(),
-                                    startTicks ?: -1L, validDuration ?: -1L)
-                                if (selectedTrack) {
-                                    timedSamples++
-                                    relativeTicks = if (relativeTicks != null && validDuration != null &&
-                                        relativeTicks!! <= Long.MAX_VALUE - validDuration) relativeTicks!! + validDuration else null
-                                }
+                            val validDuration = duration?.takeIf { it > 0L }
+                            trafSamples += AppleEncryptedSample(pos.toInt(), (pos + size).toInt(), relativeTicks ?: -1L, validDuration ?: -1L)
+                            if (selectedTrack) {
+                                timedSamples++
+                                relativeTicks = if (relativeTicks != null && validDuration != null &&
+                                    relativeTicks!! <= Long.MAX_VALUE - validDuration) relativeTicks!! + validDuration else null
                             }
                             pos += size
                         }
                         next = pos
+                    }
+                    if (timing == null || selectedTrack) {
+                        val descriptions = encryption[trackId]
+                        val defaults = descriptions?.get(descriptionIndex)
+                        if (descriptions != null && defaults == null) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.FragmentSample)
+                        samples += if (sanitizeEncryption) sampleEncryption(bytes, trafBoxes, defaults, trafSamples) else trafSamples
                     }
                 }
             }
@@ -1589,7 +1709,7 @@ internal class AppleNativeDecrypt(
             return AppleAlacConfig(channels, bits, maxBlock).takeIf { channels in 1..8 && bits in setOf(16, 20, 24, 32) && maxBlock in 1..65535 }
         }
 
-        private fun repairAlacEnd(bytes: ByteArray, range: AppleSampleRange, config: AppleAlacConfig) {
+        private fun repairAlacEnd(bytes: ByteArray, range: AppleEncryptedSample, config: AppleAlacConfig) {
             if (config.channels !in 1..2 || range.size < 3) return
             val packet = bytes.copyOfRange(range.start, range.end)
             val header = ((packet[0].toInt() and 0xff) shl 16) or ((packet[1].toInt() and 0xff) shl 8) or (packet[2].toInt() and 0xff)
