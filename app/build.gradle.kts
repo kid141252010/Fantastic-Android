@@ -6,6 +6,11 @@ plugins {
 }
 
 val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
+val privateRuntimeJniPath = providers.gradleProperty("privateAppleRuntimeJniDir").orNull
+val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
+require((privateRuntimeJniPath == null) == (privateRuntimeAssetsPath == null)) {
+    "privateAppleRuntimeJniDir and privateAppleRuntimeAssetsDir must be supplied together"
+}
 
 android {
     namespace = "io.github.kid141252010.fantastic"
@@ -13,13 +18,13 @@ android {
     ndkVersion = "26.3.11579264"
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
     // Explicit local input only; private runtime binaries never enter Git or public builds.
-    val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
-    providers.gradleProperty("privateAppleRuntimeJniDir").orNull?.let { path ->
-        require(privateRuntimeAssetsPath != null) { "Private Apple runtime assets directory is required" }
+    privateRuntimeJniPath?.let { path ->
         val privateJni = rootProject.file(path)
         require(privateJni.isDirectory) { "Private Apple runtime JNI directory is missing" }
+        require(listOf("libfantastic_apple_runtime.so", "libfantastic_apple_memory.so").all { name ->
+            privateJni.resolve("arm64-v8a/$name").let { it.isFile && it.length() > 0 }
+        }) { "Private Apple runtime arm64 bridge libraries are missing or empty" }
         val libraries = privateJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
-        require(libraries.isNotEmpty()) { "Private Apple runtime JNI directory is empty" }
         sourceSets.getByName("main").jniLibs.srcDir(privateJni)
         packaging.jniLibs.keepDebugSymbols += libraries.map {
             "**/${it.relativeTo(privateJni).invariantSeparatorsPath}"
@@ -95,6 +100,22 @@ android {
         buildConfig = true
         aidl = true
     }
+}
+
+val verifyReleaseAppleRuntime by tasks.registering {
+    group = "verification"
+    description = "Require explicit Apple runtime inputs before building a Release APK."
+    doLast {
+        check(privateRuntimeJniPath != null && privateRuntimeAssetsPath != null) {
+            "Release requires Apple Music runtime inputs. Supply both " +
+                "-PprivateAppleRuntimeJniDir and -PprivateAppleRuntimeAssetsDir. " +
+                "A runtime-free APK cannot sign in to Apple Music."
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyReleaseAppleRuntime)
 }
 
 tasks.register<Copy>("copyApacheLicense") {

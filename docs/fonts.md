@@ -2,6 +2,15 @@
 
 本文面向本机构建与字体维护；日常设置见[使用指南](usage.md#字体字重)。
 
+## 本机 Apple Music 发行包
+
+构建 Release 必须同时传入 `-PprivateAppleRuntimeJniDir` 和 `-PprivateAppleRuntimeAssetsDir`，分别指向完整的本机运行库和配套资产目录。构建会检查两个项目桥接库及证书、客户端配置；缺少参数或必要文件时停止，不再产出缺少 Apple 登录运行时的正式包。私有输入仍不进入 Git。
+
+公开 CI 的无私有输入 Debug 构建保持不变，但不包含 Apple 本机登录能力。交付本机 Debug 包时也必须显式传入同一组私有输入；不能把普通公开构建当作完整 Apple 包。
+
+交付前核对最终 APK 中的 Apple 运行库及配套资产，并与本次输入逐项比对；编译成功、签名正确或版本号相同均不能替代这项检查。
+
+
 ## 项目字体打包
 
 24 个已核验字体文件直接保存在受 Git 跟踪的 `app/src/main/assets/am-fonts/`，Release、Debug 和公开构建均从该目录打包，不再依赖 `.work/local-am-fonts`、本机 junction 或 `includeLocalAmFonts` 参数。必需字体为 `sf_pro_android_ui.ttf`、`sf_pro_rounded_android_ui.ttf`、`hiragino_sans.ttc` 和 `apple_sd_gothic_neo.ttc`；缺失时构建停止。文件大小、SHA-256 和字体内嵌版权／许可字段记录于同目录 `manifest.json`，许可边界见 `app/src/main/assets/licenses/bundled-fonts.txt`。字体资产按已核验版本恢复，不声称重新从第一方下载。
