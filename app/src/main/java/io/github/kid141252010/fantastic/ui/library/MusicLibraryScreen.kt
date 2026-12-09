@@ -137,11 +137,6 @@ import androidx.compose.ui.res.pluralStringResource
 @Composable
 fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavigationRequest: Int, backEnabled: Boolean,
     onOpen: (CatalogHit) -> Unit, onOpenAlbumArtist: (CatalogHit, Int) -> Unit) {
-    val downloadEntries by app.downloads.currentEntries.collectAsStateWithLifecycle()
-    val downloadedByMediaId = remember(downloadEntries) {
-        downloadEntries.filter { it.status == DownloadStatus.Ready }.associate { it.track.mediaId to it.status }
-    }
-
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -472,7 +467,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     snapshot, albums, body, onCategory = { category = it }, onCatalog = ::openLibraryHit,
                     onCatalogOptions = { menuEntry = it },
                     onPlaylist = { playlistId = it.id }, notice = notice, actions = actions,
-                    showLibrarySources = showLibrarySources, downloadedByMediaId = downloadedByMediaId,
+                    showLibrarySources = showLibrarySources,
                 )
                 currentCategory == LibraryCategory.Albums -> LibraryAlbumsGrid(
                     visibleItems, favoritesOnly, snapshot.loading, body, ::openLibraryHit,
