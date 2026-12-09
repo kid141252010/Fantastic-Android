@@ -61,7 +61,7 @@ internal class AppleAlacStreamReader(
     override val durationMs = track.media.durationMs
     private var index = -1
     private var fragment: ByteArray? = null
-    private var ranges = emptyList<AppleSampleRange>()
+    private var ranges = emptyList<AppleEncryptedSample>()
     private var packetIndex = 0
     private val window = AppleSegmentWindow(source.decrypt.segmentSource(track, AppleSegmentPriority.Playback),
         scope, AppleSegmentPriority.Playback)

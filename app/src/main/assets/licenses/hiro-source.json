@@ -1,0 +1,21 @@
+{
+  "implementationBase": "3f508cb5e668d6eb85870c3793e187eb757563c1",
+  "hiro": {
+    "repository": "https://github.com/SyngUp/Hiro",
+    "commit": "d2c8a1ac40df9522bea47c8dadd5cf040bdd86cf",
+    "license": "AGPL-3.0-only",
+    "licenseAsset": "hiro-agpl-3.0-only.txt",
+    "licenseSha256": "e0eedba615d5cd1b986afb6c5b3a4b1ae33713e7e9dc74d19daec5e3221f9d2e"
+  },
+  "kotone": {
+    "repository": "https://github.com/SyngUp/Kotone",
+    "commit": "ed1618b640e09cccba9c447673118d2ca8119ea2",
+    "copyright": "Copyright (c) 2026 WorldObservationLog",
+    "license": "MIT",
+    "licenseAsset": "kotone-mit.txt",
+    "licenseSha256": "971a4d70cfe2b704398e45ac8641d418d496656fdfb0c791fc53de0165f4b918"
+  },
+  "modification": "Android Kotlin/JCA port for Fantastic-Android, 2026-12-09",
+  "combinedWorkLicense": "AGPL-3.0-only",
+  "originalNotices": "Existing Apache-2.0, MIT, ALAC and other component notices remain applicable to their respective original code. The combined program containing the Hiro adaptation is distributed under AGPL-3.0-only."
+}

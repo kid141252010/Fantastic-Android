@@ -17,6 +17,7 @@ internal fun AppleResolvedTrack.replayPreparation(selection: AppleReplaySelectio
         ),
         widevineUri = null,
         widevinePssh = null,
+        encryption = emptyMap(),
     )
     return AppleReplayPreparation(selection, replayKey(), metadata,
         initBytes.size.toLong() + (alacCookie?.size ?: 0))

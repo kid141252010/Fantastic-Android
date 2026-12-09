@@ -29,8 +29,13 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Build anonymous shared-memory transport
+        run: |
+          sdkmanager "ndk;26.3.11579264"
+          python3 tools/build_apple_memory.py --ndk "$ANDROID_HOME/ndk/26.3.11579264" --output .work/apple-memory-jni
+
       - name: Build
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app:assembleDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:

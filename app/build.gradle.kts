@@ -6,39 +6,25 @@ plugins {
 }
 
 val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
-val privateRuntimeJniPath = providers.gradleProperty("privateAppleRuntimeJniDir").orNull
-val privateRuntimeAssetsPath = providers.gradleProperty("privateAppleRuntimeAssetsDir").orNull
-require((privateRuntimeJniPath == null) == (privateRuntimeAssetsPath == null)) {
-    "privateAppleRuntimeJniDir and privateAppleRuntimeAssetsDir must be supplied together"
-}
+val privateMemoryJniPath = providers.gradleProperty("privateAppleMemoryJniDir").orNull
 
 android {
     namespace = "io.github.kid141252010.fantastic"
     compileSdk = 35
     ndkVersion = "26.3.11579264"
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
-    // Explicit local input only; private runtime binaries never enter Git or public builds.
-    privateRuntimeJniPath?.let { path ->
-        val privateJni = rootProject.file(path)
-        require(privateJni.isDirectory) { "Private Apple runtime JNI directory is missing" }
-        require(listOf("libfantastic_apple_runtime.so", "libfantastic_apple_memory.so").all { name ->
-            privateJni.resolve("arm64-v8a/$name").let { it.isFile && it.length() > 0 }
-        }) { "Private Apple runtime arm64 bridge libraries are missing or empty" }
-        val libraries = privateJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
-        sourceSets.getByName("main").jniLibs.srcDir(privateJni)
-        packaging.jniLibs.keepDebugSymbols += libraries.map {
-            "**/${it.relativeTo(privateJni).invariantSeparatorsPath}"
+    // Explicit anonymous shared-buffer transport only; no Apple protocol code lives in JNI.
+    privateMemoryJniPath?.let { path ->
+        val memoryJni = rootProject.file(path)
+        require(memoryJni.resolve("arm64-v8a/libfantastic_apple_memory.so").let { it.isFile && it.length() > 0 }) {
+            "Apple shared-memory arm64 transport is missing or empty"
         }
-    }
-    privateRuntimeAssetsPath?.let { path ->
-        val privateAssets = rootProject.file(path)
-        require(privateAssets.resolve("apple-runtime/Certificates.pem").isFile) {
-            "Private Apple runtime certificate bundle is missing"
+        val libraries = memoryJni.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
+        require(libraries.all { it.name == "libfantastic_apple_memory.so" }) {
+            "privateAppleMemoryJniDir may contain only shared-memory transport libraries"
         }
-        require(privateAssets.resolve("apple-runtime/client.json").isFile) {
-            "Private Apple runtime client profile is missing"
-        }
-        sourceSets.getByName("main").assets.srcDir(privateAssets)
+        sourceSets.getByName("main").jniLibs.srcDir(memoryJni)
+        packaging.jniLibs.keepDebugSymbols += libraries.map { "**/${it.relativeTo(memoryJni).invariantSeparatorsPath}" }
     }
     // Fonts are versioned application assets; no ignored local directory is required.
     val bundledFonts = file("src/main/assets/am-fonts")
@@ -102,20 +88,15 @@ android {
     }
 }
 
-val verifyReleaseAppleRuntime by tasks.registering {
+val verifyAppleMemoryTransport by tasks.registering {
     group = "verification"
-    description = "Require explicit Apple runtime inputs before building a Release APK."
+    description = "Require the protocol-free shared-buffer transport for Debug and Release."
     doLast {
-        check(privateRuntimeJniPath != null && privateRuntimeAssetsPath != null) {
-            "Release requires Apple Music runtime inputs. Supply both " +
-                "-PprivateAppleRuntimeJniDir and -PprivateAppleRuntimeAssetsDir. " +
-                "A runtime-free APK cannot sign in to Apple Music."
+        check(privateMemoryJniPath != null) {
+            "Supply -PprivateAppleMemoryJniDir containing arm64-v8a/libfantastic_apple_memory.so. " +
+                "Build the protocol-free source with tools/build_apple_memory.py first."
         }
     }
-}
-
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-    dependsOn(verifyReleaseAppleRuntime)
 }
 
 tasks.register<Copy>("copyApacheLicense") {
@@ -131,6 +112,7 @@ tasks.register<Copy>("copyThirdPartyLicenses") {
 
 tasks.named("preBuild").configure {
     dependsOn("copyApacheLicense", "copyThirdPartyLicenses")
+    dependsOn(verifyAppleMemoryTransport)
 }
 
 dependencies {

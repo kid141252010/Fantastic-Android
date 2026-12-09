@@ -1,634 +1,391 @@
 package io.github.kid141252010.fantastic.apple.runtime
 
 import android.app.Service
+import android.os.Build
+import android.os.SharedMemory
 import android.content.Intent
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteCallbackList
 import android.os.RemoteException
-import android.provider.Settings
 import io.github.kid141252010.fantastic.BuildConfig
-import android.util.AtomicFile
-import org.json.JSONObject
-import java.io.File
-import java.util.Locale
+import io.github.kid141252010.fantastic.apple.hiro.HiroError
+import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** One native/account writer. Challenge answers and cancellation never queue behind login. */
+/** One service-owned protocol writer. Challenge answers/cancel never queue behind login. */
 class AppleRuntimeService : Service() {
-    private companion object {
-        val nativeActor = Executors.newSingleThreadExecutor()
-    }
-    // A rebind can create a new Service before the previous asynchronous close has drained.
-    // Sharing the process actor orders old close before new initialize, not just jobs per instance.
-    private val actor = nativeActor
+    private companion object { val protocolActor = Executors.newSingleThreadExecutor() }
+    private val actor = protocolActor
     private val notifications = Executors.newSingleThreadExecutor()
     private val lock = Any()
     private val generation = AtomicLong(1)
     private val epoch = AtomicLong(System.nanoTime())
     private val authenticating = AtomicLong(0)
-    private val activeOperationGeneration = AtomicLong(0)
+    private val cancelledGeneration = AtomicLong(0)
     private val destroyed = AtomicBoolean(false)
-    @Volatile private var loaded = false
-    @Volatile private var initialized = false // native mutations still actor only
-    private var nativeState = JSONObject() // actor only; never emitted to UI
+    private val challengeSequence = AtomicLong(0)
+    private var ready = false
     private var state = AppleRuntimeSnapshot.starting
-    private val sessionRecovery by lazy { AppleSessionRecovery(AppleAccountSessionStore(this)) }
-    private val sessionValidator by lazy { AppleSessionValidator(this) }
+    private val recovery by lazy { AppleSessionRecovery(AppleAccountSessionStore(this)) }
+    private val runtime by lazy { HiroAppleRuntime(this) }
     private var challenge: AppleRuntimeChallenge? = null
+    private var answer: CompletableFuture<String>? = null
     private var activeLoginRequest: String? = null
     private var loggingOut = false
     private val cancelledLoginRequests = mutableSetOf<String>()
     private val leases = mutableMapOf<String, String>()
     private val callbacks = object : RemoteCallbackList<IAppleRuntimeCallback>() {
         override fun onCallbackDied(callback: IAppleRuntimeCallback?) {
-            synchronized(lock) {
-                if (registeredCallbackCount == 0) invalidateLogin()
-            }
+            synchronized(lock) { if (registeredCallbackCount == 0 && authenticating.get() != 0L) invalidate(8) }
         }
     }
-
-    private val events = object : AppleNativeEvents {
-        override fun onChallenge(id: Long, kind: Int, title: String, message: String, labels: Array<String>,
-            keyboards: IntArray, secure: BooleanArray, values: Array<String>, choices: Array<String>, actions: Array<String>) {
-            synchronized(lock) {
-                val g = activeOperationGeneration.get()
-                if (g == 0L || g != generation.get() || destroyed.get()) return
-                val next = AppleRuntimeChallenge.fromWire(id, kind, title, message, labels, keyboards,
-                    secure, values, choices, actions, epoch.get(), g)
-                challenge = next
-                publish(state.copy(login = if (authenticating.get() == g) AppleLoginState.Challenge
-                    else state.login, loginGeneration = g))
-                notifications.execute {
-                    if (g != generation.get() || destroyed.get()) return@execute
-                    broadcast { callback -> sendChallenge(callback, next) }
-                    // There is nobody who can explicitly approve this prompt. Fail closed.
-                    if (callbacks.registeredCallbackCount == 0) synchronized(lock) {
-                        if (g == generation.get()) cancelAndRefresh()
-                    }
-                }
-            }
-        }
-
-        override fun onLoginStage(stage: String, value: Int) {
-            if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
-            synchronized(lock) {
-                val g = activeOperationGeneration.get()
-                if (g == 0L || g != generation.get() || authenticating.get() != g || destroyed.get()) return
-                val e = epoch.get()
-                val requestId = activeLoginRequest ?: return
-                notifications.execute {
-                    if (g != generation.get() || destroyed.get()) return@execute
-                    broadcast { callback ->
-                        try { callback.onLoginStage(stage, value, e, g, requestId) }
-                        catch (_: RemoteException) { callbacks.unregister(callback) }
-                    }
-                }
-            }
-        }
-    }
-
     private val binder = object : IAppleRuntimeService.Stub() {
         override fun registerCallback(callback: IAppleRuntimeCallback?) {
-            checkCaller()
-            requireNotNull(callback)
+            checkCaller(); requireNotNull(callback)
             synchronized(lock) { callbacks.register(callback) }
-            notifications.execute {
-                send(callback, current())
-                synchronized(lock) { challenge }?.let { sendChallenge(callback, it) }
-            }
+            notifications.execute { send(callback, current()); synchronized(lock) { challenge }?.let { sendChallenge(callback, it) } }
         }
-
-        override fun unregisterCallback(callback: IAppleRuntimeCallback?) {
-            checkCaller()
-            if (callback != null) callbacks.unregister(callback)
-        }
-
+        override fun unregisterCallback(callback: IAppleRuntimeCallback?) { checkCaller(); if (callback != null) callbacks.unregister(callback) }
         override fun probe() {
             checkCaller()
             actor.execute {
-                try {
-                    if (!initialized) publish(current().copy(availability = AppleRuntimeAvailability.Starting))
-                    val wasInitialized = initialized
-                    initialize()
-                    if (wasInitialized && sessionRecovery.diagnostics.validation == 4 &&
-                        authenticating.get() == 0L && !loggingOut)
-                        restoreSession(AppleRuntimeNative.accountSnapshot(), generation.get())
-                    if (activeOperationGeneration.get() == 0L && authenticating.get() == 0L && !loggingOut)
-                        publishNative(AppleRuntimeNative.accountSnapshot(), generation.get())
+                if (ready && current().login == AppleLoginState.SignedIn) { sendState(); return@execute }
+                val g = synchronized(lock) {
+                    if (authenticating.get() != 0L || loggingOut || destroyed.get()) return@execute
+                    generation.incrementAndGet().also { publishSignedOut(it, "apple_runtime_starting") }
                 }
-                catch (_: UnsupportedPageSize) { /* initialize already published the precise unsupported state. */ }
-                catch (_: UnsupportedAbi) { /* initialize already reported the unsupported architecture. */ }
-                catch (_: LinkageError) { fail("native_dependency_missing") }
-                catch (_: Exception) { synchronized(lock) {
-                    if (!destroyed.get() && authenticating.get() == 0L && !loggingOut) fail("native_initialize_failed")
-                } }
+                if (authenticating.get() != 0L || loggingOut || destroyed.get()) return@execute
+                ready = true
+                try {
+                    AppleSharedMemoryNative.load()
+                    runtime.operation({ checkGeneration(g) }) {
+                        val restored = recovery.restore { runtime.restore(it) }
+                        checkGeneration(g)
+                        if (restored) {
+                            val stored = runtime.ensureTokens().validated(System.currentTimeMillis())
+                            synchronized(lock) {
+                                checkGeneration(g)
+                                recovery.saveIfRevision(stored, recovery.revision(), true)
+                                publishSignedIn(stored, g)
+                            }
+                        } else {
+                            val reason = recovery.diagnostics.reason
+                            runtime.close()
+                            publishSignedOut(g, when {
+                                reason == 9 -> "apple_session_migration_required"
+                                recovery.diagnostics.validation == 4 -> "apple_session_validation_deferred"
+                                reason in setOf(4, 8, 401, 403) -> "apple_auth_account_missing"
+                                else -> "apple_runtime_ready"
+                            })
+                        }
+                    }
+                } catch (_: LinkageError) {
+                    synchronized(lock) { if (generation.get() == g) {
+                        ready = false
+                        publish(AppleRuntimeSnapshot.starting.copy(availability = AppleRuntimeAvailability.Unsupported,
+                            runtimeEpoch = epoch.get(), loginGeneration = g, diagnostic = "apple_memory_transport_unavailable"))
+                    } }
+                } catch (failure: Exception) {
+                    synchronized(lock) { if (generation.get() == g) {
+                        if (failure is HiroError && failure.diagnostic == "apple_store_session_rejected") recovery.clear(failure.httpStatus)
+                        runtime.close(); fail(if (failure is HiroError && failure.diagnostic == "apple_amp_token_failed")
+                            "apple_amp_token_failed" else "apple_session_validation_deferred")
+                    } }
+                }
             }
         }
-
         override fun login(username: String?, password: String?, requestId: String?): String {
-            checkCaller()
-            require(!username.isNullOrBlank() && !password.isNullOrEmpty())
-            require(!requestId.isNullOrBlank())
-            val g = synchronized(lock) {
+            checkCaller(); require(!username.isNullOrBlank() && !password.isNullOrEmpty() && !requestId.isNullOrBlank())
+            val captured = synchronized(lock) {
                 check(!cancelledLoginRequests.remove(requestId)) { "apple_login_cancelled" }
                 check(authenticating.get() == 0L && !loggingOut) { "apple_login_in_progress" }
-                sessionRecovery.clear(7)
-                activeLoginRequest = requestId
-                val next = generation.incrementAndGet().also { authenticating.set(it) }
-                leases.clear()
-                challenge = null
-                publish(state.copy(login = AppleLoginState.Authenticating, accountKey = null,
-                    displayName = null, storefront = null, mediaCapabilityMask = 0,
-                    entitlement = AppleEntitlementState.Unknown, loginGeneration = next, diagnostic = null))
-                next
+                val revision = recovery.clear(7)
+                val next = generation.incrementAndGet()
+                runtime.cancel()
+                activeLoginRequest = requestId; authenticating.set(next); challenge = null; leases.clear()
+                publish(AppleRuntimeSnapshot.starting.copy(availability = AppleRuntimeAvailability.Ready,
+                    login = AppleLoginState.Authenticating, runtimeEpoch = epoch.get(), loginGeneration = next, diagnostic = null))
+                next to revision
             }
+            val g = captured.first
             return try {
                 blocking {
-                    initialize()
-                    checkGeneration(g)
-                    // An explicit new login owns the account switch, including any stale native account.
-                    if (nativeState.optBoolean("signedIn")) nativeCall(g) { AppleRuntimeNative.logout() }
-                    publishNative(nativeCall(g) { AppleRuntimeNative.login(username, password) }, g, requireSignedIn = true)
-                    checkGeneration(g)
-                    current().publicJson()
+                    ready = true
+                    runtime.operation({ checkGeneration(g) }) {
+                        val stored = runtime.login(username, password, { requestVerification(g) }, { stage, value -> loginStage(stage, value, g) })
+                        // Preserve the verifiable store session even when AMP is temporarily unavailable.
+                        synchronized(lock) { checkGeneration(g); recovery.saveIfRevision(stored, captured.second, false) }
+                        val complete = runtime.acquireTokens { stage, value -> loginStage(stage, value, g) }
+                        synchronized(lock) {
+                            checkGeneration(g); recovery.saveIfRevision(complete, captured.second, true); publishSignedIn(complete, g)
+                        }
+                        current().publicJson()
+                    }
                 }
             } catch (failure: Exception) {
-                val diagnostic = loginFailureDiagnostic(failure)
-                synchronized(lock) { if (generation.get() == g) fail(diagnostic, AppleLoginState.Failed) }
+                val diagnostic = if (cancelledGeneration.get() == g) "apple_login_cancelled" else loginFailure(failure)
+                synchronized(lock) { if (generation.get() == g) {
+                    if (failure is HiroError && failure.diagnostic == "apple_store_session_rejected") recovery.clear(failure.httpStatus)
+                    fail(diagnostic)
+                } }
                 throw IllegalStateException(diagnostic)
             } finally {
                 synchronized(lock) {
                     authenticating.compareAndSet(g, 0)
-                    if (challenge?.loginGeneration == g) challenge = null
+                    closeChallenge(g)
                     if (activeLoginRequest == requestId) activeLoginRequest = null
                     cancelledLoginRequests.remove(requestId)
                 }
             }
         }
-
         override fun answerChallenge(id: Long, selectedButton: Int, values: Array<out String>?, dismissed: Boolean,
             expectedEpoch: Long, expectedGeneration: Long): Boolean {
-            checkCaller()
-            requireNotNull(values)
-            synchronized(lock) {
+            checkCaller(); requireNotNull(values)
+            return synchronized(lock) {
                 val pending = challenge ?: return false
-                if (!loaded || pending.id != id || pending.runtimeEpoch != expectedEpoch ||
-                    pending.loginGeneration != expectedGeneration || epoch.get() != expectedEpoch ||
-                    generation.get() != expectedGeneration || !pending.accepts(selectedButton, values.asList(), dismissed)) return false
-                val answered = AppleRuntimeNative.answerChallenge(id, selectedButton, values, dismissed)
-                if (answered && challenge === pending) {
-                    challenge = null
-                    if (authenticating.get() == pending.loginGeneration && state.login == AppleLoginState.Challenge)
-                        publish(state.copy(login = AppleLoginState.Authenticating))
+                val future = answer ?: return false
+                if (pending.id != id || pending.runtimeEpoch != expectedEpoch || pending.loginGeneration != expectedGeneration ||
+                    epoch.get() != expectedEpoch || generation.get() != expectedGeneration ||
+                    !pending.accepts(selectedButton, values.asList(), dismissed)) return false
+                if (dismissed) { invalidate(8); return true }
+                if (pending.kind != AppleChallengeKind.Verification || selectedButton != 0) {
+                    future.completeExceptionally(HiroError("apple_auth_action_unsupported")); return true
                 }
-                return answered
+                val completed = future.complete(values[0])
+                if (completed) { closeChallenge(expectedGeneration); publish(state.copy(login = AppleLoginState.Authenticating)) }
+                completed
             }
         }
-
         override fun invalidateSession(expectedEpoch: Long, expectedGeneration: Long) {
-            checkCaller()
-            synchronized(lock) {
-                if (epoch.get() == expectedEpoch && generation.get() == expectedGeneration) {
-                    sessionRecovery.clear(8)
-                    cancelAndRefresh()
-                }
-            }
+            checkCaller(); synchronized(lock) { if (epoch.get() == expectedEpoch && generation.get() == expectedGeneration) invalidate(8) }
         }
-
         override fun cancelLoginRequest(requestId: String?) {
-            checkCaller()
-            require(!requestId.isNullOrBlank())
-            synchronized(lock) {
-                if (activeLoginRequest == requestId) cancelAndRefresh()
-                else cancelledLoginRequests.add(requestId)
-            }
+            checkCaller(); require(!requestId.isNullOrBlank())
+            synchronized(lock) { if (activeLoginRequest == requestId) invalidate(8) else cancelledLoginRequests.add(requestId) }
         }
-
         override fun logout() {
             checkCaller()
             val g = synchronized(lock) {
-                check(!loggingOut) { "apple_login_in_progress" }
-                sessionRecovery.clear(6)
-                loggingOut = true
-                val next = invalidateLogin()
-                epoch.incrementAndGet()
-                publish(AppleRuntimeSnapshot.starting.copy(availability = state.availability,
-                    login = AppleLoginState.Invalidating, runtimeEpoch = epoch.get(), loginGeneration = next))
-                next
+                check(!loggingOut) { "apple_login_in_progress" }; loggingOut = true
+                val next = invalidate(6); epoch.incrementAndGet(); next
             }
-            try {
-                blocking {
-                    initialize()
-                    publishNative(AppleRuntimeNative.logout(), g)
-                }
-            } catch (failure: Exception) {
-                synchronized(lock) { if (generation.get() == g) fail("native_logout_failed") }
-                throw failure
-            } finally {
-                synchronized(lock) { loggingOut = false }
-            }
+            try { blocking { runtime.close(); publishSignedOut(g, "apple_runtime_ready") } }
+            finally { synchronized(lock) { loggingOut = false } }
         }
-
         override fun getRuntimeState(): Int { checkCaller(); return current().availability.wire }
-
-        override fun sessionDiagnostics(): IntArray { checkCaller(); return sessionRecovery.diagnostics.wire() }
-
+        override fun sessionDiagnostics(): IntArray { checkCaller(); return recovery.diagnostics.wire() }
         override fun rejectAccountToken(expectedEpoch: Long, expectedGeneration: Long, accountKey: String?, status: Int): String {
-            checkCaller()
-            require(status == 401 || status == 403)
+            checkCaller(); require(status == 401 || status == 403)
             return synchronized(lock) {
-                val snapshot = state
-                if (snapshot.runtimeEpoch == expectedEpoch && snapshot.loginGeneration == expectedGeneration &&
-                    !accountKey.isNullOrBlank() && snapshot.accountKey == accountKey) {
-                    sessionRecovery.clear(status)
-                    val next = invalidateLogin()
-                    publish(AppleRuntimeSnapshot.starting.copy(availability = snapshot.availability,
-                        runtimeEpoch = epoch.get(), loginGeneration = next, diagnostic = "apple_auth_account_missing"))
-                }
+                if (state.runtimeEpoch == expectedEpoch && state.loginGeneration == expectedGeneration &&
+                    !accountKey.isNullOrBlank() && state.accountKey == accountKey) invalidate(status)
                 state.publicJson()
             }
         }
-
         override fun openLease(consumer: String?): String {
-            checkCaller()
-            require(!consumer.isNullOrBlank())
+            checkCaller(); require(!consumer.isNullOrBlank())
             return UUID.randomUUID().toString().also { synchronized(lock) { leases[it] = consumer } }
         }
-
-        override fun closeLease(leaseId: String?) {
-            checkCaller()
-            synchronized(lock) { leases.remove(leaseId) }
-        }
-
+        override fun closeLease(leaseId: String?) { checkCaller(); synchronized(lock) { leases.remove(leaseId) } }
         override fun accountTransport(expectedEpoch: Long, expectedGeneration: Long, accountKey: String?): String {
             checkCaller()
-            return blocking {
-                requireSession(expectedEpoch, expectedGeneration, accountKey)
-                publishNative(AppleRuntimeNative.accountSnapshot(), expectedGeneration)
-                requireSession(expectedEpoch, expectedGeneration, accountKey)
-                JSONObject().apply {
-                    put("accountId", current().accountKey)
-                    put("storefront", nativeState.getString("storefront"))
-                    val identity = nativeIdentity(nativeState) ?: error("missing_account_identity")
-                    put("musicUserToken", sessionRecovery.current(identity)?.musicUserToken
-                        ?: error("apple_auth_account_missing"))
-                    put("musicTokenStage", 1)
-                }.toString()
-            }
-        }
-
-        override fun manifest(adamId: String?, download: Boolean, expectedEpoch: Long,
-            expectedGeneration: Long, accountKey: String?): String {
-            checkCaller()
-            require(!adamId.isNullOrBlank())
-            return blocking {
-                requireSession(expectedEpoch, expectedGeneration, accountKey)
-                val result = nativeCall(expectedGeneration) { AppleRuntimeNative.manifest(adamId, download) }
-                requireSession(expectedEpoch, expectedGeneration, accountKey)
-                val uri = android.net.Uri.parse(result)
-                val host = uri.host.orEmpty().lowercase(Locale.ROOT)
-                check(uri.scheme == "https" && uri.userInfo == null &&
-                    (host == "apple.com" || host.endsWith(".apple.com") ||
-                        host == "mzstatic.com" || host.endsWith(".mzstatic.com"))) { "invalid_manifest_url" }
-                result
-            }
-        }
-
-        override fun allocateSharedMemory(byteCount: Int): ParcelFileDescriptor {
-            checkCaller()
-            require(byteCount > 0)
-            return blocking {
-                check(!destroyed.get() && current().availability == AppleRuntimeAvailability.Ready)
-                ParcelFileDescriptor.adoptFd(AppleRuntimeNative.allocateSharedMemory(byteCount))
-            }
-        }
-
-        override fun decrypt(memory: ParcelFileDescriptor?, byteCount: Int, offsets: IntArray?, sizes: IntArray?,
-            adamIds: Array<out String>?, keyUris: Array<out String>?, expectedEpoch: Long,
-            expectedGeneration: Long, accountKey: String?) {
-            checkCaller()
-            requireNotNull(memory)
-            memory.use {
-                require(byteCount > 0 && offsets != null && sizes != null && adamIds != null && keyUris != null)
-                require(offsets.isNotEmpty() && offsets.size == sizes.size && offsets.size == adamIds.size && offsets.size == keyUris.size)
-                var previousEnd = 0L
-                offsets.indices.forEach { i ->
-                    val end = offsets[i].toLong() + sizes[i].toLong()
-                    require(offsets[i] >= previousEnd && sizes[i] >= 0 && end <= byteCount)
-                    require(adamIds[i].isNotBlank() && keyUris[i].isNotBlank())
-                    previousEnd = end
-                }
-                blocking {
-                    requireSession(expectedEpoch, expectedGeneration, accountKey)
-                    nativeCall(expectedGeneration) {
-                        @Suppress("UNCHECKED_CAST")
-                        AppleRuntimeNative.decrypt(memory.fd, byteCount, offsets, sizes,
-                            adamIds as Array<String>, keyUris as Array<String>)
-                    }
-                    requireSession(expectedEpoch, expectedGeneration, accountKey)
-                }
-            }
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-    }
-    override fun onBind(intent: Intent): IBinder = binder
-
-    override fun onDestroy() {
-        destroyed.set(true)
-        invalidateLogin()
-        // Never join a blocking native job on Android's main thread; close runs after it drains.
-        actor.execute {
-            try { if (loaded) AppleRuntimeNative.closeSession() }
-            finally {
-                initialized = false
-                loaded = false
-                nativeState = JSONObject()
-                notifications.execute { callbacks.kill() }
-                notifications.shutdown()
-            }
-        }
-        super.onDestroy()
-    }
-
-    private class UnsupportedPageSize : IllegalStateException("native_4k_page_size_required")
-    private class UnsupportedAbi : IllegalStateException("native_arm64_required")
-
-    private fun initialize() {
-        check(!destroyed.get()) { "runtime_destroyed" }
-        if (initialized) return
-        val g = generation.get()
-        publish(AppleRuntimeSnapshot.starting.copy(runtimeEpoch = epoch.get(), loginGeneration = g))
-        if (Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a" || !Process.is64Bit()) {
-            publish(AppleRuntimeSnapshot.starting.copy(
-                availability = AppleRuntimeAvailability.Unsupported,
-                runtimeEpoch = epoch.get(), loginGeneration = g, diagnostic = "native_arm64_required",
-            ))
-            throw UnsupportedAbi()
-        }
-        if (android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) != 4096L) {
-            publish(AppleRuntimeSnapshot.starting.copy(
-                availability = AppleRuntimeAvailability.Unsupported,
-                runtimeEpoch = epoch.get(), loginGeneration = g,
-                diagnostic = "native_4k_page_size_required",
-            ))
-            throw UnsupportedPageSize()
-        }
-        if (!loaded) { AppleRuntimeNative.load(); loaded = true }
-        // A system-scoped identity must never reuse the previous UUID-bound account/FairPlay files.
-        // Keep the legacy directory intact; the new profile starts with a fresh native sign-in.
-        val root = File(noBackupFilesDir, "apple-runtime/ssaid-v1")
-        check(root.isDirectory || root.mkdirs())
-        val account = File(root, "account")
-        check(account.isDirectory || account.mkdirs())
-        val cache = File(account, "cache")
-        check(cache.isDirectory || cache.mkdirs())
-        val resources = File(root, "resources")
-        check(resources.isDirectory || resources.mkdirs())
-        val certificates = AtomicFile(File(resources, "Certificates.pem"))
-        assets.open("apple-runtime/Certificates.pem").use { source ->
-            val output = certificates.startWrite()
-            try {
-                source.copyTo(output)
-                certificates.finishWrite(output)
-            } catch (failure: Throwable) {
-                certificates.failWrite(output)
-                throw failure
-            }
-        }
-        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
-        check(!deviceId.isNullOrBlank()) { "apple_device_identifier_unavailable" }
-        val model = if (Build.MODEL.startsWith(Build.MANUFACTURER)) Build.MODEL else Build.MANUFACTURER + Build.MODEL
-        val deviceModel = model.filter { Character.isLetterOrDigit(it) }
-        val locale = this.resources.configuration.locales[0] ?: Locale.getDefault()
-        var language = locale.toLanguageTag()
-        if ('_' in language) {
-            language = language.replace('_', '-').let {
-                when (it.lowercase(Locale.ROOT)) {
-                    "zh-cn" -> "zh-Hans"
-                    "zh-tw", "zh-hk" -> "zh-Hant"
-                    else -> it
-                }
-            }
-        }
-        val profile = assets.open("apple-runtime/client.json").bufferedReader().use { JSONObject(it.readText()) }
-        val result = nativeCall(g) {
-            AppleRuntimeNative.initialize(account.absolutePath, resources.absolutePath, deviceId, arrayOf(
-                Build.VERSION.RELEASE, deviceModel, Build.DISPLAY, locale.toLanguageTag(), language,
-                profile.getString("versionIdentifier"), profile.getString("buildVersion"),
-            ), events)
-        }
-        initialized = true
-        // Keep the native identity even when a concurrent new login cancels HTTP restoration.
-        nativeState = JSONObject(result)
-        if (authenticating.get() == 0L && !loggingOut) restoreSession(result, g)
-    }
-
-    private fun nativeIdentity(native: JSONObject): AppleAccountIdentity? {
-        if (!native.optBoolean("signedIn")) return null
-        val account = native.optString("accountId").takeIf { it.isNotBlank() && it != "null" } ?: return null
-        val storefront = native.optString("storefront").takeIf { it.isNotBlank() && it != "null" } ?: return null
-        return AppleAccountIdentity(account, storefront)
-    }
-
-    private fun restoreSession(json: String, expectedGeneration: Long) {
-        val next = synchronized(lock) {
-            if (authenticating.get() != 0L || loggingOut) return
-            checkGeneration(expectedGeneration)
-            generation.incrementAndGet().also {
-                publish(AppleRuntimeSnapshot.starting.copy(runtimeEpoch = epoch.get(), loginGeneration = it))
-            }
-        }
-        sessionRecovery.restore(nativeIdentity(JSONObject(json))) { session ->
-            checkGeneration(next)
-            sessionValidator.validate(session).also { checkGeneration(next) }
-        }
-        checkGeneration(next)
-        publishNative(json, next)
-    }
-
-    private fun publishNative(json: String, expectedGeneration: Long, requireSignedIn: Boolean = false) {
-        checkGeneration(expectedGeneration)
-        val native = JSONObject(json)
-        val nativeSignedIn = native.getBoolean("signedIn")
-        check(!requireSignedIn || nativeSignedIn) { "apple_auth_account_missing" }
-        val identity = nativeIdentity(native)
-        check(!nativeSignedIn || identity != null) { "missing_account_identity" }
-        synchronized(lock) {
-            checkGeneration(expectedGeneration)
-            val previousIdentity = nativeIdentity(nativeState)
-            if (previousIdentity != null && previousIdentity != identity && sessionRecovery.current(previousIdentity) != null)
-                sessionRecovery.clear(8)
-            if (requireSignedIn) sessionRecovery.minted(requireNotNull(identity), native.optString("musicUserToken"))
-            val signedIn = identity != null && sessionRecovery.current(identity) != null
-            val deferred = nativeSignedIn && !signedIn && sessionRecovery.diagnostics.validation == 4
-            nativeState = native
-            publish(AppleRuntimeSnapshot(
-                availability = AppleRuntimeAvailability.Ready,
-                login = if (signedIn) AppleLoginState.SignedIn else if (deferred) AppleLoginState.Failed else AppleLoginState.SignedOut,
-                entitlement = if (!signedIn) AppleEntitlementState.Unknown else when (native.optString("entitlement")) {
-                    "active" -> AppleEntitlementState.Active
-                    "inactive" -> AppleEntitlementState.Inactive
-                    else -> AppleEntitlementState.Unknown
-                },
-                mediaCapabilityMask = if (signedIn) native.optInt("mediaCapabilityMask", 0) else 0,
-                accountKey = identity?.accountKey?.takeIf { signedIn },
-                displayName = native.optString("displayName").takeIf { signedIn && it.isNotBlank() && it != "null" },
-                storefront = native.optString("storefront").takeIf { signedIn && it.isNotBlank() && it != "null" },
-                runtimeEpoch = epoch.get(), loginGeneration = expectedGeneration,
-                diagnostic = when {
-                    deferred -> "apple_session_validation_deferred"
-                    !signedIn && (nativeSignedIn || when (sessionRecovery.diagnostics.reason) {
-                        2, 3, 4, 8, 401, 403 -> true
-                        else -> false
-                    }) -> "apple_auth_account_missing"
-                    else -> safeRuntimeDiagnostic(native.optString("diagnostic", "native_runtime_ready"))
-                },
-            ))
-        }
-    }
-
-    private fun invalidateLogin(): Long = synchronized(lock) {
-        if (authenticating.get() != 0L) sessionRecovery.clear(8)
-        val g = generation.incrementAndGet()
-        challenge = null
-        leases.clear()
-        if (loaded) AppleRuntimeNative.cancel()
-        publish(AppleRuntimeSnapshot.starting.copy(availability = state.availability,
-            login = AppleLoginState.Invalidating, runtimeEpoch = epoch.get(),
-            loginGeneration = g, diagnostic = "session_invalidated"))
-        g
-    }
-
-    private fun checkCaller() {
-        check(Binder.getCallingUid() == Process.myUid()) { "runtime_uid_mismatch" }
-        check(!destroyed.get()) { "runtime_destroyed" }
-    }
-
-    private fun checkGeneration(expected: Long) {
-        check(!destroyed.get() && generation.get() == expected) { "runtime_session_changed" }
-    }
-
-    private fun requireSession(expectedEpoch: Long, expectedGeneration: Long, accountKey: String?) {
-        checkGeneration(expectedGeneration)
-        val snapshot = current()
-        check(initialized && snapshot.availability == AppleRuntimeAvailability.Ready &&
-            snapshot.login == AppleLoginState.SignedIn && snapshot.runtimeEpoch == expectedEpoch &&
-            !accountKey.isNullOrBlank() && snapshot.accountKey == accountKey) { "runtime_session_changed" }
-    }
-
-    private fun <T> nativeCall(expectedGeneration: Long, operation: () -> T): T {
-        activeOperationGeneration.set(expectedGeneration)
-        try { return operation() }
-        finally {
-            activeOperationGeneration.compareAndSet(expectedGeneration, 0)
-            val finished = synchronized(lock) {
-                challenge?.takeIf { it.loginGeneration == expectedGeneration }.also {
-                    if (it != null) challenge = null
-                }
-            }
-            if (finished != null) notifications.execute { broadcast { callback ->
-                try { callback.onChallengeClosed(finished.id, finished.runtimeEpoch, finished.loginGeneration) }
-                catch (_: RemoteException) { callbacks.unregister(callback) }
+            return blocking { withSession(expectedEpoch, expectedGeneration, accountKey) {
+                val transport = runtime.transport()
+                synchronized(lock) { requireSession(expectedEpoch, expectedGeneration, accountKey)
+                    recovery.saveIfRevision(runtime.persisted().validated(System.currentTimeMillis()), recovery.revision(), true) }
+                transport.toString()
             } }
         }
-    }
-
-    private fun cancelAndRefresh() {
-        val g = invalidateLogin()
-        actor.execute {
-            if (initialized && generation.get() == g && !destroyed.get()) {
-                try { publishNative(AppleRuntimeNative.accountSnapshot(), g) }
-                catch (_: Exception) { synchronized(lock) { if (generation.get() == g) fail("native_snapshot_failed") } }
+        override fun manifest(adamId: String?, download: Boolean, expectedEpoch: Long, expectedGeneration: Long, accountKey: String?): String {
+            checkCaller(); val adam = requireAdamId(adamId)
+            return blocking { withSession(expectedEpoch, expectedGeneration, accountKey) {
+                runtime.manifest(adam, download, binding(expectedEpoch, expectedGeneration, accountKey))
+            } }
+        }
+        override fun allocateSharedMemory(byteCount: Int): ParcelFileDescriptor {
+            checkCaller(); require(byteCount in 1..64 * 1024 * 1024)
+            check(current().availability == AppleRuntimeAvailability.Ready)
+            AppleSharedMemoryNative.load()
+            return ParcelFileDescriptor.adoptFd(AppleSharedMemoryNative.allocate(byteCount))
+        }
+        override fun decrypt(memory: ParcelFileDescriptor?, byteCount: Int, offsets: IntArray?, sizes: IntArray?,
+            adamIds: Array<out String>?, keyUris: Array<out String>?, sampleMetadata: ByteArray?, authorizationAdamId: String?, download: Boolean,
+            expectedEpoch: Long, expectedGeneration: Long, accountKey: String?) {
+            checkCaller(); requireNotNull(memory)
+            memory.use {
+                require(byteCount in 1..64 * 1024 * 1024 && offsets != null && sizes != null && adamIds != null && keyUris != null && sampleMetadata != null)
+                require(offsets.isNotEmpty() && offsets.size == sizes.size && offsets.size == adamIds.size && offsets.size == keyUris.size)
+                var previousEnd = 0L
+                for (i in offsets.indices) {
+                    val end = offsets[i].toLong() + sizes[i]
+                    require(offsets[i] >= previousEnd && sizes[i] > 0 && end <= byteCount && adamIds[i].matches(Regex("[0-9]+")) && keyUris[i].isNotBlank())
+                    previousEnd = end
+                }
+                val ownerAdam = requireAdamId(authorizationAdamId)
+                blocking { withSession(expectedEpoch, expectedGeneration, accountKey) {
+                    // Reopen the supplied anonymous FD for a read/write FileChannel; no plaintext file is created.
+                    RandomAccessFile("/proc/self/fd/${memory.fd}", "rw").use { file ->
+                        require(file.length() == byteCount.toLong())
+                        val mapped = file.channel.map(FileChannel.MapMode.READ_WRITE, 0L, byteCount.toLong())
+                        try {
+                            runtime.decrypt(mapped, byteCount, offsets, sizes, adamIds, keyUris, sampleMetadata,
+                                ownerAdam, download, binding(expectedEpoch, expectedGeneration, accountKey))
+                        } finally {
+                            // Run Android's registered cleaner, not a second raw munmap.
+                            if (Build.VERSION.SDK_INT >= 27) SharedMemory.unmap(mapped)
+                        }
+                    }
+                } }
             }
         }
     }
-
-    private fun <T> blocking(job: () -> T): T {
-        val task = actor.submit(Callable { job() })
-        var interrupted = false
-        try {
-            while (true) {
-                try { return task.get() }
-                catch (_: InterruptedException) { interrupted = true }
-                catch (error: ExecutionException) { throw error.cause ?: error }
-            }
-        } finally {
-            // The Binder-owned FD must outlive even an interrupted RPC until native work drains.
-            if (interrupted) Thread.currentThread().interrupt()
-        }
-    }
-
-    private fun current(): AppleRuntimeSnapshot = synchronized(lock) { state }
-
-    /** Map only known local native errors to stable, non-sensitive diagnostics. */
-    private fun loginFailureDiagnostic(failure: Throwable): String {
-        var cause: Throwable? = failure
-        repeat(8) {
-            val message = cause?.message
-            when (message) {
-                "apple_login_cancelled" -> return "apple_login_cancelled"
-                "apple_login_in_progress" -> return "apple_login_in_progress"
-                "runtime_session_changed" -> return "apple_login_superseded"
-                "runtime_destroyed" -> return "apple_login_service_unavailable"
-                "Native Apple authentication did not succeed" -> return "apple_auth_rejected"
-                "Native authentication flow allocation failed" -> return "apple_auth_flow_unavailable"
-                "Native Apple login cancelled", "Native Apple authentication challenge was cancelled" -> return "apple_login_cancelled"
-                "Invalid native verification code" -> return "apple_verification_invalid"
-                "Native Apple authentication returned no active account", "Native authentication returned no active account" -> return "apple_auth_account_missing"
-            }
-            if (message != null && isAppleLoginDiagnostic(message)) return message
-            cause = cause?.cause
-        }
-        return "apple_login_failed"
-    }
-
-    private fun fail(code: String, login: AppleLoginState = AppleLoginState.Failed) {
-        publish(AppleRuntimeSnapshot.starting.copy(
-            availability = if (initialized) AppleRuntimeAvailability.Ready else AppleRuntimeAvailability.Failed,
-            login = login, runtimeEpoch = epoch.get(), loginGeneration = generation.get(), diagnostic = code))
-    }
-
-    private fun publish(next: AppleRuntimeSnapshot) {
+    override fun onBind(intent: Intent): IBinder = binder
+    override fun onDestroy() {
         synchronized(lock) {
-            if (next.loginGeneration != generation.get()) return
-            state = next
+            destroyed.set(true)
+            generation.incrementAndGet()
+            answer?.completeExceptionally(HiroError("apple_login_cancelled"))
+            answer = null; challenge = null; leases.clear()
+            runtime.cancel()
         }
+        actor.execute { runtime.close(); notifications.execute { callbacks.kill() }; notifications.shutdown() }
+        super.onDestroy()
+    }
+    private fun sendState() { val snapshot = current(); notifications.execute { broadcast { send(it, snapshot) } } }
+    private fun requestVerification(g: Long): String {
+        val pending = synchronized(lock) {
+            checkGeneration(g)
+            val future = CompletableFuture<String>()
+            answer = future
+            val prompt = AppleRuntimeChallenge.fromWire(challengeSequence.incrementAndGet(), AppleChallengeKind.Verification.wire,
+                "", "", arrayOf(""), intArrayOf(2), booleanArrayOf(true), arrayOf(""), arrayOf("", ""),
+                arrayOf("native", "native"), epoch.get(), g)
+            challenge = prompt
+            publish(state.copy(login = AppleLoginState.Challenge))
+            notifications.execute {
+                if (generation.get() == g && !destroyed.get()) {
+                    broadcast { sendChallenge(it, prompt) }
+                    if (callbacks.registeredCallbackCount == 0) synchronized(lock) { if (generation.get() == g) invalidate(8) }
+                }
+            }
+            future
+        }
+        loginStage("hiro_verification", 1, g)
+        return try { pending.get().also { checkGeneration(g); loginStage("hiro_verification", 2, g) } }
+        catch (failure: ExecutionException) { throw failure.cause ?: failure }
+        finally { synchronized(lock) { closeChallenge(g) } }
+    }
+    private fun closeChallenge(g: Long) {
+        val old = challenge?.takeIf { it.loginGeneration == g } ?: return
+        challenge = null; answer = null
+        if (!notifications.isShutdown) notifications.execute { broadcast {
+            try { it.onChallengeClosed(old.id, old.runtimeEpoch, old.loginGeneration) } catch (_: RemoteException) { callbacks.unregister(it) }
+        } }
+    }
+    private fun invalidate(reason: Int): Long = synchronized(lock) {
+        val old = authenticating.get()
+        if (old != 0L) cancelledGeneration.set(old)
+        recovery.clear(reason)
+        answer?.completeExceptionally(HiroError("apple_login_cancelled"))
+        closeChallenge(generation.get())
+        runtime.cancel()
+        val next = generation.incrementAndGet()
+        leases.clear()
+        publishSignedOut(next, if (reason in setOf(401, 403, 8)) "apple_auth_account_missing" else "apple_runtime_ready")
+        actor.execute { if (generation.get() == next) runtime.close() }
+        next
+    }
+    private fun loginStage(stage: String, value: Int, g: Long) {
+        if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
+        val requestId = synchronized(lock) { if (generation.get() != g || authenticating.get() != g) return; activeLoginRequest } ?: return
+        val e = epoch.get()
+        notifications.execute { if (generation.get() == g && !destroyed.get()) broadcast {
+            try { it.onLoginStage(stage, value, e, g, requestId) } catch (_: RemoteException) { callbacks.unregister(it) }
+        } }
+    }
+    private fun publishSignedIn(stored: AppleHiroPersistedSession, g: Long) {
+        checkGeneration(g)
+        publish(AppleRuntimeSnapshot(AppleRuntimeAvailability.Ready, AppleLoginState.SignedIn,
+            when (runtime.entitlement) { true -> AppleEntitlementState.Active; false -> AppleEntitlementState.Inactive; null -> AppleEntitlementState.Unknown },
+            0, stored.accountKey, null, stored.storefront, epoch.get(), g, "apple_runtime_ready"))
+    }
+    private fun publishSignedOut(g: Long, diagnostic: String) {
+        publish(AppleRuntimeSnapshot.starting.copy(availability = if (ready) AppleRuntimeAvailability.Ready else AppleRuntimeAvailability.Starting,
+            runtimeEpoch = epoch.get(), loginGeneration = g, diagnostic = diagnostic))
+    }
+    private fun checkCaller() { check(Binder.getCallingUid() == Process.myUid()) { "runtime_uid_mismatch" }; check(!destroyed.get()) { "runtime_destroyed" } }
+    private fun checkGeneration(g: Long) { check(!destroyed.get() && generation.get() == g) { "runtime_session_changed" } }
+    private fun requireSession(e: Long, g: Long, key: String?) {
+        checkGeneration(g)
+        val snapshot = current()
+        check(ready && snapshot.login == AppleLoginState.SignedIn && snapshot.runtimeEpoch == e &&
+            !key.isNullOrBlank() && snapshot.accountKey == key && recovery.current()?.accountKey == key) { "runtime_session_changed" }
+    }
+    private fun binding(e: Long, g: Long, key: String?): HiroRuntimeBinding {
+        requireSession(e, g, key); return HiroRuntimeBinding(e, g, recovery.revision(), requireNotNull(key))
+    }
+    private fun <T> withSession(e: Long, g: Long, key: String?, action: () -> T): T = runtime.operation({ requireSession(e, g, key) }) {
+        try { action() } catch (failure: HiroError) {
+            if (failure.diagnostic == "apple_store_session_rejected" && failure.httpStatus in setOf(401, 403)) synchronized(lock) {
+                if (generation.get() == g && state.accountKey == key) invalidate(failure.httpStatus)
+            }
+            throw IllegalStateException(runtimeDiagnostic(failure))
+        }
+    }
+    private fun requireAdamId(value: String?): Long = value?.takeIf { it.matches(Regex("[0-9]+")) }?.toLongOrNull()?.takeIf { it > 0 }
+        ?: throw IllegalArgumentException("apple_track_id_invalid")
+    private fun runtimeDiagnostic(failure: HiroError): String = when {
+        isAppleLoginDiagnostic(failure.diagnostic) -> failure.diagnostic
+        failure.diagnostic.startsWith("apple_fps_") -> "apple_fps_failed"
+        failure.diagnostic == "apple_cbc_error" -> "apple_cbc_error"
+        failure.diagnostic == "apple_download_authorization_rejected" -> failure.diagnostic
+        else -> "apple_store_login_failed"
+    }
+    private fun loginFailure(failure: Throwable): String {
+        if (failure is HiroError) return runtimeDiagnostic(failure)
+        return when (failure.message) { "runtime_session_changed" -> "apple_login_superseded"; "runtime_destroyed" -> "apple_login_service_unavailable"
+            else -> failure.message?.takeIf(::isAppleLoginDiagnostic) ?: "apple_login_failed" }
+    }
+    private fun <T> blocking(job: () -> T): T {
+        val future = actor.submit(Callable { job() })
+        var interrupted = false
+        try { while (true) {
+            try { return future.get() } catch (_: InterruptedException) { interrupted = true }
+            catch (failure: ExecutionException) { throw failure.cause ?: failure }
+        } } finally { if (interrupted) Thread.currentThread().interrupt() }
+    }
+    private fun current(): AppleRuntimeSnapshot = synchronized(lock) { state }
+    private fun fail(code: String) { publish(AppleRuntimeSnapshot.starting.copy(availability = if (ready) AppleRuntimeAvailability.Ready else AppleRuntimeAvailability.Failed,
+        login = AppleLoginState.Failed, runtimeEpoch = epoch.get(), loginGeneration = generation.get(), diagnostic = code)) }
+    private fun publish(next: AppleRuntimeSnapshot) {
+        synchronized(lock) { if (next.loginGeneration != generation.get() || destroyed.get()) return; state = next }
         if (!notifications.isShutdown) notifications.execute { broadcast { send(it, next) } }
     }
-
     private fun broadcast(action: (IAppleRuntimeCallback) -> Unit) {
         val count = callbacks.beginBroadcast()
-        try { repeat(count) { action(callbacks.getBroadcastItem(it)) } }
-        finally { callbacks.finishBroadcast() }
+        try { repeat(count) { action(callbacks.getBroadcastItem(it)) } } finally { callbacks.finishBroadcast() }
     }
-
     private fun send(callback: IAppleRuntimeCallback, value: AppleRuntimeSnapshot) {
-        try {
-            callback.onRuntimeState(value.availability.wire, value.login.wire, value.entitlement.wire,
-                value.mediaCapabilityMask, value.accountKey, value.displayName, value.storefront,
-                value.runtimeEpoch, value.loginGeneration, value.diagnostic)
-        } catch (_: RemoteException) { callbacks.unregister(callback) }
+        try { callback.onRuntimeState(value.availability.wire, value.login.wire, value.entitlement.wire, value.mediaCapabilityMask,
+            value.accountKey, value.displayName, value.storefront, value.runtimeEpoch, value.loginGeneration, value.diagnostic) }
+        catch (_: RemoteException) { callbacks.unregister(callback) }
     }
-
     private fun sendChallenge(callback: IAppleRuntimeCallback, value: AppleRuntimeChallenge) {
         if (value.loginGeneration != generation.get()) return
-        try { callback.onChallenge(value.id, value.kind.wire, value.title, value.message,
-            value.fields.map { it.label }.toTypedArray(), value.fields.map { it.keyboardType }.toIntArray(),
-            BooleanArray(value.fields.size) { value.fields[it].secure }, value.fields.map { it.initialValue }.toTypedArray(),
-            value.buttons.map { it.title }.toTypedArray(), value.buttons.map { it.action }.toTypedArray(),
-            value.runtimeEpoch, value.loginGeneration) }
+        try { callback.onChallenge(value.id, value.kind.wire, value.title, value.message, value.fields.map { it.label }.toTypedArray(),
+            value.fields.map { it.keyboardType }.toIntArray(), BooleanArray(value.fields.size) { value.fields[it].secure },
+            value.fields.map { it.initialValue }.toTypedArray(), value.buttons.map { it.title }.toTypedArray(),
+            value.buttons.map { it.action }.toTypedArray(), value.runtimeEpoch, value.loginGeneration) }
         catch (_: RemoteException) { callbacks.unregister(callback) }
     }
 }

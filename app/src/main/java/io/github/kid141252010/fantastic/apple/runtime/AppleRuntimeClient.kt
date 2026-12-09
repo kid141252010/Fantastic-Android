@@ -12,6 +12,8 @@ import io.github.kid141252010.fantastic.data.appleTransportToken
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.playback.AppleReplaySession
+import io.github.kid141252010.fantastic.apple.hiro.HiroSampleMetadata
+import io.github.kid141252010.fantastic.apple.hiro.HiroSampleMetadataCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -485,21 +487,18 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
         catch (_: Exception) { throw IllegalStateException("invalid_account_transport") }
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
-        val developerToken = appleTransportToken(AppleDeveloperToken.ensure(appContext) {
-            PlaybackDebugDiagnostics.appleCatalog(catalogRoute, step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT,
-                session = catalogDiagnosticSession())
-        })
+        val developerToken = appleTransportToken(json.opt("developerToken") as? String)
         currentCoroutineContext().ensureActive()
         checkSession(link, session)
         synchronized(lock) {
             transportTrace = TransportTrace(
                 musicTokenStage = json.optInt("musicTokenStage", 0),
-                catalogTokenStage = AppleDeveloperToken.stage,
-                pageHttp = AppleDeveloperToken.pageHttp,
-                scriptHttp = AppleDeveloperToken.scriptHttp,
-                redirect = AppleDeveloperToken.redirect,
-                bytes = AppleDeveloperToken.bytes,
-                candidates = AppleDeveloperToken.candidates,
+                catalogTokenStage = json.optInt("catalogTokenStage", 0),
+                pageHttp = json.optInt("pageHttp", 0),
+                scriptHttp = json.optInt("scriptHttp", 0),
+                redirect = json.optInt("redirect", 0),
+                bytes = json.optInt("bytes", 0),
+                candidates = json.optInt("candidates", 0),
             )
         }
         if (developerToken == null) {
@@ -557,9 +556,11 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     }
 
     suspend fun decryptSamples(bytes: ByteArray, offsets: IntArray, sizes: IntArray,
-        adamIds: Array<String>, keyUris: Array<String>, session: AppleDeviceSession): ByteArray = withRemote { link ->
+        adamIds: Array<String>, keyUris: Array<String>, metadata: List<HiroSampleMetadata>,
+        authorizationAdamId: String, download: Boolean, session: AppleDeviceSession): ByteArray = withRemote { link ->
         require(bytes.isNotEmpty() && offsets.isNotEmpty() && offsets.size == sizes.size &&
             offsets.size == adamIds.size && offsets.size == keyUris.size)
+        val sampleMetadata = HiroSampleMetadataCodec.encode(metadata, sizes)
         checkSession(link, session)
         AppleSharedMemoryNative.load()
         link.api.allocateSharedMemory(bytes.size).use { memory ->
@@ -568,7 +569,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                 mapped.put(bytes)
                 checkSession(link, session)
                 link.api.decrypt(memory, bytes.size, offsets, sizes, adamIds, keyUris,
-                    session.epoch, session.generation, session.accountKey)
+                    sampleMetadata, authorizationAdamId, download, session.epoch, session.generation, session.accountKey)
                 currentCoroutineContext().ensureActive()
                 checkSession(link, session)
                 mapped.position(0)
@@ -644,6 +645,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
 internal object AppleSharedMemoryNative {
     private val library by lazy { System.loadLibrary("fantastic_apple_memory") }
     fun load() { library }
+    external fun allocate(byteCount: Int): Int
     external fun map(fd: Int, byteCount: Int): ByteBuffer
     external fun unmap(buffer: ByteBuffer)
 }

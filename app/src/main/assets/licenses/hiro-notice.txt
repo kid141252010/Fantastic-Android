@@ -1,0 +1,18 @@
+Fantastic-Android with the Hiro protocol implementation
+
+The combined program incorporating the Hiro adaptation is distributed under
+GNU Affero General Public License version 3 only (AGPL-3.0-only).
+See hiro-agpl-3.0-only.txt for the complete license and hiro-source.json for
+pinned upstream source revisions.
+
+Hiro: WorldObservationLog; AGPL-3.0-only.
+Kotone: Copyright (c) 2026 WorldObservationLog; MIT.
+Modifications: Android Kotlin/JCA port for Fantastic-Android, 2026-12-09.
+
+Existing Apache-2.0 and third-party notices remain applicable to the original
+components. They do not license the combined Hiro-containing program under
+Apache-2.0. No warranty is provided except as required by applicable law.
+
+Corresponding source, including the Kotlin adaptation and build configuration,
+is provided in the matching Fantastic-Android source revision alongside the APK.
+Private authentication/decryption runtimes are not part of this implementation.

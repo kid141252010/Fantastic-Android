@@ -270,6 +270,18 @@
     <string name="settings_apple_runtime_error_verification">The verification code format was not accepted. Re-enter the code supplied by Apple.</string>
     <string name="settings_apple_runtime_error_account">Unable to retrieve your Apple Account information. Sign in again.</string>
     <string name="settings_apple_runtime_error_generic">Apple sign-in did not complete. Try again, or try later if it keeps failing.</string>
+    <string name="settings_apple_runtime_error_migration">Apple sign-in has changed. Please sign in once again.</string>
+    <string name="settings_apple_runtime_error_provision">Apple device provisioning did not complete. Check your connection and retry.</string>
+    <string name="settings_apple_runtime_error_sap">Unable to establish an Apple secure session. Check your connection and retry.</string>
+    <string name="settings_apple_runtime_error_store">Apple Account sign-in did not complete. Check your account details and retry.</string>
+    <string name="settings_apple_runtime_error_amp">Apple Music tokens are not ready. The encrypted store session is retained; use Check to retry later.</string>
+    <string name="settings_apple_runtime_error_deferred">Read-only Apple session validation is unavailable. The encrypted record is retained; check your connection and retry.</string>
+    <string name="settings_apple_runtime_error_fps">Unable to verify the Apple content key.</string>
+    <string name="settings_apple_runtime_error_cbc">Apple encrypted-fragment validation or decryption failed.</string>
+    <string name="settings_apple_runtime_license">Hiro / Kotone license and source</string>
+    <string name="settings_apple_runtime_license_notice">Combined program: AGPL-3.0-only. Hiro: WorldObservationLog. Kotone: Copyright (c) 2026 WorldObservationLog, MIT. Android Kotlin adaptation: 2026-12-09. No warranty; copying, modification and redistribution are allowed under the respective licenses. The complete AGPLv3 license follows.</string>
+    <string name="settings_apple_runtime_license_source">View corresponding source</string>
+    <string name="settings_apple_runtime_license_close">Close</string>
     <string name="settings_apple_runtime_error_native_code">Apple error code / response type: %1$s (raw response not retained).</string>
     <string name="settings_apple_runtime_login_privacy">The account name stays only on this settings page for retry; passwords and verification codes are not saved.</string>
     <string name="settings_apple_runtime_error_response4">Apple has not completed verification. Try again, or try later if it keeps failing.</string>
@@ -277,7 +289,7 @@
     <string name="settings_apple_runtime_trace_notice">Only the latest 32 fixed stages and numbers stay in local Debug memory. No account, password, code or raw response is recorded.</string>
     <string name="settings_apple_runtime_code_not_requested">No verification-code request has been recorded for this attempt.</string>
     <string name="settings_apple_runtime_code_requested">A verification code was requested and has not been submitted.</string>
-    <string name="settings_apple_runtime_code_submitted">The code was handed to the native authentication flow. This does not mean Apple accepted it.</string>
+    <string name="settings_apple_runtime_code_submitted">The code was handed to the isolated sign-in flow. This does not mean Apple accepted it.</string>
     <string name="settings_apple_runtime_code_six_digits">Enter a six-digit verification code.</string>
     <string name="settings_apple_runtime_debug_details">Developer diagnostics (Debug)</string>
     <string name="settings_apple_region">Apple Music search region</string>

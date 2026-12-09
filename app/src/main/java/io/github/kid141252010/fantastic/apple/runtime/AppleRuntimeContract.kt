@@ -140,14 +140,9 @@ internal class AppleRuntimeChallenge private constructor(
     }
 }
 
-/** Fixed vocabulary only; never accepts native messages or challenge contents. */
+/** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
-    "login_begin", "credentials_callback" -> value == 0
-    "needs_code", "credentials_sent", "auth_error_present", "auth_error_container_present", "auth_response_account_present",
-    "auth_account_ready", "auth_snapshot_ready", "existing_account_flow", "ca_bundle_configured" -> value == 0 || value == 1
-    "challenge_opened", "challenge_submitted" -> value in 1..3
-    "auth_response_type", "auth_error_code" -> true
-    "native_login_revision" -> value == 9
+    "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
     else -> false
 }
 
@@ -159,6 +154,8 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_login_in_progress", "apple_login_superseded", "apple_device_source_required",
     "apple_login_service_unavailable", "apple_auth_action_unsupported",
     "apple_auth_credentials_failed", "apple_auth_protocol_failed", "apple_device_identifier_unavailable",
+    "apple_session_migration_required", "apple_profile_provision_failed", "apple_sap_failed",
+    "apple_store_login_failed", "apple_amp_token_failed", "apple_fps_failed", "apple_cbc_error",
 )
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
@@ -213,23 +210,3 @@ internal fun publicRuntimeSnapshot(json: String): AppleRuntimeSnapshot = JSONObj
 internal fun safeRuntimeDiagnostic(value: String): String =
     value.takeIf { it.matches(Regex("[a-z][a-z0-9_-]{0,95}")) } ?: "native_operation_failed"
 
-internal interface AppleNativeEvents {
-    fun onChallenge(id: Long, kind: Int, title: String, message: String, labels: Array<String>,
-        keyboards: IntArray, secure: BooleanArray, values: Array<String>, choices: Array<String>, actions: Array<String>)
-    fun onLoginStage(stage: String, value: Int)
-}
-
-internal object AppleRuntimeNative {
-    fun load() = System.loadLibrary("fantastic_apple_runtime")
-
-    external fun initialize(stateDir: String, resourceDir: String, deviceId: String, deviceInfo: Array<String>, events: AppleNativeEvents): String
-    external fun login(username: String, password: String): String
-    external fun answerChallenge(id: Long, selectedButton: Int, values: Array<out String>, dismissed: Boolean): Boolean
-    external fun cancel()
-    external fun accountSnapshot(): String
-    external fun logout(): String
-    external fun manifest(adamId: String, download: Boolean): String
-    external fun decrypt(fd: Int, byteCount: Int, offsets: IntArray, sizes: IntArray, adamIds: Array<String>, keyUris: Array<String>)
-    external fun allocateSharedMemory(byteCount: Int): Int
-    external fun closeSession()
-}
