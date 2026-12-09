@@ -208,7 +208,16 @@ internal object HiroSubPlayback {
     private fun extractKeybag(document: Map<String, Any?>): ByteArray? {
         val item = document["songList"].hiroList().firstOrNull().hiroMap()
         for (source in listOfNotNull(document, item)) for (key in listOf("subKeyBag", "sub-key-bag", "subscription-key-bag")) {
-            decodeBinary(source[key])?.let { return it }
+            val decoded = when (val value = source[key]) {
+                is ByteArray -> value.takeIf { it.isNotEmpty() }?.copyOf()
+                is String -> {
+                    val base64 = value.filter { it in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=" }
+                    if (base64.isEmpty()) null else runCatching { HiroCrypto.unb64(base64) }
+                        .getOrNull()?.takeIf { it.isNotEmpty() }
+                }
+                else -> null
+            }
+            if (decoded != null) return decoded
         }
         return null
     }
