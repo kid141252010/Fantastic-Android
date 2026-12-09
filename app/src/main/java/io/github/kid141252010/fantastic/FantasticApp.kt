@@ -11,6 +11,7 @@ import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
+import io.github.kid141252010.fantastic.data.ServerRegions
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.MusicProvider
@@ -68,6 +69,7 @@ class FantasticApp : Application() {
             deviceHttp = AppleDeviceHttp(appleRuntime)
         }
     }
+    internal val serverRegions by lazy { ServerRegions(this, api.client) }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
     val netease by lazy { NeteaseApi(api, prefs) }
     internal val providerAccounts by lazy { ProviderAccountStore(this) }
@@ -111,6 +113,7 @@ class FantasticApp : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
+        serverRegions.start(prefs.baseUrl)
     }
 
     private fun isAppleRuntimeProcess(): Boolean {

@@ -97,9 +97,7 @@ internal fun AppleRegionPicker(app: FantasticApp, accountCountry: String?, onDis
         loading = true
         failed = false
         try {
-            val status = SourceStatus.wrapper(app.api.client, server)
-            if (status.serverReachable && status.httpCode in 200..299) countries = status.regions
-            else failed = true
+            countries = if (request == 0) app.serverRegions.regions(server) else app.serverRegions.refresh(server, SourceStatus.wrapper(app.api.client, server))
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
