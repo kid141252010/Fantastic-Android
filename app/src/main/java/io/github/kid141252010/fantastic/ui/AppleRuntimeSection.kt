@@ -35,6 +35,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.apple.hiro.HiroProvisionDiagnostic
+import io.github.kid141252010.fantastic.apple.hiro.HiroProvisionReason
+import io.github.kid141252010.fantastic.apple.hiro.HiroProvisionStep
 import io.github.kid141252010.fantastic.apple.runtime.AppleChallengeKind
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
@@ -98,6 +101,13 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 }
             }
             accountErrorLabel(state)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (HiroProvisionDiagnostic.parse(state.diagnostic.orEmpty()) != null) {
+                val clipboard = LocalClipboardManager.current
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})\n" +
+                        "diagnostic=${state.diagnostic}"))
+                }) { Text(AppText.get(R.string.settings_apple_runtime_provision_copy)) }
+            }
             if (failed && state.login != AppleLoginState.Failed)
                 Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
@@ -278,6 +288,25 @@ private fun accountStateLabel(state: AppleRuntimeSnapshot): String = AppText.get
 
 private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
     val diagnostic = state.diagnostic ?: return null
+    HiroProvisionDiagnostic.parse(diagnostic)?.let { detail ->
+        val step = when (detail.step) {
+            HiroProvisionStep.Bag -> R.string.settings_apple_runtime_provision_bag
+            HiroProvisionStep.Lookup -> R.string.settings_apple_runtime_provision_lookup
+            HiroProvisionStep.Endpoints -> R.string.settings_apple_runtime_provision_endpoints
+            HiroProvisionStep.Start -> R.string.settings_apple_runtime_provision_start
+            HiroProvisionStep.Exchange -> R.string.settings_apple_runtime_provision_exchange
+            HiroProvisionStep.Finish -> R.string.settings_apple_runtime_provision_finish
+            HiroProvisionStep.Verify -> R.string.settings_apple_runtime_provision_verify
+        }
+        val reason = when (detail.reason) {
+            HiroProvisionReason.Network, HiroProvisionReason.Dns, HiroProvisionReason.Timeout -> R.string.settings_apple_runtime_provision_network
+            HiroProvisionReason.Tls -> R.string.settings_apple_runtime_provision_tls
+            HiroProvisionReason.Http -> R.string.settings_apple_runtime_provision_http
+            HiroProvisionReason.Rejected -> R.string.settings_apple_runtime_provision_rejected
+            else -> R.string.settings_apple_runtime_provision_data
+        }
+        return AppText.get(R.string.settings_apple_runtime_provision_detail, AppText.get(step), AppText.get(reason), detail.code)
+    }
     val message = when {
         diagnostic == "apple_session_migration_required" -> R.string.settings_apple_runtime_error_migration
         diagnostic == "apple_profile_provision_failed" -> R.string.settings_apple_runtime_error_provision

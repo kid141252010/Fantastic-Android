@@ -47,7 +47,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         if (reusable != null) profile = null
         close()
         stage("hiro_provision", 1)
-        val device = reusable ?: HiroProvisioning.provisionStore(http, identity)
+        val device = reusable ?: HiroProvisioning.provisionStore(http, identity, stage)
         fence()
         profile = device
         stage("hiro_provision", 2)
