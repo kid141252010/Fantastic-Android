@@ -22,6 +22,7 @@ internal class LyricsSourceLoader(
     private val timeoutMs: Long,
     private val request: suspend (String) -> ParsedLyrics?,
     private val report: (source: String, result: Int, error: Exception?) -> Unit,
+    private val reportDecision: (source: String, decision: Int) -> Unit = { _, _ -> },
 ) {
     suspend fun candidate(source: String): ParsedLyrics? = try {
         withTimeout(timeoutMs) {
@@ -44,13 +45,29 @@ internal class LyricsSourceLoader(
         publishCached: (CachedLyrics) -> Unit,
         publishResolved: suspend (ParsedLyrics) -> Unit,
         isCurrent: () -> Boolean = { true },
+    ): ParsedLyrics? = loadSources(listOf("1412", "community", "qq", "ncm", "apple"),
+        cached, publishCached, publishResolved, isCurrent)
+
+    suspend fun loadProvider(
+        kind: String,
+        cached: CachedLyrics?,
+        publishCached: (CachedLyrics) -> Unit,
+        publishResolved: suspend (ParsedLyrics) -> Unit,
+        isCurrent: () -> Boolean = { true },
+    ): ParsedLyrics? = loadSources(listOf("1412", kind), cached, publishCached, publishResolved, isCurrent)
+
+    private suspend fun loadSources(
+        sources: List<String>,
+        cached: CachedLyrics?,
+        publishCached: (CachedLyrics) -> Unit,
+        publishResolved: suspend (ParsedLyrics) -> Unit,
+        isCurrent: () -> Boolean,
     ): ParsedLyrics? = supervisorScope {
         currentCoroutineContext().ensureActive()
         if (!isCurrent()) return@supervisorScope null
-        if (cached != null) publishCached(cached)
+        if (cached?.source == "1412") publishCached(cached)
         var authoritative = cached?.source == "1412"
         var best: ParsedLyrics? = null
-        val sources = listOf("1412", "community", "qq", "ncm", "apple")
         val results = Channel<ParsedLyrics?>(sources.size)
         val jobs = sources.map { source ->
             launch { results.send(candidate(source)) }
@@ -60,13 +77,24 @@ internal class LyricsSourceLoader(
                 val resolved = results.receive()
                 currentCoroutineContext().ensureActive()
                 if (!isCurrent()) return@supervisorScope null
-                if (resolved != null && (resolved.source == "1412" || (!authoritative && best == null))) {
-                    best = resolved
-                    authoritative = resolved.source == "1412"
-                    // Only accepted results reach the shared UI/cache callback. Late backups cannot write.
-                    publishResolved(resolved)
+                if (resolved != null) {
+                    val accepted = resolved.source == "1412" || (!authoritative && best == null)
+                    // 1: primary accepted; 2: first backup; 3: primary locked; 4: backup already selected.
+                    reportDecision(resolved.source, when {
+                        accepted && resolved.source == "1412" -> 1
+                        accepted -> 2
+                        authoritative -> 3
+                        else -> 4
+                    })
+                    if (accepted) {
+                        best = resolved
+                        authoritative = resolved.source == "1412"
+                        // Only accepted results can update the UI and disk cache.
+                        publishResolved(resolved)
+                    }
                 }
             }
+            if (best == null && !authoritative && cached != null) publishCached(cached)
             best
         } finally {
             jobs.forEach { it.cancel() }
