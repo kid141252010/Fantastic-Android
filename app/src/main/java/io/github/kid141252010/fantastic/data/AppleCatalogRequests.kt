@@ -47,6 +47,7 @@ internal object AppleCatalogRequests {
             return curatorQueryPolicy(route) + mapOf("platform" to "web")
         }
         if (route == "/v1/me/recommendations") return emptyMap()
+        if (route.startsWith("/v1/me/library") || route == "/v1/me/favorites") return libraryQueryPolicy(route)
         if (route == "/v1/storefronts") return PAGINATION_PARAMS - "with" - "l"
         val parts = route.split('/')
         if (parts[2] == "recommendations") return CATEGORY_PARAMS + mapOf("l" to "", "platform" to "web")
@@ -126,6 +127,31 @@ internal object AppleCatalogRequests {
             }
         }
     }
+    private fun libraryQueryPolicy(route: String): Map<String, String> {
+        if (route == "/v1/me/library" || route == "/v1/me/favorites") return mapOf("ids[songs]" to "", "l" to "")
+        val parts = route.split('/')
+        require(parts.size in 5..7 && parts[1] == "v1" && parts[2] == "me" && parts[3] == "library") { INVALID_PATH }
+        val kind = parts[4]
+        if (parts.size == 7 && parts[6] == "tracks" && kind in setOf("albums", "playlists")) {
+            return PAGINATION_PARAMS + mapOf("include" to "catalog,albums,artists", "extend" to "inFavorites")
+        }
+        val include = when (kind) {
+            "songs" -> "catalog,albums,artists"
+            "albums" -> "catalog,artists,tracks"
+            "artists" -> "catalog,albums"
+            "playlists" -> "catalog,tracks"
+            else -> throw IllegalArgumentException(INVALID_PATH)
+        }
+        require(parts.size < 7 || parts[6] in when (kind) {
+            "songs" -> setOf("catalog", "albums", "artists")
+            "albums" -> setOf("catalog", "tracks", "artists")
+            "artists" -> setOf("catalog", "albums")
+            "playlists" -> setOf("catalog", "tracks")
+            else -> emptySet()
+        }) { INVALID_PATH }
+        return PAGINATION_PARAMS + mapOf("include" to include, "extend" to "inFavorites")
+    }
+
 
     private fun curatorQueryPolicy(route: String): Map<String, String> {
         val parts = route.split('/')
@@ -147,6 +173,9 @@ internal object AppleCatalogRequests {
         return when {
             key == "limit" || key.startsWith("limit[") -> value.toIntOrNull()?.takeIf { it > 0 }
                 ?.coerceAtMost(SEARCH_LIMIT)?.toString()
+            key == "offset" && "extend" in policy && policy["extend"] == "inFavorites" -> value.takeIf {
+                it.length <= 512 && it.none { char -> char.isWhitespace() || char.isISOControl() }
+            }
             key == "offset" -> value.toLongOrNull()?.takeIf { it >= 0 }?.toString()
             key == "l" -> value.takeIf(::isValidAppleLyricsTag)
             key == "genre" -> value.takeIf { it.all { char -> char in '0'..'9' } }
@@ -254,6 +283,6 @@ internal object AppleCatalogRequests {
         "fields[playlists]" to "artistName,artistUrl,artwork,contentRating,editorialArtwork,name,playParams,releaseDate,url,curatorName",
         "omit[resource]" to "autos", "art[url]" to "c,f", "extend" to "artistUrl",
     )
-    private val ROUTE = Regex("/v1/(?:catalog/[a-z]{2}(?:/[A-Za-z0-9_.,:/-]+)?|editorial/[a-z]{2}/[A-Za-z0-9_.,:/-]+|recommendations/[a-z]{2}|me/recommendations|storefronts)")
+    private val ROUTE = Regex("/v1/(?:catalog/[a-z]{2}(?:/[A-Za-z0-9_.,:/-]+)?|editorial/[a-z]{2}/[A-Za-z0-9_.,:/-]+|recommendations/[a-z]{2}|me/recommendations|me/favorites|me/library(?:/[A-Za-z0-9._-]+){0,3}|storefronts)")
     private val APPLE_CATALOG_BASE = "https://api.music.apple.com".toHttpUrl()
 }

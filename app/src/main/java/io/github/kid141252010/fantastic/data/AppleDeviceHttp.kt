@@ -33,6 +33,7 @@ internal fun appleTransportToken(value: String?): String? = value?.trim()?.takeI
 }
 
 internal fun appleCatalogRoute(url: HttpUrl): Int = when {
+    url.encodedPath.startsWith("/v1/me/library") || url.encodedPath == "/v1/me/favorites" -> 23
     url.encodedPath == "/v1/me/storefront" -> 4
     url.encodedPath == "/v1/me/recommendations" -> 5
     url.encodedPath == "/v1/storefronts" -> 17
@@ -104,7 +105,9 @@ internal class AppleDeviceHttp(
         }
     }
 
-    suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount): Reply {
+    suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount,
+        method: String = if (body == null) "GET" else "POST"): Reply {
+        require(method == "GET" && body == null || method == "POST") { BackendText.appleCatalogPathInvalid }
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
         val subscriber = catalog && url.encodedPath.startsWith("/v1/me/")
         val route = appleCatalogRoute(url)
@@ -133,7 +136,7 @@ internal class AppleDeviceHttp(
                     .header("User-Agent", "Music/5.7 Android/10")
                     .header("X-Apple-Music-User-Token", identity.musicUserToken)
             }
-            if (body != null) builder.post(body.toRequestBody(JSON_TYPE))
+            if (method == "POST") builder.post(body.orEmpty().toRequestBody(JSON_TYPE))
             if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 4, session = runtime.catalogDiagnosticSession())
             val reply = try {
                 execute(builder.build())
@@ -172,7 +175,9 @@ internal class AppleDeviceHttp(
     }
 
     private suspend fun execute(request: Request): Reply = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
+        val transport = if (request.method == "POST" && (request.url.encodedPath.startsWith("/v1/me/library") ||
+            request.url.encodedPath == "/v1/me/favorites")) libraryWriteClient else client
+        val call = transport.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
@@ -180,7 +185,17 @@ internal class AppleDeviceHttp(
             }
             override fun onResponse(call: Call, response: Response) {
                 try {
-                    val reply = response.use { Reply(it.code, it.body?.string().orEmpty(), it.header("Retry-After")) }
+                    val reply = response.use {
+                        val body = it.body
+                        val text = if (body == null) "" else if (request.url.encodedPath.startsWith("/v1/me/library") ||
+                            request.url.encodedPath == "/v1/me/favorites") {
+                            val source = body.source()
+                            source.request(MAX_LIBRARY_RESPONSE_BYTES + 1)
+                            if (source.buffer.size > MAX_LIBRARY_RESPONSE_BYTES) throw IOException("Apple library response exceeds limit")
+                            source.readUtf8()
+                        } else body.string()
+                        Reply(it.code, text, it.header("Retry-After"))
+                    }
                     if (!continuation.isCancelled) continuation.resume(reply)
                 } catch (error: IOException) {
                     if (!continuation.isCancelled) continuation.resumeWithException(error)
@@ -190,8 +205,10 @@ internal class AppleDeviceHttp(
     }
 
     private companion object {
+        const val MAX_LIBRARY_RESPONSE_BYTES = 8L * 1024 * 1024
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
+        val libraryWriteClient = client.newBuilder().retryOnConnectionFailure(false).build()
         val CATALOG_HOSTS = setOf("api.music.apple.com", "amp-api.music.apple.com", "amp-api-edge.music.apple.com")
         val PLAYBACK_HOSTS = setOf("play.music.apple.com", "play.itunes.apple.com")
         val PLAYBACK_PATHS = setOf("/WebObjects/MZPlay.woa/wa/webPlayback", "/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")

@@ -137,7 +137,7 @@ import androidx.compose.ui.res.pluralStringResource
 @Composable
 fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavigationRequest: Int, backEnabled: Boolean,
     onOpen: (CatalogHit) -> Unit, onOpenAlbumArtist: (CatalogHit, Int) -> Unit) {
-    val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val snapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var category by rememberSaveable { mutableStateOf<LibraryCategory?>(null) }
@@ -173,12 +173,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     var menuEntry by remember { mutableStateOf<LibraryEntry?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
+    var onlinePage by rememberSaveable { mutableStateOf("") }
     val latestBackEnabled by rememberUpdatedState(backEnabled)
     val latestRootRequest by rememberUpdatedState(rootNavigationRequest)
     val latestOnOpen by rememberUpdatedState(onOpen)
     LaunchedEffect(rootNavigationRequest) {
         if (handledRootNavigationRequest != rootNavigationRequest) {
             category = null
+            onlinePage = ""
             libraryAlbum = null
             favoriteSongs = false
             folderId = ""
@@ -202,6 +204,11 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             searchEditing = false
             focus.clearFocus()
         }
+    }
+    if (onlinePage.isNotEmpty()) {
+        if (onlinePage == "migration") LibraryMigrationScreen(app, onBack = { onlinePage = "" })
+        else OnlineLibraryScreen(app, onBack = { onlinePage = "" }, startInBrowse = true)
+        return
     }
     val currentCategory = category
     if (currentCategory == LibraryCategory.Downloads) {
@@ -407,6 +414,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             }
             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                 if (isHome) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.online_library_screen_title)) },
+                        onClick = { overflowOpen = false; onlinePage = "online" },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.online_library_screen_migration)) },
+                        onClick = { overflowOpen = false; onlinePage = "migration" },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.library_menu_import)) },
                         leadingIcon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
