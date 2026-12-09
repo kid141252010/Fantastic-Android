@@ -64,9 +64,9 @@ internal object HiroGuidF1 {
         return ByteArray(20) { out[it].toByte() }
     }
     private const val K1_INIT = "9efad4bdc50e2bf2730d90997a60aa387db958b480717c5e2da8087d79f03e8fee7bf20956d4bdb84da5584bbf3829aefbb8ccd39b5dfe87f3b650a73c7dd55e"
-    private const val TBL1 = "aa55a033ff98e7f19ae04381623b1c90b2e911a8bc705be1aeaf0425d62a7d3d6742df1cd8f8d11ec9d123c7ed0e1806b61d8b0914a1e328911a9ce890e37146"
+    private val TBL1 = bytes("aa55a033ff98e7f19ae04381623b1c90b2e911a8bc705be1aeaf0425d62a7d3d6742df1cd8f8d11ec9d123c7ed0e1806b61d8b0914a1e328911a9ce890e37146")
     private const val K2_INIT = "b7692226932fcb35be34d72f2b54270ed1f207e67b4ea13ad10979bcff905825633fc6c121e4d59e81bbe5999653b2f995f89c45ad5d2e99e54475d0ee9ab166"
-    private const val TBL2 = "5ca385c65029e7915d933bce7d2a8590a4b862a73a547d0770e5413fe4df19adc9b7b83974eddbef28cbbb62aae965e78c88b17e8c7bde94fa15567f2830e9f0"
+    private val TBL2 = bytes("5ca385c65029e7915d933bce7d2a8590a4b862a73a547d0770e5413fe4df19adc9b7b83974eddbef28cbbb62aae965e78c88b17e8c7bde94fa15567f2830e9f0")
     private fun c1sl1(B: ULongArray, K: ULongArray, S: ULongArray, T: ULongArray, M: ULongArray, N: ULong, out: ULongArray) {
         val V = ULongArray(3744)
         c1sl1p0(B,K,S,T,M,N,out,V)

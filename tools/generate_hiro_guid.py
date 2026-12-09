@@ -51,7 +51,10 @@ def generate(source):
     for node in tree.body:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ('K1_INIT', 'TBL1', 'K2_INIT', 'TBL2'):
             value = ast.literal_eval(node.value.args[0])
-            result.append(f'    private const val {node.targets[0].id} = "{value}"\n')
+            if node.targets[0].id.startswith('TBL'):
+                result.append(f'    private val {node.targets[0].id} = bytes("{value}")\n')
+            else:
+                result.append(f'    private const val {node.targets[0].id} = "{value}"\n')
     signature = 'B: ULongArray, K: ULongArray, S: ULongArray, T: ULongArray, M: ULongArray, N: ULong, out: ULongArray'
     for fn in steps:
         name = fn.name.replace('_', '')
