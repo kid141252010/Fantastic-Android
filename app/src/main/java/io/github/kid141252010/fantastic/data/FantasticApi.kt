@@ -6,9 +6,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -22,8 +26,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+private val LYRICS_LIBRARY_BASE = "https://api-lb.1412520.xyz/".toHttpUrl()
+
 internal data class QqLyricsDocument(val endpoint: HttpUrl, val payload: String)
-/** 只调用 Fantastic 服务端的接口。 */
+/** Fantastic catalogue/provider endpoints and the independent 1412 lyrics library. */
 class FantasticApi(private val prefs: Prefs) {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -53,40 +59,40 @@ class FantasticApi(private val prefs: Prefs) {
         return QqLyricsDocument(request.url, payload)
     }
 
-    /** Direct server TTML; cancellation stops this source without affecting parallel backups. */
+    /** API-LB returns raw TTML in data.lyrics; language selection happens in the parser. */
     internal suspend fun appleLyrics(id: String, language: String, script: String): String? {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
         require(isValidAppleLyricsTag(language) && isValidAppleLyricsTag(script)) { BackendText.appleLyricsTagsInvalid }
-        val url = prefs.baseUrl.trimEnd('/').toHttpUrl().newBuilder()
-            .addPathSegments("lyrics/$id")
-            .addQueryParameter("language", language)
-            .addQueryParameter("script", script)
-            .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(Request.Builder().url(url)
-                .header("Accept", "application/ttml+xml, text/plain;q=0.9, */*;q=0.1").build())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (!continuation.isCancelled) continuation.resumeWithException(e)
-                }
+        return lyricsLibrary("appleMusicId", id)
+    }
 
-                override fun onResponse(call: Call, response: Response) {
-                    try {
-                        val value = response.use {
-                            when {
-                                it.code == 404 || it.code == 204 -> null
-                                !it.isSuccessful -> throw AppleCatalogHttpException(it.code)
-                                else -> it.body?.string()?.takeIf(String::isNotBlank)
-                            }
-                        }
-                        if (!continuation.isCancelled) continuation.resume(value)
-                    } catch (e: IOException) {
-                        if (!continuation.isCancelled) continuation.resumeWithException(e)
-                    }
-                }
-            })
+    internal suspend fun qqLyricsLibrary(mid: String): String? = lyricsLibrary("qqMusicId", mid)
+
+    internal suspend fun ncmLyricsLibrary(id: String): String? = lyricsLibrary("ncmMusicId", id)
+
+    private suspend fun lyricsLibrary(idParameter: String, id: String): String? {
+        require(id.isNotBlank()) { BackendText.appleSongIdInvalid }
+        val url = LYRICS_LIBRARY_BASE.newBuilder()
+            .addPathSegments("v1/lyrics/get")
+            .addQueryParameter(idParameter, id)
+            .build()
+        val payload = try {
+            client.responseText(Request.Builder().url(url).header("Accept", "application/json").build())
+        } catch (error: ProviderHttpException) {
+            if (error.statusCode == 404) return null else throw error
         }
+        if (payload.isBlank()) return null
+        val body = try {
+            json.parseToJsonElement(payload) as? JsonObject
+                ?: throw IOException(BackendText.lyricsJsonEmpty)
+        } catch (error: SerializationException) {
+            throw IOException(BackendText.lyricsJsonEmpty, error)
+        }
+        val status = (body["status"] as? JsonPrimitive)?.intOrNull
+        if (status == 404) return null
+        if (status != null && status !in 200..299) throw ProviderHttpException(status)
+        return ((body["data"] as? JsonObject)?.get("lyrics") as? JsonPrimitive)
+            ?.takeIf { it.isString }?.contentOrNull?.takeIf(String::isNotBlank)
     }
 
     internal suspend fun qqQrcAnnotations(
