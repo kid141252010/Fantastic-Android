@@ -2,182 +2,162 @@ package io.github.kid141252010.fantastic.apple.runtime
 
 import android.content.Context
 import android.util.AtomicFile
+import io.github.kid141252010.fantastic.apple.hiro.HiroCrypto
+import io.github.kid141252010.fantastic.apple.hiro.HiroDeviceProfile
+import io.github.kid141252010.fantastic.apple.hiro.HiroStoreSession
+import io.github.kid141252010.fantastic.apple.hiro.HiroTokenState
 import io.github.kid141252010.fantastic.data.KeystoreAccountCipher
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.security.MessageDigest
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import org.json.JSONObject
 
-internal fun appleAccountKey(accountId: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(accountId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+internal fun appleAccountKey(accountId: String): String = HiroCrypto.hex(HiroCrypto.sha256(accountId.toByteArray(Charsets.UTF_8)))
 
-internal data class AppleAccountIdentity(val accountId: String, val storefront: String) {
-    val accountKey: String get() = appleAccountKey(accountId)
-    override fun toString(): String = "AppleAccountIdentity(redacted)"
-}
-
-/** Only the authenticated, excluded-from-backup ciphertext may contain these fields. */
-@Serializable
-internal class ApplePersistedSession(
-    val accountId: String,
-    val storefront: String,
+/** Sensitive structured state is serialized only into the service's Keystore envelope. */
+internal class AppleHiroPersistedSession(
+    val accountDsid: String,
     val accountKey: String,
-    val musicUserToken: String,
-    val mintedAtMs: Long,
-    // The native exchange supplies an opaque token, not an expiry. Null means unknown,
-    // never an invented lifetime; Apple's read-only validation remains authoritative.
-    val expiresAtMs: Long? = null,
-    val validatedAtMs: Long = 0,
-    val schema: Int = 1,
+    val storefront: String,
+    val profile: HiroDeviceProfile,
+    val storeSession: HiroStoreSession,
+    val tokens: HiroTokenState?,
+    val validatedAtMs: Long,
+    val schema: Int = 2,
 ) {
-    fun matches(identity: AppleAccountIdentity): Boolean = accountId == identity.accountId &&
-        storefront == identity.storefront && accountKey == identity.accountKey
-    fun validated(now: Long) = ApplePersistedSession(accountId, storefront, accountKey, musicUserToken,
-        mintedAtMs, expiresAtMs, now, schema)
-    override fun toString(): String = "ApplePersistedSession(redacted)"
+    init {
+        require(schema == 2 && accountDsid.isNotBlank() && accountKey == appleAccountKey(accountDsid) &&
+            storefront.isNotBlank() && accountDsid == storeSession.dsid && storefront == storeSession.storefront &&
+            profile.guid == storeSession.guid && profile.machineIdHeader() == storeSession.machineId && validatedAtMs >= 0)
+    }
+    fun validated(now: Long, tokenState: HiroTokenState? = tokens) = AppleHiroPersistedSession(
+        accountDsid, accountKey, storefront, profile, storeSession, tokenState, now)
+    fun toJson(): JSONObject = JSONObject().put("schema", schema).put("accountDsid", accountDsid)
+        .put("accountKey", accountKey).put("storefront", storefront).put("profile", profile.toJson())
+        .put("storeSession", storeSession.toJson()).put("tokens", tokens?.toJson() ?: JSONObject.NULL)
+        .put("validatedAtMs", validatedAtMs)
+    override fun toString(): String = "AppleHiroPersistedSession(redacted)"
+    companion object {
+        fun fromJson(json: JSONObject): AppleHiroPersistedSession = AppleHiroPersistedSession(
+            json.getString("accountDsid"), json.getString("accountKey"), json.getString("storefront"),
+            HiroDeviceProfile.fromJson(json.getJSONObject("profile")), HiroStoreSession.fromJson(json.getJSONObject("storeSession")),
+            if (json.isNull("tokens")) null else HiroTokenState.fromJson(json.getJSONObject("tokens")),
+            json.getLong("validatedAtMs"), json.getInt("schema"))
+        fun authenticated(profile: HiroDeviceProfile, session: HiroStoreSession, tokens: HiroTokenState? = null) =
+            AppleHiroPersistedSession(session.dsid, appleAccountKey(session.dsid), session.storefront, profile, session, tokens, 0)
+    }
 }
 
-/** Same AES-GCM/Keystore/AtomicFile/noBackupFilesDir pattern as ProviderAccountStore.
- * Separate files prevent the app's QQ/NetEase writer from replacing the runtime process's session.
- */
+internal class AppleSessionMigrationRequired : IOException("apple_session_migration_required")
+
 internal class AppleAccountSessionStore(
     private val readEncrypted: () -> String?,
     private val writeEncrypted: (String?) -> Unit,
     private val cipher: KeystoreAccountCipher,
 ) {
-    private constructor(disk: SessionDisk) : this(disk::read, disk::write,
-        KeystoreAccountCipher("fantastic.apple-session.v1"))
+    // Retain the key alias only to identify and discard the non-migratable v1 envelope.
+    private constructor(disk: SessionDisk) : this(disk::read, disk::write, KeystoreAccountCipher("fantastic.apple-session.v1"))
     constructor(context: Context) : this(SessionDisk(context.applicationContext))
-    private val json = Json { ignoreUnknownKeys = true }
 
-    fun load(): ApplePersistedSession? = try {
-        readEncrypted()?.let { encoded ->
-            json.decodeFromString<ApplePersistedSession>(cipher.decrypt(AAD, encoded)).also {
-                require(it.schema == 1 && it.accountId.isNotBlank() && it.storefront.isNotBlank() &&
-                    it.accountKey == appleAccountKey(it.accountId) && it.musicUserToken.isNotBlank() &&
-                    it.mintedAtMs > 0 && it.validatedAtMs >= 0 &&
-                    (it.expiresAtMs == null || it.expiresAtMs > it.mintedAtMs))
+    fun load(): AppleHiroPersistedSession? {
+        val encoded = try { readEncrypted() } catch (_: Exception) { throw IOException("apple_session_storage_unreadable") } ?: return null
+        try {
+            if (!encoded.startsWith('{')) {
+                val legacy = JSONObject(cipher.decrypt(LEGACY_AAD, encoded))
+                if (legacy.optInt("schema", 1) == 1) { clear(); throw AppleSessionMigrationRequired() }
+                throw IOException("apple_session_storage_unreadable")
             }
-        }
-    } catch (_: Exception) { throw IOException("apple_session_storage_unreadable") }
-
-    fun save(session: ApplePersistedSession) {
-        try { writeEncrypted(cipher.encrypt(AAD, json.encodeToString(session))) }
+            val envelope = JSONObject(encoded)
+            if (envelope.getInt("schema") != 2) throw IOException("apple_session_storage_unreadable")
+            val document = JSONObject(cipher.decrypt(AAD, envelope.getString("ciphertext")))
+            if (document.optInt("schema") == 1) { clear(); throw AppleSessionMigrationRequired() }
+            return AppleHiroPersistedSession.fromJson(document)
+        } catch (migration: AppleSessionMigrationRequired) { throw migration }
+        catch (_: Exception) { throw IOException("apple_session_storage_unreadable") }
+    }
+    fun save(session: AppleHiroPersistedSession) {
+        try { writeEncrypted(JSONObject().put("schema", 2).put("ciphertext", cipher.encrypt(AAD, session.toJson().toString())).toString()) }
         catch (_: Exception) { throw IOException("apple_session_storage_failed") }
     }
-
     fun clear() {
-        try { writeEncrypted(null) }
-        catch (_: Exception) { throw IOException("apple_session_storage_failed") }
+        try { writeEncrypted(null) } catch (_: Exception) { throw IOException("apple_session_storage_failed") }
     }
-
     private class SessionDisk(context: Context) {
         private val file = AtomicFile(File(context.noBackupFilesDir, "apple-account-session.enc"))
-        fun read(): String? = try { file.openRead().bufferedReader().use { it.readText() } }
-        catch (failure: FileNotFoundException) { if (file.baseFile.exists()) throw failure else null }
+        fun read(): String? = try { file.openRead().bufferedReader().use { reader ->
+            val text = StringBuilder()
+            val block = CharArray(4096)
+            while (true) { val count = reader.read(block); if (count < 0) break
+                if (text.length + count > 1_048_576) throw IOException("apple_session_storage_unreadable")
+                text.append(block, 0, count)
+            }
+            text.toString()
+        } } catch (failure: FileNotFoundException) { if (file.baseFile.exists()) throw failure else null }
         fun write(value: String?) {
             if (value == null) {
                 file.delete()
-                check(!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists() &&
-                    !File(file.baseFile.path + ".new").exists())
+                check(!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists() && !File(file.baseFile.path + ".new").exists())
                 return
             }
             val output = file.startWrite()
-            try {
-                output.write(value.toByteArray(Charsets.UTF_8))
-                file.finishWrite(output)
-            } catch (failure: Exception) {
-                file.failWrite(output)
-                throw failure
-            }
+            try { output.write(value.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
+            catch (failure: Exception) { file.failWrite(output); throw failure }
         }
     }
-
-    private companion object { const val AAD = "fantastic.apple-account-session.v1" }
+    private companion object {
+        const val AAD = "fantastic.apple-account-session.hiro.v2"
+        const val LEGACY_AAD = "fantastic.apple-account-session.v1"
+    }
 }
 
 internal enum class AppleSessionValidation { Valid, Unauthorized, Forbidden, Deferred }
-
-/** Fixed values only. Persistence: 0 untouched, 1 miss, 2 hit, 3 unreadable, 4 saved, 5 cleared.
- * Validation: 0 none, 1 checking, 2 valid, 3 invalid, 4 deferred.
- * Reason: 0 none, 1 absent, 2 identity mismatch, 3 expired, 4 unreadable,
- * 6 logout, 7 new login, 8 session invalidated, 401 unauthorized, 403 forbidden.
- */
 internal data class AppleSessionDiagnostics(val persistence: Int = 0, val validation: Int = 0, val reason: Int = 0) {
     fun wire(): IntArray = intArrayOf(persistence, validation, reason)
 }
 
-/** One validated identity; network validation does not hold the invalidation/storage lock. */
-internal class AppleSessionRecovery(
-    private val store: AppleAccountSessionStore,
-    private val now: () -> Long = System::currentTimeMillis,
-) {
+/** Validation runs outside the storage lock; only its captured revision can publish or persist. */
+internal class AppleSessionRecovery(private val store: AppleAccountSessionStore, private val now: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
     private var revision = 0L
-    private var active: ApplePersistedSession? = null
+    private var active: AppleHiroPersistedSession? = null
     @Volatile var diagnostics = AppleSessionDiagnostics()
         private set
-
-    fun current(identity: AppleAccountIdentity): ApplePersistedSession? = synchronized(lock) {
-        active?.takeIf { it.matches(identity) }
-    }
-
-    fun restore(identity: AppleAccountIdentity?, validate: (ApplePersistedSession) -> AppleSessionValidation): Boolean {
+    fun revision(): Long = synchronized(lock) { revision }
+    fun current(): AppleHiroPersistedSession? = synchronized(lock) { active }
+    fun restore(validate: (AppleHiroPersistedSession) -> AppleSessionValidation): Boolean {
         val captured = synchronized(lock) {
             active = null
-            val stored = try { store.load() } catch (_: IOException) {
-                clearLocked(4, persistence = 3)
-                return false
-            }
-            if (stored == null) {
-                diagnostics = AppleSessionDiagnostics(1, 0, if (identity == null) 0 else 1)
-                return false
-            }
+            val stored = try { store.load() } catch (_: AppleSessionMigrationRequired) {
+                clearLocked(9); return false
+            } catch (_: IOException) { clearLocked(4, 3); return false }
+            if (stored == null) { diagnostics = AppleSessionDiagnostics(1); return false }
             diagnostics = AppleSessionDiagnostics(2, 1)
-            if (identity == null || !stored.matches(identity)) { clearLocked(2); return false }
-            if (stored.expiresAtMs?.let { it <= now() } == true) { clearLocked(3); return false }
             revision to stored
         }
         val result = validate(captured.second)
         return synchronized(lock) {
-            // A logout/new login during the HTTP call owns the newer state, including the file.
             if (revision != captured.first) return false
             when (result) {
                 AppleSessionValidation.Valid -> {
                     val validated = captured.second.validated(now())
-                    store.save(validated)
-                    active = validated
-                    diagnostics = AppleSessionDiagnostics(2, 2)
-                    true
+                    store.save(validated); active = validated
+                    diagnostics = AppleSessionDiagnostics(2, 2); true
                 }
                 AppleSessionValidation.Unauthorized -> { clearLocked(401); false }
                 AppleSessionValidation.Forbidden -> { clearLocked(403); false }
-                AppleSessionValidation.Deferred -> {
-                    diagnostics = AppleSessionDiagnostics(2, 4)
-                    false // Offline/server failures keep ciphertext, not a forged signed-in state.
-                }
+                AppleSessionValidation.Deferred -> { diagnostics = AppleSessionDiagnostics(2, 4); false }
             }
         }
     }
-
-    fun minted(identity: AppleAccountIdentity, token: String) = synchronized(lock) {
-        check(token.isNotBlank()) { "apple_auth_account_missing" }
-        val session = ApplePersistedSession(identity.accountId, identity.storefront, identity.accountKey, token, now())
+    fun saveIfRevision(session: AppleHiroPersistedSession, expected: Long, authenticated: Boolean) = synchronized(lock) {
+        check(revision == expected) { "runtime_session_changed" }
         store.save(session)
-        active = session
-        revision++
-        diagnostics = AppleSessionDiagnostics(4)
+        active = if (authenticated) session else null
+        diagnostics = AppleSessionDiagnostics(4, if (authenticated) 2 else 4)
     }
-
-    fun clear(reason: Int) = synchronized(lock) { clearLocked(reason) }
-
+    fun clear(reason: Int): Long = synchronized(lock) { clearLocked(reason); revision }
     private fun clearLocked(reason: Int, persistence: Int = 5) {
-        revision++
-        active = null
-        store.clear()
+        revision++; active = null; store.clear()
         diagnostics = AppleSessionDiagnostics(persistence, 3, reason)
     }
 }

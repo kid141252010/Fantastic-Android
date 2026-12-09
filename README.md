@@ -12,7 +12,7 @@
   <a href="https://github.com/kid141252010/Fantastic-Android/releases/latest"><img src="https://img.shields.io/github/v/release/kid141252010/Fantastic-Android?style=flat-square&color=B0C1D5&labelColor=1C1C1C" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-EFEBE0?style=flat-square&logo=android&logoColor=EFEBE0&labelColor=1C1C1C" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-B0C1D5?style=flat-square&logo=kotlin&logoColor=B0C1D5&labelColor=1C1C1C" alt="Kotlin & Jetpack Compose" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/kid141252010/Fantastic-Android?style=flat-square&color=EFEBE0&labelColor=1C1C1C" alt="Apache-2.0 License" /></a>
+  <a href="app/src/main/assets/licenses/hiro-agpl-3.0-only.txt"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-EFEBE0?style=flat-square&amp;labelColor=1C1C1C" alt="AGPL-3.0-only License" /></a>
 </p>
 
 <p align="center">
@@ -55,4 +55,4 @@
 
 ## 许可证
 
-本项目代码以 [Apache-2.0](LICENSE) 许可证授权。
+包含 Hiro 协议移植的组合程序以 [AGPL-3.0-only](app/src/main/assets/licenses/hiro-agpl-3.0-only.txt) 发行，修改声明及固定第三方源版本见 [Hiro/Kotone 许可说明](app/src/main/assets/licenses/hiro-notice.txt)。原有代码的 [Apache-2.0](LICENSE) 及其他组件许可声明仍保留；Apache-2.0 不替代组合程序的 AGPLv3 条件或第三方字体使用条件。安装包对应源码随同任务分支提供。

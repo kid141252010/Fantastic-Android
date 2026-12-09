@@ -4,11 +4,16 @@
 
 ## 本机 Apple Music 发行包
 
-构建 Release 必须同时传入 `-PprivateAppleRuntimeJniDir` 和 `-PprivateAppleRuntimeAssetsDir`，分别指向完整的本机运行库和配套资产目录。构建会检查两个项目桥接库及证书、客户端配置；缺少参数或必要文件时停止，不再产出缺少 Apple 登录运行时的正式包。私有输入仍不进入 Git。
+登录、授权和 sample 解密由隔离进程内的 Kotlin Hiro 实现提供，不再需要私有认证运行库、客户端 JSON 或随包证书。Debug 和 Release 均要求显式传入 `-PprivateAppleMemoryJniDir`；该目录只能包含纯共享缓冲运输库 `libfantastic_apple_memory.so`，必须至少有 `arm64-v8a`。缺少运输层时构建停止，不退回 Binder 大数组或明文临时文件。
 
-公开 CI 的无私有输入 Debug 构建保持不变，但不包含 Apple 本机登录能力。交付本机 Debug 包时也必须显式传入同一组私有输入；不能把普通公开构建当作完整 Apple 包。
+用 Android NDK 26.3.11579264 从项目源码生成该库，再构建：
 
-交付前核对最终 APK 中的 Apple 运行库及配套资产，并与本次输入逐项比对；编译成功、签名正确或版本号相同均不能替代这项检查。
+```sh
+python tools/build_apple_memory.py --ndk "$ANDROID_NDK_HOME" --output .work/apple-memory-jni
+gradle :app:assembleDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni
+```
+
+APK 交付核对该目录的每个 ABI 与最终包逐字节一致；运输层没有 Apple 登录、签名、FairPlay 或媒体解密代码。Hiro/Kotone 的固定源版本和许可见 `app/src/main/assets/licenses/hiro-source.json`。字体打包规则不变。
 
 
 ## 项目字体打包
