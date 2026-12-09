@@ -57,6 +57,10 @@ internal fun appleCatalogRoute(url: HttpUrl): Int = when {
     }
 }
 
+private fun requiresAppleAccountToken(path: String): Boolean =
+    path.startsWith("/v1/me/") ||
+        (path.startsWith("/v1/catalog/") && path.endsWith("/syllable-lyrics"))
+
 /** Catalogue credentials and their web origin are constructed in one place. */
 internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUserToken: String? = null): Request.Builder {
     val token = appleTransportToken(developerToken) ?: throw AppleCatalogTokenMissingException()
@@ -71,8 +75,9 @@ internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUser
         .header("User-Agent", if (url.encodedPath.startsWith("/v1/me/")) "Music/5.7 Android/10" else
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
         .apply {
-            if (url.encodedPath.startsWith("/v1/me/")) {
-                appleTransportToken(musicUserToken)?.let { header("Music-User-Token", it) }
+            if (requiresAppleAccountToken(url.encodedPath)) {
+                val accountToken = appleTransportToken(musicUserToken) ?: throw AppleAccountTokenMissingException()
+                header("Music-User-Token", accountToken)
             }
         }
 }
@@ -106,7 +111,7 @@ internal class AppleDeviceHttp(
 
     suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount): Reply {
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
-        val subscriber = catalog && url.encodedPath.startsWith("/v1/me/")
+        val subscriber = catalog && requiresAppleAccountToken(url.encodedPath)
         val route = appleCatalogRoute(url)
         val playback = url.host in PLAYBACK_HOSTS && url.encodedPath in PLAYBACK_PATHS
         require(url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() &&
@@ -149,7 +154,9 @@ internal class AppleDeviceHttp(
                     httpStatus = reply.code, appleCode = if (reply.code in 200..299) 0 else appleCatalogErrorCode(reply.body),
                     session = runtime.catalogDiagnosticSession())
             }
-            if (subscriber && (reply.code == 401 || reply.code == 403)) runtime.rejectAccountToken(identity, reply.code)
+            if (url.encodedPath.startsWith("/v1/me/") && (reply.code == 401 || reply.code == 403)) {
+                runtime.rejectAccountToken(identity, reply.code)
+            }
             return reply
         } finally {
             runtime.releaseLease(consumer)
