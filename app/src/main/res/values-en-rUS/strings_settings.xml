@@ -286,6 +286,8 @@
     <string name="settings_apple_runtime_provision_tls">Secure connection failed. Check the system date and certificate environment; do not disable certificate validation</string>
     <string name="settings_apple_runtime_provision_http">The Apple service returned a non-success status. Copy diagnostics and retry later; no password change is needed</string>
     <string name="settings_apple_runtime_provision_rejected">Apple rejected device registration. Copy the numeric diagnostics; do not repeatedly submit or clear the library</string>
+    <string name="settings_apple_runtime_provision_data">Provisioning data parsing or validation failed. Copy diagnostics for feedback; there is no system setting to complete</string>
+    <string name="settings_apple_runtime_provision_copy">Copy provisioning diagnostics</string>
     <string name="settings_apple_runtime_error_sap">Unable to establish an Apple secure session. Check your connection and retry.</string>
     <string name="settings_apple_runtime_error_store">Apple Account sign-in did not complete. Check your account details and retry.</string>
     <string name="settings_apple_runtime_error_amp">Apple Music tokens are not ready. The encrypted store session is retained; use Check to retry later.</string>
