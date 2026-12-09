@@ -128,7 +128,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
     }
     fun decrypt(buffer: ByteBuffer, byteCount: Int, offsets: IntArray, sizes: IntArray,
         adamIds: Array<out String>, keyUris: Array<out String>, metadata: ByteArray,
-        authorizationAdamId: Long, download: Boolean, binding: HiroRuntimeBinding) {
+        authorizationAdamId: Long, download: Boolean, allowInlineCkc: Boolean, binding: HiroRuntimeBinding) {
         val samples = try { HiroSampleMetadataCodec.decode(metadata, sizes) } finally { metadata.fill(0) }
         try {
         HiroSampleMetadataCodec.validateSegment(buffer, byteCount, offsets, sizes, samples)
@@ -144,13 +144,16 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         val token = ensureTokens().tokens ?: throw HiroError("apple_amp_token_failed")
         HiroSubPlayback.renew(store, account, authorization)
         val contentKeys = offsets.indices.map { index ->
-            val adamId = adamIds[index].toLongOrNull() ?: throw HiroError("apple_fps_metadata_invalid")
-            if (adamId != 0L && adamId != authorizationAdamId) throw HiroError("apple_fps_metadata_invalid")
+            val requestedAdamId = adamIds[index].toLongOrNull() ?: throw HiroError("apple_fps_metadata_invalid")
+            // Hiro binds every CKC (including the generic prefetch URI) to the actual catalog asset ID.
+            val adamId = if (requestedAdamId == 0L) authorizationAdamId else requestedAdamId
+            if (adamId != authorizationAdamId) throw HiroError("apple_fps_metadata_invalid")
             val identity = KeyIdentity(authorizationKey, adamId, keyUris[index])
             keys[identity]?.takeIf { it.expiresAt == null || it.expiresAt > System.currentTimeMillis() } ?: run {
                 keys.remove(identity)?.clear()
                 HiroSpc.buildSpc(certificate.certificate(), keyUris[index], adamId).use { spc ->
-                    val bytes = HiroSubPlayback.acquireCkc(store, account, token, authorization, spc.bytes, keyUris[index], adamId)
+                    val bytes = HiroSubPlayback.acquireCkc(store, account, token, authorization, spc.bytes,
+                        keyUris[index], adamId, allowInlineCkc)
                     try {
                         HiroCkc.parseCkc(bytes).use { message ->
                             HiroCkc.unwrapCkc(message, spc.materials).also { key ->

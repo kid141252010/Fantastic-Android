@@ -84,7 +84,9 @@ internal data class AppleMediaPlaylist(
     val durationMs: Long,
     val totalBytes: Long,
     val sourceText: String?,
-)
+) {
+    val hasSingleKeyUri: Boolean = segments.asSequence().mapNotNull { it.keyUri }.distinct().take(2).count() == 1
+}
 
 internal data class AppleEncryptedSample(
     val start: Int,
@@ -815,7 +817,8 @@ internal class AppleNativeDecrypt(
                         IntArray(samples.size) { samples[it].end - samples[it].start },
                         Array(samples.size) { adam }, Array(samples.size) { uri },
                         samples.mapIndexed { sampleIndex, sample -> HiroSampleMetadata(sampleIndex, sample.iv,
-                            sample.cryptBlocks, sample.skipBlocks, sample.subsamples) }, track.media.adamId, preparationDownload, deviceSession)
+                            sample.cryptBlocks, sample.skipBlocks, sample.subsamples) }, track.media.adamId,
+                        preparationDownload, track.media.hasSingleKeyUri, deviceSession)
                 }
             } catch (error: Exception) {
                 if (error !is CancellationException) {

@@ -139,11 +139,11 @@ internal object HiroSubPlayback {
         }
     }
 
-    fun acquireCkc(client: HiroStoreClient, session: HiroStoreSession, tokens: HiroTokenState, authorization: HiroAuthorization, spc: ByteArray, keyUri: String, adamId: Long): ByteArray =
+    fun acquireCkc(client: HiroStoreClient, session: HiroStoreSession, tokens: HiroTokenState, authorization: HiroAuthorization, spc: ByteArray, keyUri: String, adamId: Long, allowInlineCkc: Boolean): ByteArray =
         protocol("apple_fps_failed") {
             if (adamId != authorization.adamId && adamId != 0L || spc.isEmpty() || spc.size > 1_048_576 || !keyUri.startsWith("skd://") || keyUri.length > 16_384 || tokens.musicUserToken.isEmpty()) throw HiroError("apple_fps_failed")
             renew(client, session, authorization)
-            if (adamId == authorization.adamId) authorization.inlineCkc?.let { return@protocol it.copyOf() }
+            if (allowInlineCkc && authorization.download && adamId == authorization.adamId) authorization.inlineCkc?.let { return@protocol it.copyOf() }
             // This is Hiro's store FPS request, not the main-process Widevine/catalog transport.
             val body = JSONObject().put("guid", session.guid).put("offline", "true").put("adamId", adamId.toString())
                 .put("spc", HiroCrypto.b64(spc)).put("keyUri", keyUri).toString().toByteArray(Charsets.UTF_8)

@@ -34,6 +34,10 @@ internal class HiroFpsCertificate(context: Context, private val http: HiroHttp) 
                 }
                 normalize(out.toByteArray()).also { selectLeaf(it) }
             }
+        } catch (failure: HiroError) {
+            if (failure.diagnostic !in setOf("apple_fps_certificate_invalid", "apple_fps_certificate_key_mismatch")) throw failure
+            cache.delete()
+            null
         } catch (_: IOException) {
             cache.delete()
             null

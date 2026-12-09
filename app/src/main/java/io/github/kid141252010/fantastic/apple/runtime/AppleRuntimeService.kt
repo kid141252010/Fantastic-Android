@@ -245,7 +245,7 @@ class AppleRuntimeService : Service() {
         }
         override fun decrypt(memory: ParcelFileDescriptor?, byteCount: Int, offsets: IntArray?, sizes: IntArray?,
             adamIds: Array<out String>?, keyUris: Array<out String>?, sampleMetadata: ByteArray?, authorizationAdamId: String?, download: Boolean,
-            expectedEpoch: Long, expectedGeneration: Long, accountKey: String?) {
+            allowInlineCkc: Boolean, expectedEpoch: Long, expectedGeneration: Long, accountKey: String?) {
             checkCaller(); requireNotNull(memory)
             memory.use {
                 require(byteCount in 1..64 * 1024 * 1024 && offsets != null && sizes != null && adamIds != null && keyUris != null && sampleMetadata != null)
@@ -264,7 +264,8 @@ class AppleRuntimeService : Service() {
                         val mapped = file.channel.map(FileChannel.MapMode.READ_WRITE, 0L, byteCount.toLong())
                         try {
                             runtime.decrypt(mapped, byteCount, offsets, sizes, adamIds, keyUris, sampleMetadata,
-                                ownerAdam, download, binding(expectedEpoch, expectedGeneration, accountKey))
+                                ownerAdam, download, allowInlineCkc,
+                                binding(expectedEpoch, expectedGeneration, accountKey))
                         } finally {
                             // Run Android's registered cleaner, not a second raw munmap.
                             if (Build.VERSION.SDK_INT >= 27) SharedMemory.unmap(mapped)

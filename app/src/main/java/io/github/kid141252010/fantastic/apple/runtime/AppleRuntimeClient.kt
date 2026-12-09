@@ -557,7 +557,8 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
 
     suspend fun decryptSamples(bytes: ByteArray, offsets: IntArray, sizes: IntArray,
         adamIds: Array<String>, keyUris: Array<String>, metadata: List<HiroSampleMetadata>,
-        authorizationAdamId: String, download: Boolean, session: AppleDeviceSession): ByteArray = withRemote { link ->
+        authorizationAdamId: String, download: Boolean, allowInlineCkc: Boolean,
+        session: AppleDeviceSession): ByteArray = withRemote { link ->
         require(bytes.isNotEmpty() && offsets.isNotEmpty() && offsets.size == sizes.size &&
             offsets.size == adamIds.size && offsets.size == keyUris.size)
         val sampleMetadata = HiroSampleMetadataCodec.encode(metadata, sizes)
@@ -570,7 +571,8 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                     mapped.put(bytes)
                     checkSession(link, session)
                     link.api.decrypt(memory, bytes.size, offsets, sizes, adamIds, keyUris,
-                        sampleMetadata, authorizationAdamId, download, session.epoch, session.generation, session.accountKey)
+                        sampleMetadata, authorizationAdamId, download, allowInlineCkc,
+                        session.epoch, session.generation, session.accountKey)
                     currentCoroutineContext().ensureActive()
                     checkSession(link, session)
                     mapped.position(0)
