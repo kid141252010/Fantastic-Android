@@ -110,5 +110,7 @@
     <string name="home_apple_token_missing">Apple Music 帳號權杖尚未就緒，請在設定中重新登入。</string>
     <string name="home_apple_failed_http">Apple Music 推薦載入失敗（HTTP %1$d）。</string>
     <string name="home_apple_failed">Apple Music 推薦暫時無法載入。</string>
-    <string name="home_apple_empty">此帳號暫時沒有 Apple Music 推薦。</string>
+    <string name="home_apple_empty">Apple Music 暫無推薦內容。</string>
+    <string name="home_qq_recommended">QQ 音樂為你推薦</string>
+    <string name="home_netease_recommended">網易雲音樂為你推薦</string>
 </resources>

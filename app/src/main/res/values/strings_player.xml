@@ -110,5 +110,7 @@
     <string name="home_apple_token_missing">Apple Music 账号令牌未就绪，请在设置中重新登录。</string>
     <string name="home_apple_failed_http">Apple Music 推荐加载失败（HTTP %1$d）。</string>
     <string name="home_apple_failed">Apple Music 推荐暂时无法加载。</string>
-    <string name="home_apple_empty">该账号暂时没有 Apple Music 推荐。</string>
+    <string name="home_apple_empty">Apple Music 暂无推荐内容。</string>
+    <string name="home_qq_recommended">QQ 音乐为你推荐</string>
+    <string name="home_netease_recommended">网易云音乐为你推荐</string>
 </resources>
