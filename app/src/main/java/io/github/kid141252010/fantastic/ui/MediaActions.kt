@@ -306,6 +306,11 @@ internal fun MediaActionContent(
                 }
             }))
     }
+    if (hit.kind == "song") {
+        val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
+            ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
+        OnlineLibrarySongActions(app, cloudTrack)
+    }
     if (playable && hit.kind != "music-video") {
         val single = if (hit.kind == "song") tracks.singleOrNull() else null
         val download = single?.let { track ->

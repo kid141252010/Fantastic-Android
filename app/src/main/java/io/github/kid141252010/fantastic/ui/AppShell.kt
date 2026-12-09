@@ -145,7 +145,7 @@ fun AppShell(app: FantasticApp) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val librarySnapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val libraryAlbumEntries = remember(librarySnapshot.items) { libraryAlbums(librarySnapshot.items) }
     var librarySearchAlbum by remember { mutableStateOf<CatalogHit?>(null) }
     var catalog by remember { mutableStateOf<CatalogHit?>(null) }

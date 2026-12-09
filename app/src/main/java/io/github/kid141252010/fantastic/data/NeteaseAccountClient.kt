@@ -58,8 +58,9 @@ import kotlin.coroutines.resumeWithException
  * Membership and audio use the mobile EAPI contract without a device-attestation SDK.
  * Membership comes from account package codes and expiry, never profile or song flags.
  */
-internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebAccountClient {
+internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebAccountClient, ProviderOnlineLibraryAdapter {
     override val provider = MusicProvider.Netease
+    override val source = Source.Netease
 
     // A separate client prevents ambient service cookies, interceptors, redirects or public caching.
     private val client = OkHttpClient.Builder()
@@ -76,6 +77,354 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private val loginMutex = Mutex()
     private val loginStateLock = Any()
     private var pendingWebLogin: PendingWebLogin? = null
+
+    override fun currentAccount(): OnlineAccountKey? {
+        val generation = store.generation(provider)
+        val session = store.session(provider) ?: return null
+        if (generation != store.generation(provider) || store.session(provider)?.sessionId != session.sessionId) return null
+        return OnlineAccountKey(source, session.accountId, generation, sessionId = session.sessionId)
+    }
+
+    private fun ensureOnlineAccount(key: OnlineAccountKey) {
+        if (key != currentAccount()) throw IOException("NetEase online library account changed")
+    }
+
+    private suspend fun onlineAccount(key: OnlineAccountKey): Account {
+        ensureOnlineAccount(key)
+        val account = authenticatedAccount(validId(key.accountId))
+        ensureOnlineAccount(key)
+        ensureAccount(account)
+        return account
+    }
+
+    override suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult = withContext(Dispatchers.IO) {
+        require(policy.enabled) { "NetEase online sync is disabled" }
+        val account = onlineAccount(policy.account)
+        val scope = policy.scope
+        val selected = scope.ids.map(::validId).toHashSet()
+        val resources = LinkedHashMap<String, OnlineLibraryResource>()
+        val occurrences = ArrayList<OnlinePlaylistOccurrence>()
+        val now = System.currentTimeMillis()
+        fun add(resource: OnlineLibraryResource) {
+            val previous = resources[resource.key]
+            resources[resource.key] = if (previous == null) resource else resource.copy(
+                favorite = previous.favorite || resource.favorite,
+                libraryMember = previous.libraryMember || resource.libraryMember,
+            )
+            if (resources.size > MAX_LIBRARY_RESOURCES) incompleteLibrary()
+        }
+        fun accepts(track: Track, artists: List<String>): Boolean = when (scope.type) {
+            OnlineSyncScopeType.Artists -> selected.isEmpty() || artists.any { it in selected }
+            OnlineSyncScopeType.Albums -> selected.isEmpty() || track.albumId in selected
+            OnlineSyncScopeType.Songs -> selected.isEmpty() || track.id in selected
+            else -> true
+        }
+        fun addSong(song: JsonObject, favorite: Boolean = false, libraryMember: Boolean = false): Boolean {
+            val track = song.track(account.session.accountId)
+            val artists = song.arrayField("ar").map { it.objectValue() }
+            val artistIds = artists.mapNotNull { it.optionalId("id") }
+            if (!accepts(track, artistIds)) return false
+            add(OnlineLibraryResource(
+                kind = OnlineResourceKind.Song, remoteId = track.id, catalogId = track.id,
+                title = track.title, artist = track.artist, album = track.album,
+                artwork = track.artworkTemplate, durationMs = track.durationMs,
+                artistId = track.artistId, albumId = track.albumId,
+                artistIds = artistIds, artistNames = artists.map { it.requiredName("name") },
+                favorite = favorite, libraryMember = libraryMember, writeId = track.id, observedAtMs = now,
+            ))
+            for (artist in artists) artist.optionalId("id")?.let { id ->
+                add(OnlineLibraryResource(
+                    kind = OnlineResourceKind.Artist, remoteId = id, title = artist.requiredName("name"),
+                    observedAtMs = now,
+                ))
+            }
+            val album = song.objectField("al")
+            album.optionalId("id")?.let { id ->
+                add(OnlineLibraryResource(
+                    kind = OnlineResourceKind.Album, remoteId = id,
+                    title = album.requiredName("name"), artist = track.artist,
+                    artistId = track.artistId, artistIds = artistIds,
+                    artistNames = artists.map { it.requiredName("name") },
+                    artwork = artwork(album.optionalText("picUrl")), observedAtMs = now,
+                ))
+            }
+            return true
+        }
+
+        val playlists = userPlaylists(account)
+        val favoritePlaylist = favoritePlaylist(playlists, account.session.accountId)
+        val favoriteIds = favoriteIds(account)
+        if (favoritePlaylist.nonnegativeLong("trackCount") != favoriteIds.size.toLong()) incompleteLibrary()
+        val favorites = favoriteIds.toHashSet()
+        val artists = if (scope.type in setOf(OnlineSyncScopeType.All, OnlineSyncScopeType.Artists, OnlineSyncScopeType.Favorites)) {
+            libraryPages(account, ARTIST_SUBLIST_PATH, "data")
+        } else emptyList()
+        val albums = if (scope.type != OnlineSyncScopeType.Playlists) {
+            libraryPages(account, ALBUM_SUBLIST_PATH, "data")
+        } else emptyList()
+        for (artist in artists) {
+            val id = validId(artist.text("id"))
+            if (scope.type == OnlineSyncScopeType.Artists && selected.isNotEmpty() && id !in selected) continue
+            add(OnlineLibraryResource(
+                kind = OnlineResourceKind.Artist, remoteId = id, title = artist.requiredName("name"),
+                artwork = artwork(artist.optionalText("picUrl")), favorite = true,
+                libraryMember = true, observedAtMs = now,
+            ))
+        }
+        for (album in albums) {
+            val id = validId(album.text("id"))
+            if (scope.type == OnlineSyncScopeType.Albums && selected.isNotEmpty() && id !in selected) continue
+            val albumArtists = album.arrayField("artists").map { it.objectValue() }
+            val artistIds = albumArtists.mapNotNull { it.optionalId("id") }
+            add(OnlineLibraryResource(
+                kind = OnlineResourceKind.Album, remoteId = id, title = album.requiredName("name"),
+                artist = albumArtists.joinToString(" / ") { it.requiredName("name") },
+                artistId = artistIds.firstOrNull().orEmpty(), artistIds = artistIds,
+                artistNames = albumArtists.map { it.requiredName("name") },
+                artwork = artwork(album.optionalText("picUrl")), favorite = true,
+                libraryMember = true, observedAtMs = now,
+            ))
+            for (song in albumSongs(account, id)) {
+                val songId = validId(song.text("id"))
+                val isFavorite = songId in favorites
+                addSong(song, favorite = isFavorite, libraryMember = true)
+            }
+        }
+        for (playlist in playlists) {
+            val id = validId(playlist.text("id"))
+            val favorite = id == favoritePlaylist.text("id")
+            add(playlistResource(playlist, favorite, now))
+            val loadSongs = when (scope.type) {
+                OnlineSyncScopeType.All, OnlineSyncScopeType.Artists, OnlineSyncScopeType.Albums, OnlineSyncScopeType.Songs -> true
+                OnlineSyncScopeType.Playlists -> selected.isEmpty() || id in selected
+                OnlineSyncScopeType.Favorites -> favorite
+            }
+            if (!loadSongs) continue
+            val detail = libraryPlaylist(account, id)
+            if (playlist.nonnegativeLong("trackCount") != detail.nonnegativeLong("trackCount")) incompleteLibrary()
+            val ids = playlistIds(detail)
+            if (favorite && (ids.size != favoriteIds.size || ids.toHashSet() != favorites)) incompleteLibrary()
+            val songs = songDetails(account, ids)
+            ids.forEachIndexed { position, songId ->
+                if (addSong(songs.getValue(songId), songId in favorites, songId in favorites)) {
+                    occurrences += OnlinePlaylistOccurrence(id, "position:$position", songId, position)
+                    if (occurrences.size > MAX_LIBRARY_OCCURRENCES) incompleteLibrary()
+                }
+            }
+        }
+        val librarySongs = when (scope.type) {
+            OnlineSyncScopeType.All, OnlineSyncScopeType.Artists, OnlineSyncScopeType.Albums, OnlineSyncScopeType.Favorites -> favoriteIds
+            OnlineSyncScopeType.Songs -> favoriteIds.filter { selected.isEmpty() || it in selected }
+            else -> emptyList()
+        }
+        val favoriteDetails = songDetails(account, librarySongs.distinct())
+        for ((id, song) in favoriteDetails) {
+            val favorite = id in favorites
+            addSong(song, favorite = favorite, libraryMember = favorite)
+        }
+        ensureOnlineAccount(policy.account)
+        ensureAccount(account)
+        OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
+    }
+
+    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = withContext(Dispatchers.IO) {
+        require(name.isNotBlank() && name == name.trim() && name.length <= MAX_PLAYLIST_NAME && name.none { it.code < 0x20 || it.code in 0x7f..0x9f }) {
+            "Invalid NetEase playlist name"
+        }
+        val bound = onlineAccount(account)
+        // A timeout is ambiguous. Neither transport nor this operation retries creation.
+        val created = accountRequest(bound, PLAYLIST_CREATE_PATH, buildJsonObject {
+            put("name", name); put("privacy", "0"); put("type", "NORMAL")
+        }, Mode.Weapi).objectField("playlist")
+        val id = validId(created.text("id"))
+        requirePlaylistOwner(created, account.accountId)
+        val listed = userPlaylists(bound).singleOrNull { it.text("id") == id } ?: incompleteLibrary()
+        requirePlaylistOwner(listed, account.accountId)
+        val detail = libraryPlaylist(bound, id)
+        requirePlaylistOwner(detail, account.accountId)
+        if (detail.requiredName("name") != name) protocolError()
+        ensureOnlineAccount(account)
+        playlistResource(detail, favorite = false, now = System.currentTimeMillis())
+    }
+
+    override suspend fun addTracks(
+        account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
+    ): OnlineWriteReceipt = withContext(Dispatchers.IO) {
+        require(target.kind != OnlineWriteTargetKind.Library) { "NetEase requires a favorites or playlist target" }
+        require(tracks.size <= MAX_ONLINE_WRITE_TRACKS) { "Too many NetEase write tracks" }
+        val ids = tracks.map { track ->
+            require(track.source == source && (track.providerAccountId == null || track.providerAccountId == account.accountId)) {
+                "NetEase write track belongs to another source or account"
+            }
+            validId(track.id)
+        }.distinct()
+        val bound = onlineAccount(account)
+        val playlists = userPlaylists(bound)
+        val targetId = when (target.kind) {
+            OnlineWriteTargetKind.Favorites -> {
+                require(target.playlistId.isEmpty()) { "Favorites do not accept a playlist override" }
+                validId(favoritePlaylist(playlists, account.accountId).text("id"))
+            }
+            OnlineWriteTargetKind.Playlist -> validId(target.playlistId)
+            OnlineWriteTargetKind.Library -> error("Unsupported NetEase write target")
+        }
+        val listed = playlists.singleOrNull { it.text("id") == targetId } ?: throw IOException("NetEase write target is not in this account")
+        requirePlaylistOwner(listed, account.accountId)
+        val before = libraryPlaylist(bound, targetId)
+        requirePlaylistOwner(before, account.accountId)
+        // Resolve numeric identity through authenticated detail, never from caller metadata.
+        songDetails(bound, ids)
+        val beforeIds = playlistIds(before)
+        val likedBefore = if (target.kind == OnlineWriteTargetKind.Favorites) favoriteIds(bound) else null
+        if (likedBefore != null && (beforeIds.size != likedBefore.size || beforeIds.toSet() != likedBefore.toSet())) incompleteLibrary()
+        val existing = (likedBefore ?: beforeIds).toHashSet()
+        val missing = ids.filterNot { it in existing }
+        if (target.kind == OnlineWriteTargetKind.Favorites) {
+            for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) for (id in batch) {
+                accountRequest(bound, LIKE_PATH, buildJsonObject {
+                    put("alg", "itembased"); put("trackId", id); put("like", true); put("time", "3")
+                }, Mode.Weapi)
+            }
+        } else {
+            for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
+                put("op", "add"); put("pid", targetId)
+                put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
+            }, Mode.Eapi)
+        }
+        val after = libraryPlaylist(bound, targetId)
+        requirePlaylistOwner(after, account.accountId)
+        val afterIds = playlistIds(after)
+        val likedAfter = if (target.kind == OnlineWriteTargetKind.Favorites) favoriteIds(bound) else null
+        if (likedAfter != null && (afterIds.size != likedAfter.size || afterIds.toSet() != likedAfter.toSet())) incompleteLibrary()
+        val present = afterIds.toHashSet()
+        if (likedAfter != null) present.retainAll(likedAfter.toHashSet())
+        ensureOnlineAccount(account)
+        OnlineWriteReceipt(ids.filter { it in present }, ids.filterNot { it in present })
+    }
+
+    private suspend fun userPlaylists(account: Account): List<JsonObject> =
+        libraryPages(account, USER_PLAYLIST_PATH, "playlist", buildJsonObject {
+            put("uid", account.session.accountId); put("includeVideo", true)
+        })
+
+    private suspend fun libraryPages(
+        account: Account, path: String, field: String, extra: JsonObject = JsonObject(emptyMap()),
+    ): List<JsonObject> {
+        val result = ArrayList<JsonObject>()
+        val seen = HashSet<String>()
+        var expectedTotal: Long? = null
+        for (page in 0 until MAX_LIBRARY_PAGES) {
+            val response = accountRequest(account, path, JsonObject(extra + buildJsonObject {
+                put("limit", LIBRARY_PAGE_SIZE); put("offset", result.size)
+                if (path != USER_PLAYLIST_PATH) put("total", true)
+            }), Mode.Weapi)
+            val items = response.arrayField(field).map { it.objectValue() }
+            if (items.size > LIBRARY_PAGE_SIZE) incompleteLibrary()
+            for (item in items) if (!seen.add(validId(item.text("id")))) incompleteLibrary()
+            result.addAll(items)
+            if (result.size > MAX_LIBRARY_RESOURCES) incompleteLibrary()
+            val total = when {
+                response["count"] != null -> response.nonnegativeLong("count")
+                else -> null
+            }
+            if (total != null) {
+                if (total > MAX_LIBRARY_RESOURCES || expectedTotal != null && expectedTotal != total) incompleteLibrary()
+                expectedTotal = total
+                if (result.size.toLong() > total) incompleteLibrary()
+            }
+            val more = when {
+                response["more"] != null -> response.libraryBoolean("more")
+                response["hasMore"] != null -> response.libraryBoolean("hasMore")
+                else -> null
+            }
+            if (more == false) {
+                if (expectedTotal != null && result.size.toLong() != expectedTotal) incompleteLibrary()
+                return result
+            }
+            if (more == null && expectedTotal != null && result.size.toLong() == expectedTotal) return result
+            if (more == null && expectedTotal == null || items.isEmpty()) incompleteLibrary()
+        }
+        incompleteLibrary()
+    }
+
+    private fun favoritePlaylist(playlists: List<JsonObject>, accountId: String): JsonObject =
+        playlists.singleOrNull {
+            it.optionalNonnegativeLong("specialType") == 5L && it.objectField("creator").text("userId") == accountId
+        } ?: throw IOException("NetEase favorites playlist identity is unavailable")
+
+    private suspend fun favoriteIds(account: Account): List<String> {
+        val response = accountRequest(account, FAVORITE_IDS_PATH, buildJsonObject { put("uid", account.session.accountId) }, Mode.Eapi)
+        val ids = response.arrayField("ids").map { value -> validId((value as? JsonPrimitive)?.content ?: protocolError()) }
+        if (ids.size > MAX_PLAYLIST_TRACKS || ids.size != ids.toHashSet().size) incompleteLibrary()
+        return ids
+    }
+
+    private suspend fun libraryPlaylist(account: Account, id: String): JsonObject {
+        val playlist = accountRequest(account, "/api/v6/playlist/detail", buildJsonObject {
+            put("id", validId(id)); put("n", MAX_PLAYLIST_TRACKS); put("s", 8)
+        }, Mode.Eapi).objectField("playlist")
+        if (validId(playlist.text("id")) != id) protocolError()
+        playlistIds(playlist)
+        return playlist
+    }
+
+    private fun playlistIds(playlist: JsonObject): List<String> {
+        val ids = playlist.arrayField("trackIds").map { validId(it.objectValue().text("id")) }
+        if (ids.size > MAX_PLAYLIST_TRACKS || playlist.nonnegativeLong("trackCount") != ids.size.toLong()) incompleteLibrary()
+        return ids
+    }
+
+    private suspend fun songDetails(account: Account, ids: List<String>): Map<String, JsonObject> {
+        val songs = LinkedHashMap<String, JsonObject>()
+        for (batch in ids.distinct().chunked(1000)) {
+            val requested = batch.toHashSet()
+            val response = accountRequest(account, "/api/v3/song/detail", buildJsonObject {
+                put("c", JsonArray(batch.map { buildJsonObject { put("id", validId(it).toLong()) } }).toString())
+            }, Mode.Weapi)
+            for (entry in response.arrayField("songs")) {
+                val song = entry.objectValue()
+                val id = validId(song.text("id"))
+                if (id !in requested || songs.put(id, song) != null) protocolError()
+                song.track(account.session.accountId)
+            }
+            if (batch.any { it !in songs }) incompleteLibrary()
+        }
+        return songs
+    }
+
+    private suspend fun albumSongs(account: Account, id: String): List<JsonObject> {
+        val response = accountRequest(account, "/api/v1/album/${validId(id)}", JsonObject(emptyMap()), Mode.Weapi)
+        val album = response.objectField("album")
+        if (validId(album.text("id")) != id) protocolError()
+        val songs = response.arrayField("songs").map { it.objectValue() }
+        if (songs.size > MAX_PLAYLIST_TRACKS || album.nonnegativeLong("size") != songs.size.toLong()) incompleteLibrary()
+        val seen = HashSet<String>()
+        for (song in songs) {
+            if (!seen.add(validId(song.text("id"))) || validId(song.objectField("al").text("id")) != id) protocolError()
+        }
+        return songs
+    }
+
+    private fun requirePlaylistOwner(playlist: JsonObject, accountId: String) {
+        if (validId(playlist.objectField("creator").text("userId")) != accountId) {
+            throw IOException("NetEase playlist is not owned by this account")
+        }
+        playlist.optionalId("userId")?.let { if (it != accountId) protocolError() }
+    }
+
+    private fun playlistResource(playlist: JsonObject, favorite: Boolean, now: Long): OnlineLibraryResource = OnlineLibraryResource(
+        kind = OnlineResourceKind.Playlist, remoteId = validId(playlist.text("id")),
+        title = playlist.requiredName("name"), artist = playlist.objectField("creator").optionalText("nickname").orEmpty(),
+        artwork = artwork(playlist.optionalText("coverImgUrl")), favorite = favorite, libraryMember = true, observedAtMs = now,
+    )
+
+    private fun JsonObject.libraryBoolean(name: String): Boolean = when ((this[name] as? JsonPrimitive)?.content) {
+        "true" -> true
+        "false" -> false
+        else -> protocolError()
+    }
+
+    private fun incompleteLibrary(): Nothing = throw IOException("NetEase online library response is incomplete or exceeds supported limits")
 
 
     override suspend fun beginWebLogin(mode: ProviderWebLoginMode): ProviderWebLoginChallenge = loginOperation("web_create") {
@@ -410,6 +759,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private fun storedAccount(expectedId: String? = null): Account {
+        val generation = store.generation(provider)
         val session = store.session(provider) ?: throw IOException("NetEase login is required")
         if (session.provider != provider || validId(session.accountId) != (expectedId ?: session.accountId)) {
             throw IOException("NetEase account does not match this request")
@@ -417,7 +767,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val encoded = session.credentials[COOKIE_KEY] ?: throw IOException("NetEase credentials are missing")
         val cookies = decodeCookies(encoded)
         requireAuthenticationCookie(cookies)
-        return Account(session, cookies)
+        return Account(session, cookies, generation).also(::ensureAccount)
     }
 
     private suspend fun mobileMembership(account: Account): Membership {
@@ -429,14 +779,15 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private suspend fun authenticatedAccount(expectedId: String? = null): Account {
         val account = storedAccount(expectedId)
-        val identity = validateIdentity(account.cookies)
+        val identity = validateIdentity(account.cookies, account)
         if (identity.id != account.session.accountId) throw IOException("NetEase session belongs to another account")
         ensureCurrent(account.session)
         return account
     }
 
-    private suspend fun validateIdentity(cookies: CookieBundle): Identity {
-        val response = request("/api/w/nuser/account/get", JsonObject(emptyMap()), cookies, Mode.Weapi).successful()
+    private suspend fun validateIdentity(cookies: CookieBundle, bound: Account? = null): Identity {
+        val response = if (bound == null) request("/api/w/nuser/account/get", JsonObject(emptyMap()), cookies, Mode.Weapi).successful()
+            else accountRequest(bound, "/api/w/nuser/account/get", JsonObject(emptyMap()), Mode.Weapi)
         val accountId = validId(response.objectField("account").text("id"))
         val profile = response.objectField("profile")
         if (validId(profile.text("userId")) != accountId) protocolError()
@@ -450,11 +801,19 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
+    private fun ensureAccount(account: Account) {
+        ensureCurrent(account.session)
+        if (store.generation(provider) != account.generation) throw IOException("NetEase account generation changed")
+    }
+
     private suspend fun accountRequest(account: Account, path: String, data: JsonObject, mode: Mode): JsonObject {
-        ensureCurrent(account.session)
-        val response = request(path, data, account.cookies, mode).successful()
-        ensureCurrent(account.session)
-        return response
+        currentCoroutineContext().ensureActive()
+        ensureAccount(account)
+        return try {
+            request(path, data, account.cookies, mode).also { ensureAccount(account) }.successful()
+        } finally {
+            ensureAccount(account)
+        }
     }
 
     private fun requireAuthenticationCookie(cookies: CookieBundle) {
@@ -539,8 +898,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     private suspend fun request(
         path: String, input: JsonObject, cookies: CookieBundle, mode: Mode,
     ): JsonObject {
-        // All callers use constants; reject arbitrary paths even if a future caller is added.
-        require(path in API_PATHS) { "Unsupported NetEase account endpoint" }
+        // Fixed endpoints are constants; album detail permits only its numeric ID route below.
+        require(path in API_PATHS || ALBUM_PATH_PATTERN.matches(path) && path.substringAfterLast('/').toLongOrNull() != null) {
+            "Unsupported NetEase account endpoint"
+        }
         val origin = if (mode == Mode.Weapi) WEB else EAPI
         val url = origin.newBuilder().encodedPath(path.replaceFirst("/api/", "/${mode.path}/")).build()
         val data = input.toMutableMap().apply { put("e_r", JsonPrimitive(mode == Mode.Eapi)) }
@@ -738,7 +1099,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private data class PendingWebLogin(val id: String, val initialGeneration: Long)
-    private data class Account(val session: ProviderAccountSession, val cookies: CookieBundle)
+    private data class Account(val session: ProviderAccountSession, val cookies: CookieBundle, val generation: Long)
     private data class Identity(val id: String, val name: String)
     private data class Membership(val state: MembershipState, val expiresAtMs: Long?)
     private data class StoredCookie(val origin: HttpUrl, val cookie: Cookie)
@@ -818,6 +1179,21 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val COOKIE_KEY = "cookieJar"
         const val VIP_PATH = "/api/music-vip-membership/client/vip/info"
         const val AUDIO_PATH = "/api/song/enhance/player/url/v1"
+        const val USER_PLAYLIST_PATH = "/api/user/playlist"
+        const val FAVORITE_IDS_PATH = "/api/song/like/get"
+        const val ARTIST_SUBLIST_PATH = "/api/artist/sublist"
+        const val ALBUM_SUBLIST_PATH = "/api/album/sublist"
+        const val PLAYLIST_CREATE_PATH = "/api/playlist/create"
+        const val PLAYLIST_ADD_PATH = "/api/playlist/manipulate/tracks"
+        const val LIKE_PATH = "/api/radio/like"
+        val ALBUM_PATH_PATTERN = Regex("^/api/v1/album/[1-9][0-9]{0,18}$")
+        const val LIBRARY_PAGE_SIZE = 100
+        const val MAX_LIBRARY_PAGES = 1000
+        const val MAX_LIBRARY_RESOURCES = 100000
+        const val MAX_LIBRARY_OCCURRENCES = 200000
+        const val LIBRARY_WRITE_BATCH = 100
+        const val MAX_PLAYLIST_NAME = 40
+        const val MAX_ONLINE_WRITE_TRACKS = 100
         val AUDIO_QUALITIES = setOf("standard", "higher", "exhigh", "lossless", "hires")
         const val MAX_COOKIES = 128
         const val MAX_COOKIE_BYTES = 128 * 1024
@@ -836,6 +1212,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
+            USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
+            PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH, LIKE_PATH,
         )
         val RSA_KEY = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.decode(

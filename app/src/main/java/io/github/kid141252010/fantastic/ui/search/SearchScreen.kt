@@ -155,7 +155,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     val accountRegion = rememberAppleAccountRegion(app, appleAccount, active && appleSearchActive)
     val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
     var regionPickerOpen by remember { mutableStateOf(false) }
-    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val librarySnapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val requestStorefront = if (source == Source.Apple) regionOverride ?: accountRegion.country.orEmpty() else ""
     val appleSearchBlocked = appleSearchActive && (requestStorefront.isEmpty() ||
         appleAccount.login != AppleLoginState.SignedIn || appleAccount.availability != AppleRuntimeAvailability.Ready)
