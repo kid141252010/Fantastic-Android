@@ -309,7 +309,8 @@ class LyricsController(
             is IOException -> 4
             else -> 5
         }
-        recordSourceDiagnostic("source=$sourceCode result=${if (http in 400..499) 5 else result} http=$http failure=$failure")
+        val appleCode = (error as? AppleCatalogHttpException)?.appleErrorCode ?: 0
+        recordSourceDiagnostic("source=$sourceCode result=${if (http in 400..499) 5 else result} http=$http apple=$appleCode failure=$failure")
     }
 
     private fun lyricSourceCode(source: String): Int = when (source) {

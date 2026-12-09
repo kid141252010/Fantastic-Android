@@ -43,6 +43,9 @@ internal object AppleCatalogRequests {
 
     /** Keys and comma-separated values are scoped to the actual endpoint, including next URLs. */
     private fun queryPolicy(route: String): Map<String, String> {
+        if (appleCatalogLyricsEndpoint(route)) {
+            return mapOf("l[lyrics]" to "", "l[script]" to "", "extend" to "ttmlLocalizations")
+        }
         if (appleCatalogWebEndpoint(route) && route.startsWith("/v1/catalog/")) {
             return curatorQueryPolicy(route) + mapOf("platform" to "web")
         }
@@ -93,7 +96,6 @@ internal object AppleCatalogRequests {
                     else -> entityParams(type)
                 }
                 when {
-                    parts.size == 7 && type == Entity.Song && parts[6] == "syllable-lyrics" -> mapOf("l" to "")
                     parts.size == 5 -> defaults + mapOf("ids" to "", "l" to "")
                     parts.size == 6 -> defaults + ("l" to "")
                     else -> {
@@ -148,7 +150,7 @@ internal object AppleCatalogRequests {
             key == "limit" || key.startsWith("limit[") -> value.toIntOrNull()?.takeIf { it > 0 }
                 ?.coerceAtMost(SEARCH_LIMIT)?.toString()
             key == "offset" -> value.toLongOrNull()?.takeIf { it >= 0 }?.toString()
-            key == "l" -> value.takeIf(::isValidAppleLyricsTag)
+            key == "l" || key == "l[lyrics]" || key == "l[script]" -> value.takeIf(::isValidAppleLyricsTag)
             key == "genre" -> value.takeIf { it.all { char -> char in '0'..'9' } }
             key == "ids" || key.startsWith("ids[") -> value.takeIf { ids -> ids.split(',').all { id ->
                 id.isNotEmpty() && !id.contains("..") && id.all { it.isLetterOrDigit() && it.code < 128 || it in "-_." }
