@@ -5,13 +5,11 @@ import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
 import androidx.compose.foundation.layout.width
 import io.github.kid141252010.fantastic.data.fillRelationCountriesFrom
-import io.github.kid141252010.fantastic.playback.mediaId
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
-import io.github.kid141252010.fantastic.playback.DownloadStatus
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -191,7 +189,6 @@ internal fun LibraryHome(
     notice: (@Composable () -> Unit)?,
     actions: @Composable RowScope.() -> Unit,
     showLibrarySources: Boolean,
-    downloadedByMediaId: Map<String, DownloadStatus>,
 ) {
     val showVideos = remember(snapshot.items) { snapshot.items.any { it.hit.kind == "music-video" } }
     val categories = remember(showVideos) {
@@ -203,34 +200,6 @@ internal fun LibraryHome(
             snapshot.items.forEach { if (it.hit.kind == "playlist") add(RecentCollection.Catalog(it)) }
             snapshot.playlists.forEach { add(RecentCollection.Local(it)) }
         }.sortedByDescending { it.time }
-    }
-    val downloadedCounts = remember(downloadedByMediaId, snapshot.items) {
-        val counts = HashMap<LibraryKey, Pair<Int, Int>>()
-        for (entry in snapshot.items) {
-            if (entry.hit.kind != "song") continue
-            val track = entry.hit.track ?: continue
-            if (track.albumId.isBlank() || track.albumId == "0") continue
-            val key = LibraryKey(track.source, "album", track.albumId)
-            val previous = counts[key] ?: (0 to 0)
-            counts[key] = (previous.first + 1) to (previous.second +
-                if (downloadedByMediaId[track.mediaId] == DownloadStatus.Ready) 1 else 0)
-        }
-        counts
-    }
-    fun collectionStatus(entry: LibraryEntry): DownloadStatus? = when (entry.hit.kind) {
-        "song" -> entry.hit.track?.mediaId?.let(downloadedByMediaId::get)
-        "album" -> downloadedCounts[entry.key]?.let { (savedCount, readyCount) -> when {
-            readyCount == 0 -> null
-            readyCount == savedCount -> DownloadStatus.Ready
-            else -> DownloadStatus.Downloading
-        } }
-        else -> null
-    }
-    val statusByRecentKey = remember(recent, downloadedByMediaId, downloadedCounts) {
-        recent.associate { item ->
-            (item as? RecentCollection.Catalog)?.let { it.key to collectionStatus(it.entry) }
-                ?: (item.key to null)
-        }
     }
     val gridState = rememberLazyGridState()
     val floatingActions by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex > 0 } }
@@ -261,8 +230,7 @@ internal fun LibraryHome(
             }
             items(recent, key = { it.key }) { collection ->
                 when (collection) {
-                    is RecentCollection.Catalog -> CatalogCoverCard(collection.entry, onCatalog, onCatalogOptions,
-                        showLibrarySources, statusByRecentKey[collection.key])
+                    is RecentCollection.Catalog -> CatalogCoverCard(collection.entry, onCatalog, onCatalogOptions, showLibrarySources)
                     is RecentCollection.Local -> {
                         val playlist = collection.playlist
                         LibraryCoverCard(playlist.name, playlist.caption(), playlist.coverUrl(), Icons.AutoMirrored.Rounded.QueueMusic) {
@@ -348,13 +316,11 @@ private fun CatalogCoverCard(
     onCatalog: (CatalogHit) -> Unit,
     onOptions: (LibraryEntry) -> Unit,
     showLibrarySources: Boolean,
-    downloadStatus: DownloadStatus? = null,
 ) {
     val hit = entry.hit
     val icon = if (hit.kind == "album") Icons.Rounded.Album else Icons.AutoMirrored.Rounded.QueueMusic
     val subtitle = hit.source.librarySubtitle(hit.subtitle, showLibrarySources)
-    LibraryCoverCard(hit.title, subtitle, hit.artwork, icon, onOptions = { onOptions(entry) },
-        status = downloadStatus) { onCatalog(hit) }
+    LibraryCoverCard(hit.title, subtitle, hit.artwork, icon, onOptions = { onOptions(entry) }) { onCatalog(hit) }
 }
 
 @Composable
@@ -365,20 +331,10 @@ internal fun LibraryCoverCard(
     icon: ImageVector,
     onOptions: (() -> Unit)? = null,
     artworkShape: Shape = RoundedCornerShape(5.dp),
-    status: DownloadStatus? = null,
     onClick: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Box {
-            Md3MediaArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f), shape = artworkShape, icon = icon)
-            when (status) {
-                DownloadStatus.Ready -> Icon(Icons.Rounded.Download, DownloadStatus.Ready.label,
-                    Modifier.align(Alignment.BottomEnd).padding(8.dp), tint = amLabelColor())
-                DownloadStatus.Queued, DownloadStatus.Downloading -> Icon(Icons.Rounded.Download,
-                    status.label, Modifier.align(Alignment.BottomEnd).padding(8.dp), tint = amSecondaryLabelColor())
-                else -> Unit
-            }
-        }
+        Md3MediaArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f), shape = artworkShape, icon = icon)
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = if (onOptions == null) 12.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
