@@ -100,6 +100,8 @@ internal object HiroProvisioning {
                 "apple_http_dns_failed" -> HiroProvisionReason.Dns
                 "apple_http_tls_failed" -> HiroProvisionReason.Tls
                 "apple_http_timeout" -> HiroProvisionReason.Timeout
+                "apple_http_connection_failed" -> HiroProvisionReason.Connection
+                "apple_http_protocol_failed" -> HiroProvisionReason.Protocol
                 "apple_http_failed" -> HiroProvisionReason.Network
                 "apple_plist_invalid" -> HiroProvisionReason.Decode
                 else -> if (step == HiroProvisionStep.Endpoints) HiroProvisionReason.Endpoint else HiroProvisionReason.Data

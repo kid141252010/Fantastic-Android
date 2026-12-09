@@ -8,7 +8,7 @@ internal enum class HiroProvisionStep(val wire: Int) {
 }
 
 internal enum class HiroProvisionReason(val wire: Int) {
-    Network(1), Dns(2), Tls(3), Timeout(4), Http(5), Decode(6), Endpoint(7), Rejected(8), Data(9), Local(10),
+    Network(1), Dns(2), Tls(3), Timeout(4), Http(5), Decode(6), Endpoint(7), Rejected(8), Data(9), Local(10), Connection(11), Protocol(12),
 }
 
 internal data class HiroProvisionDiagnostic(
@@ -19,7 +19,7 @@ internal data class HiroProvisionDiagnostic(
     fun wire(): String = "apple_provision_${step.wire}_${reason.wire}_$code"
 
     companion object {
-        private val pattern = Regex("apple_provision_([1-7])_([1-9]|10)_(-?[0-9]{1,10})")
+        private val pattern = Regex("apple_provision_([1-7])_([1-9]|1[0-2])_(-?[0-9]{1,10})")
 
         fun parse(value: String): HiroProvisionDiagnostic? {
             val match = pattern.matchEntire(value) ?: return null

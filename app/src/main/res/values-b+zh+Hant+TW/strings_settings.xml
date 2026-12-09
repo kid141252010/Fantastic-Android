@@ -281,11 +281,11 @@
     <string name="settings_apple_runtime_provision_finish">提交裝置註冊資料</string>
     <string name="settings_apple_runtime_provision_verify">驗證裝置註冊回應</string>
     <string name="settings_apple_runtime_provision_network">連線失敗。請檢查網路與代理規則；不需修改系統裝置設定</string>
+    <string name="settings_apple_runtime_provision_connection">網路連線未能建立或中途遭到中斷，尚未取得 Apple 狀態碼。請檢查 VPN、代理與網路路由後重試</string>
+    <string name="settings_apple_runtime_provision_protocol">網路協定連線異常，尚未取得 Apple 狀態碼。請檢查 VPN、代理與網路路由後重試</string>
     <string name="settings_apple_runtime_provision_tls">安全連線失敗。請檢查系統日期與憑證環境，不要關閉憑證驗證</string>
     <string name="settings_apple_runtime_provision_http">Apple 服務未回傳成功狀態。請複製診斷，稍後重試；不需修改密碼</string>
     <string name="settings_apple_runtime_provision_rejected">Apple 拒絕裝置註冊。請複製數字診斷，不要反覆提交或清除資料庫</string>
-    <string name="settings_apple_runtime_provision_data">佈建資料解析或驗證未通過。請複製診斷回報；不需在系統設定中操作</string>
-    <string name="settings_apple_runtime_provision_copy">複製裝置佈建診斷</string>
     <string name="settings_apple_runtime_error_sap">無法建立 Apple 安全工作階段，請檢查連線後重試。</string>
     <string name="settings_apple_runtime_error_store">Apple 帳號登入未完成，請確認帳號資訊後重試。</string>
     <string name="settings_apple_runtime_error_amp">Apple 音樂權杖暫未就緒。已保留加密登入工作階段，可稍後點檢查重試。</string>

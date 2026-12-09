@@ -93,6 +93,9 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
                 call.isCanceled() || generation != cancellation.get() -> "apple_login_cancelled"
                 failure is java.net.UnknownHostException -> "apple_http_dns_failed"
                 failure is javax.net.ssl.SSLException -> "apple_http_tls_failed"
+                failure is java.net.SocketTimeoutException -> "apple_http_timeout"
+                failure is java.net.ConnectException || failure is java.net.SocketException -> "apple_http_connection_failed"
+                failure is java.net.ProtocolException -> "apple_http_protocol_failed"
                 failure is java.io.InterruptedIOException -> "apple_http_timeout"
                 else -> "apple_http_failed"
             }

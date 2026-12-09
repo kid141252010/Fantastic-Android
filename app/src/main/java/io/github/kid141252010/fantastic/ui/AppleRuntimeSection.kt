@@ -300,6 +300,8 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
         }
         val reason = when (detail.reason) {
             HiroProvisionReason.Network, HiroProvisionReason.Dns, HiroProvisionReason.Timeout -> R.string.settings_apple_runtime_provision_network
+            HiroProvisionReason.Connection -> R.string.settings_apple_runtime_provision_connection
+            HiroProvisionReason.Protocol -> R.string.settings_apple_runtime_provision_protocol
             HiroProvisionReason.Tls -> R.string.settings_apple_runtime_provision_tls
             HiroProvisionReason.Http -> R.string.settings_apple_runtime_provision_http
             HiroProvisionReason.Rejected -> R.string.settings_apple_runtime_provision_rejected
