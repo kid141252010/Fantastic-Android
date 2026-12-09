@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.apple.runtime
 
 import org.json.JSONObject
+import io.github.kid141252010.fantastic.apple.hiro.HiroProvisionDiagnostic
 
 internal enum class AppleRuntimeAvailability(val wire: Int) {
     Unsupported(0),
@@ -143,6 +144,8 @@ internal class AppleRuntimeChallenge private constructor(
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
+    "hiro_provision_step" -> value in 1..7
+    "hiro_provision_http" -> value in 100..599
     else -> false
 }
 
@@ -160,7 +163,7 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
 internal fun isAppleLoginDiagnostic(value: String): Boolean =
-    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
+    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value) || HiroProvisionDiagnostic.parse(value) != null
 
 /** Non-secret identity retained for one authenticated runtime session. */
 internal class AppleDeviceSession internal constructor(

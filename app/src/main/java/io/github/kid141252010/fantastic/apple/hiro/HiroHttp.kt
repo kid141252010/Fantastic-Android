@@ -88,8 +88,15 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
             }
         } catch (failure: HiroError) {
             throw failure
-        } catch (_: IOException) {
-            throw HiroError(if (call.isCanceled() || generation != cancellation.get()) "apple_login_cancelled" else "apple_http_failed")
+        } catch (failure: IOException) {
+            val diagnostic = when {
+                call.isCanceled() || generation != cancellation.get() -> "apple_login_cancelled"
+                failure is java.net.UnknownHostException -> "apple_http_dns_failed"
+                failure is javax.net.ssl.SSLException -> "apple_http_tls_failed"
+                failure is java.io.InterruptedIOException -> "apple_http_timeout"
+                else -> "apple_http_failed"
+            }
+            throw HiroError(diagnostic)
         } finally {
             calls.remove(call)
         }

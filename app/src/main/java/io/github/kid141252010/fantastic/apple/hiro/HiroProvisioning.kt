@@ -36,7 +36,21 @@ internal fun hiroDocument(value: Any?, diagnostic: String): Map<String, Any?> {
 internal object HiroProvisioning {
     private const val DIAG = "apple_profile_provision_failed"
     const val STORE_USER_AGENT = "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
-    fun provisionStore(http: HiroHttp, identity: HiroIdentity): HiroDeviceProfile {
+    fun provisionStore(http: HiroHttp, identity: HiroIdentity, progress: (String, Int) -> Unit): HiroDeviceProfile {
+        var step = HiroProvisionStep.Bag
+        fun enter(next: HiroProvisionStep) {
+            step = next
+            progress("hiro_provision_step", next.wire)
+        }
+        fun fail(reason: HiroProvisionReason, code: Int = 0): Nothing =
+            throw HiroError(HiroProvisionDiagnostic(step, reason, code).wire(),
+                if (reason == HiroProvisionReason.Http) code else 0)
+        fun checkStatus(document: Map<String, Any?>) {
+            val status = document["Status"] as? Map<*, *> ?: return
+            val code = status["ec"] ?: return
+            if (code !is Number || code.toLong() !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) fail(HiroProvisionReason.Data)
+            if (code.toLong() != 0L) fail(HiroProvisionReason.Rejected, code.toInt())
+        }
         try {
             val adiHeaders = mapOf("User-Agent" to STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist","Accept-Language" to "en-US")
             val control = mapOf("User-Agent" to "akd/1.0","Content-Type" to "application/x-www-form-urlencoded",
@@ -44,35 +58,55 @@ internal object HiroProvisioning {
                 "X-Apple-Client-App-Name" to "akd","X-Apple-I-Client-Time" to DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC).format(Instant.now()),
                 "X-Apple-I-TimeZone" to "UTC","X-Apple-Locale" to "en_US",
                 "X-MMe-Client-Info" to "<MacBookPro18,3> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
-            fun request(url:String, headers:Map<String,String>, body:ByteArray=byteArrayOf(), method:String="GET"): Map<String,Any?> {
-                val response=http.request(hiroAppleUrl(url,DIAG),body,headers,method,maxBytes=1_048_576)
-                hiroCheck(response.status == 200,DIAG)
-                return HiroPlist.decode(response.body)
-            }
-            val bag=request("https://init.itunes.apple.com/bag.xml?ix=6",adiHeaders)
-            val lookup=request("https://gsa.apple.com/grandslam/GsService2/lookup",control)
-            val urls=hiroDocument(lookup["urls"],DIAG)
-            val startUrl=hiroAppleUrl(urls["midStartProvisioning"],DIAG)
-            val finishUrl=hiroAppleUrl(bag["amd-finish-provisioning"],DIAG)
-            val started=hiroDocument(request(startUrl,control,HiroPlist.encode(mapOf("Header" to emptyMap<String,Any?>(),"Request" to emptyMap<String,Any?>())),"POST")["Response"],DIAG)
-            val status=started["Status"] as? Map<*,*>
-            val errorCode=status?.get("ec") ?: 0
-            hiroCheck(errorCode is Number && errorCode.toLong()==0L,DIAG)
-            val exchange=HiroStoreProvisionExchange(hiroBinary(started,"spim",DIAG),identity.hardwareHash)
-            try {
-                val finished=request(finishUrl,adiHeaders,HiroPlist.encode(mapOf("clientData" to HiroCrypto.b64(exchange.packet),"guid" to identity.storeGuid)),"POST")
-                val trust=hiroBinary(finished,"transportKey",DIAG)
+            fun request(url: String, headers: Map<String, String>, body: ByteArray = byteArrayOf(), method: String = "GET"): Map<String, Any?> {
+                val response = http.request(hiroAppleUrl(url, DIAG), body, headers, method, maxBytes = 1_048_576)
                 try {
-                    hiroCheck(trust.size == 16,DIAG)
-                    val state=exchange.finish(hiroBinary(finished,"settingInfo",DIAG),trust)
-                    return HiroDeviceProfile(identity.androidId,identity.wrapperGuid,state,storeGuid=identity.storeGuid,deviceId=identity.deviceId)
+                    progress("hiro_provision_http", response.status)
+                    if (response.status != 200) fail(HiroProvisionReason.Http, response.status)
+                    return HiroPlist.decode(response.body)
+                } finally { response.body.fill(0) }
+            }
+            enter(HiroProvisionStep.Bag)
+            val bag = request("https://init.itunes.apple.com/bag.xml?ix=6", adiHeaders)
+            enter(HiroProvisionStep.Lookup)
+            val lookup = request("https://gsa.apple.com/grandslam/GsService2/lookup", control)
+            enter(HiroProvisionStep.Endpoints)
+            val urls = hiroDocument(lookup["urls"], DIAG)
+            val startUrl = hiroAppleUrl(urls["midStartProvisioning"], DIAG)
+            val finishUrl = hiroAppleUrl(bag["amd-finish-provisioning"], DIAG)
+            enter(HiroProvisionStep.Start)
+            val started = hiroDocument(request(startUrl, control,
+                HiroPlist.encode(mapOf("Header" to emptyMap<String, Any?>(), "Request" to emptyMap<String, Any?>())), "POST")["Response"], DIAG)
+            checkStatus(started)
+            enter(HiroProvisionStep.Exchange)
+            val exchange = HiroStoreProvisionExchange(hiroBinary(started, "spim", DIAG), identity.hardwareHash)
+            try {
+                enter(HiroProvisionStep.Finish)
+                val finished = request(finishUrl, adiHeaders,
+                    HiroPlist.encode(mapOf("clientData" to HiroCrypto.b64(exchange.packet), "guid" to identity.storeGuid)), "POST")
+                checkStatus(finished)
+                enter(HiroProvisionStep.Verify)
+                val trust = hiroBinary(finished, "transportKey", DIAG)
+                try {
+                    hiroCheck(trust.size == 16, DIAG)
+                    val state = exchange.finish(hiroBinary(finished, "settingInfo", DIAG), trust)
+                    return HiroDeviceProfile(identity.androidId, identity.wrapperGuid, state,
+                        storeGuid = identity.storeGuid, deviceId = identity.deviceId)
                 } finally { trust.fill(0) }
             } finally { exchange.close() }
-        } catch (e:HiroError) {
-            if (e.diagnostic=="apple_login_cancelled") throw e
-            throw HiroError(DIAG,e.httpStatus)
-        } catch (e:java.util.concurrent.CancellationException) { throw e }
-        catch (_:Exception) { throw HiroError(DIAG) }
+        } catch (failure: HiroError) {
+            if (failure.diagnostic == "apple_login_cancelled" || HiroProvisionDiagnostic.parse(failure.diagnostic) != null) throw failure
+            val reason = when (failure.diagnostic) {
+                "apple_http_dns_failed" -> HiroProvisionReason.Dns
+                "apple_http_tls_failed" -> HiroProvisionReason.Tls
+                "apple_http_timeout" -> HiroProvisionReason.Timeout
+                "apple_http_failed" -> HiroProvisionReason.Network
+                "apple_plist_invalid" -> HiroProvisionReason.Decode
+                else -> if (step == HiroProvisionStep.Endpoints) HiroProvisionReason.Endpoint else HiroProvisionReason.Data
+            }
+            fail(reason)
+        } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+        catch (_: Exception) { fail(HiroProvisionReason.Local) }
     }
 }
 internal class HiroResponseParameters(reader:HiroReader) {
