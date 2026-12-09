@@ -1,9 +1,5 @@
 package io.github.kid141252010.fantastic.ui
 
-import io.github.kid141252010.fantastic.R
-import io.github.kid141252010.fantastic.localization.AppText
-import androidx.compose.ui.res.stringResource
-
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,57 +30,65 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.localization.AppText
+import io.github.kid141252010.fantastic.playback.QueueActionFeedback
+import io.github.kid141252010.fantastic.ui.HomeScreen
+import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.ui.library.LibraryAlbumScreen
+import io.github.kid141252010.fantastic.ui.library.MusicLibraryScreen
 import io.github.kid141252010.fantastic.ui.library.libraryAlbumTracks
 import io.github.kid141252010.fantastic.ui.library.libraryAlbums
-import io.github.kid141252010.fantastic.ui.library.MusicLibraryScreen
-import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.ui.player.AppleMediaScreen
 import io.github.kid141252010.fantastic.ui.player.PlayerPane
 import io.github.kid141252010.fantastic.ui.player.PlayerSheetHost
 import io.github.kid141252010.fantastic.ui.search.CatalogDetails
-import io.github.kid141252010.fantastic.ui.HomeScreen
 import io.github.kid141252010.fantastic.ui.search.SearchScreen
 import io.github.kid141252010.fantastic.ui.settings.SettingsScreen
 import io.github.kid141252010.fantastic.ui.theme.appAccentColors
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
-import io.github.kid141252010.fantastic.playback.QueueActionFeedback
 import kotlinx.coroutines.flow.collect
 import kotlin.math.exp
+
 enum class Tab(@androidx.annotation.StringRes private val labelRes: Int, val icon: ImageVector) {
     Home(R.string.player_home, Icons.Rounded.Home),
     New(R.string.player_new, Icons.Rounded.GridView),
@@ -101,8 +105,11 @@ enum class Tab(@androidx.annotation.StringRes private val labelRes: Int, val ico
  */
 @Composable
 fun AppShell(app: FantasticApp) {
+    val rootNavigationRequests = remember {
+        mutableStateMapOf<Tab, Int>().apply { Tab.entries.forEach { this[it] = 0 } }
+    }
+    var visitedTabs by remember { mutableStateOf(setOf(Tab.Home)) }
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
-    var rootNavigationRequest by rememberSaveable { mutableStateOf(0) }
     var nowPlaying by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var playerPane by rememberSaveable {
@@ -208,25 +215,46 @@ fun AppShell(app: FantasticApp) {
                     Modifier.fillMaxSize().haze(haze).statusBarsPadding()
                         .then(if (playerExpanded || settings || visibleCatalog != null || librarySearchAlbum != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
-                    when (tab) {
-                        Tab.Search -> SearchScreen(app, rootNavigationRequest = rootNavigationRequest,
-                            onOpen = ::openCatalog, onOpenLibraryAlbum = ::openLibrarySearchAlbum,
-                            showLibrarySources = showLibrarySources)
-                        Tab.Library -> MusicLibraryScreen(app, showLibrarySources, rootNavigationRequest,
-                            backEnabled = libraryBackEnabled, onOpen = ::openCatalog,
-                            onOpenAlbumArtist = { hit, expectedRequest ->
-                                if (tab == Tab.Library && rootNavigationRequest == expectedRequest && catalog == null && !settings &&
-                                    !(player.mediaId != null && nowPlaying) && !playerBackOwnership.value && !glassSheetState.value) {
-                                    openCatalog(hit)
+                    Tab.entries.forEach { page ->
+                        val pageActive = tab == page
+                        if (pageActive || page in visitedTabs) {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .graphicsLayer { alpha = if (pageActive) 1f else 0f }
+                                    .then(if (pageActive) Modifier else Modifier.clearAndSetSemantics {})
+                                    .zIndex(if (pageActive) 1f else 0f)
+                                    .then(if (pageActive) Modifier else Modifier.pointerInput(page) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { change -> change.consume() }
+                                            }
+                                        }
+                                    }),
+                            ) {
+                                when (page) {
+                                    Tab.Search -> SearchScreen(app, rootNavigationRequest = rootNavigationRequests.getValue(page),
+                                        active = pageActive, onOpen = ::openCatalog, onOpenLibraryAlbum = ::openLibrarySearchAlbum,
+                                        showLibrarySources = showLibrarySources)
+                                    Tab.Library -> MusicLibraryScreen(app, showLibrarySources,
+                                        rootNavigationRequests.getValue(page), backEnabled = pageActive && libraryBackEnabled,
+                                        onOpen = ::openCatalog,
+                                        onOpenAlbumArtist = { hit, expectedRequest ->
+                                            if (tab == Tab.Library && rootNavigationRequests[page] == expectedRequest && catalog == null && !settings &&
+                                                !(player.mediaId != null && nowPlaying) && !playerBackOwnership.value && !glassSheetState.value) {
+                                                openCatalog(hit)
+                                            }
+                                        })
+                                    Tab.New -> AppleDiscoveryScreen(app, radio = false,
+                                        rootNavigationRequest = rootNavigationRequests.getValue(page), active = pageActive,
+                                        onOpen = ::openCatalog)
+                                    Tab.Radio -> AppleDiscoveryScreen(app, radio = true,
+                                        rootNavigationRequest = rootNavigationRequests.getValue(page), active = pageActive,
+                                        onOpen = ::openCatalog)
+                                    Tab.Home -> HomeScreen(app, rootNavigationRequest = rootNavigationRequests.getValue(page),
+                                        active = pageActive, onSettings = { settings = true }, onOpenApple = ::openCatalog)
                                 }
-                            })
-                        Tab.New -> key(storefront) {
-                            AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest, onOpen = ::openCatalog)
+                            }
                         }
-                        Tab.Radio -> key(storefront) {
-                            AppleDiscoveryScreen(app, radio = true, rootNavigationRequest = rootNavigationRequest, onOpen = ::openCatalog)
-                        }
-                        Tab.Home -> HomeScreen(app, rootNavigationRequest, onSettings = { settings = true }, onOpenApple = ::openCatalog)
                     }
                 }
                 val albumEntry = librarySearchAlbum?.let { target -> libraryAlbumEntries.firstOrNull {
@@ -282,12 +310,14 @@ fun AppShell(app: FantasticApp) {
                         ) {
                             TabBar(
                                 selected = tab,
-                                onSelect = {
+                                onSelect = { selected ->
                                     closeCatalog()
                                     closeLibrarySearchAlbum()
                                     settings = false
-                                    tab = it
-                                    rootNavigationRequest++
+                                    if (selected != tab) {
+                                        visitedTabs = visitedTabs + selected
+                                        tab = selected
+                                    }
                                 },
                                 enabled = !glassSheetState.value && chromeInteractive,
                             )

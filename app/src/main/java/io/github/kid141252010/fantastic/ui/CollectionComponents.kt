@@ -18,11 +18,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.Source
-import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.OfflineDownload
 import io.github.kid141252010.fantastic.playback.mediaId
+import io.github.kid141252010.fantastic.playback.preferredOfflineDownload
 import io.github.kid141252010.fantastic.playback.validSongId
 import io.github.kid141252010.fantastic.ui.theme.appAccentColors
 import androidx.compose.material3.AlertDialog
@@ -55,28 +56,19 @@ internal fun CollectionDownloadRemovalDialog(
 internal data class CollectionDownloads(
     val tracks: List<Track>,
     val records: Map<String, OfflineDownload>,
-    val selectedStorefront: String?,
     val readyCount: Int,
     val activeCount: Int,
     val pendingCount: Int,
     val unavailableCount: Int,
     val downloadAllowed: Boolean,
+    private val accountKey: String?,
 ) {
-    fun status(track: Track): DownloadStatus? = matchingStatus(track, records, selectedStorefront)
+    fun record(track: Track): OfflineDownload? = preferredOfflineDownload(records.values.toList(), track, accountKey)
+    fun status(track: Track): DownloadStatus? = record(track)?.status
     fun removalRequest(title: String): CollectionDownloadRemoval =
-        CollectionDownloadRemoval(title, tracks.map { records.getValue(it.mediaId) })
+        CollectionDownloadRemoval(title, tracks.mapNotNull(::record))
 }
 
-private fun matchingStatus(
-    track: Track,
-    records: Map<String, OfflineDownload>,
-    selectedStorefront: String?,
-): DownloadStatus? {
-    val record = records[track.mediaId] ?: return null
-    if (track.source == Source.Apple && record.storefront !=
-        (track.country.normalizedAppleCountry() ?: selectedStorefront)) return null
-    return record.status
-}
 
 @Composable
 internal fun rememberCollectionDownloads(
@@ -84,33 +76,31 @@ internal fun rememberCollectionDownloads(
     tracks: List<Track>,
     storefront: String = app.prefs.storefrontState.collectAsStateWithLifecycle().value,
 ): CollectionDownloads {
-    val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val device by app.appleRuntime.state.collectAsStateWithLifecycle()
-    val selectedStorefront = storefront.normalizedAppleCountry()
+    val entries by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val records = remember(entries) { entries.associateBy { it.track.mediaId } }
     val unique = remember(tracks) { tracks.distinctBy { it.mediaId } }
-    val eligible = remember(unique, selectedStorefront, device.accountKey) {
+    val selectedStorefront = storefront.normalizedAppleCountry()
+    val eligible = remember(unique, selectedStorefront, records, device.accountKey) {
         unique.filter { track -> track.source.validSongId(track.id) &&
-            (track.source != Source.Apple || device.accountKey != null &&
-                (track.country.normalizedAppleCountry() != null || selectedStorefront != null)) }
+            (track.source != Source.Apple || records.containsKey(track.mediaId) || device.accountKey != null) }
     }
     val unavailable = unique.size - eligible.size
-    return remember(eligible, records, selectedStorefront, unavailable) {
+    return remember(eligible, records, unavailable, device.accountKey) {
         var ready = 0
         var active = 0
         var pending = 0
         for (track in eligible) {
-            when (matchingStatus(track, records, selectedStorefront)) {
+            when (preferredOfflineDownload(records.values.toList(), track, device.accountKey)?.status) {
                 DownloadStatus.Ready -> ready++
                 DownloadStatus.Queued, DownloadStatus.Downloading -> active++
                 else -> pending++
             }
         }
-        CollectionDownloads(eligible, records, selectedStorefront, ready, active, pending, unavailable,
-            eligible.isNotEmpty())
+        CollectionDownloads(eligible, records, ready, active, pending, unavailable,
+            eligible.any { it.source != Source.Apple || device.accountKey != null }, device.accountKey)
     }
 }
-
 
 @Composable
 internal fun DownloadStatusMark(status: DownloadStatus?, modifier: Modifier = Modifier) {

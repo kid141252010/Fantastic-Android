@@ -133,7 +133,7 @@ private class SearchResults(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit,
+fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean, onOpen: (CatalogHit) -> Unit,
     onOpenLibraryAlbum: (CatalogHit) -> Unit = onOpen,
     showLibrarySources: Boolean = app.prefs.showLibrarySources) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -148,11 +148,11 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     val appleAccount by runtime.state.collectAsStateWithLifecycle()
     val appleSearchActive = source == Source.Apple && !librarySelected
     val accountConsumer = remember(runtime) { "search:${UUID.randomUUID()}" }
-    DisposableEffect(runtime, appleSearchActive, accountConsumer) {
-        if (appleSearchActive) runtime.retainLease(accountConsumer)
-        onDispose { if (appleSearchActive) runtime.releaseLease(accountConsumer) }
+    DisposableEffect(runtime, active, appleSearchActive, accountConsumer) {
+        if (active && appleSearchActive) runtime.retainLease(accountConsumer)
+        onDispose { if (active && appleSearchActive) runtime.releaseLease(accountConsumer) }
     }
-    val accountRegion = rememberAppleAccountRegion(app, appleAccount, appleSearchActive)
+    val accountRegion = rememberAppleAccountRegion(app, appleAccount, active && appleSearchActive)
     val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
     var regionPickerOpen by remember { mutableStateOf(false) }
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
@@ -184,7 +184,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
     val regionDescription = stringResource(R.string.catalog_search_region,
         requestStorefront.uppercase().ifEmpty { stringResource(R.string.settings_apple_region_follow) })
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
-    LaunchedEffect(rootNavigationRequest) {
+    LaunchedEffect(rootNavigationRequest, active) {
+        if (!active) return@LaunchedEffect
         if (handledRootNavigationRequest != rootNavigationRequest) {
             kind = null
             editing = false
@@ -193,9 +194,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
     }
 
-    LaunchedEffect(result, result.pageRequest, selectedKind, librarySelected, appleSearchBlocked,
+    LaunchedEffect(active, result, result.pageRequest, selectedKind, librarySelected, appleSearchBlocked,
         regionError, regionLoading,
         if (librarySelected) librarySnapshot.items else null, librarySelected && librarySnapshot.loading) {
+        if (!active) return@LaunchedEffect
         if (term.isEmpty()) return@LaunchedEffect
         if (appleSearchBlocked) {
             result.busy = regionLoading
@@ -260,8 +262,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         }
     }
 
-    LaunchedEffect(result, editing, librarySelected) {
-        if (librarySelected || !editing || term.isEmpty() || appleSearchBlocked) return@LaunchedEffect
+    LaunchedEffect(active, result, editing, librarySelected) {
+        if (!active) return@LaunchedEffect
         delay(220)
         try {
             result.suggestions = search.suggestions(source, term, requestStorefront)
@@ -312,7 +314,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
                                 Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear))
                             }
                         }
-                        if (appleSearchActive) {
+                        if (active && appleSearchActive) {
                             TextButton(onClick = { focus.clearFocus(); regionPickerOpen = true },
                                 modifier = Modifier.semantics { contentDescription = regionDescription }) {
                                 Text(requestStorefront.uppercase().ifEmpty { stringResource(R.string.settings_apple_region_short) },
@@ -368,15 +370,16 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, onOpen: (Catalog
         if (term.isEmpty() && !editing && source == Source.Apple && !librarySelected) {
             Box(Modifier.weight(1f)) {
                 key(app.prefs.storefront) {
-                    AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest, onOpen = onOpen, searchLanding = true)
+                    AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest,
+                        onOpen = onOpen, searchLanding = true, active = active)
                 }
             }
             return@Column
         }
         key(result) {
             val listState = rememberLazyListState()
-            LaunchedEffect(result, appleTopResults) {
-                if (!appleTopResults) return@LaunchedEffect
+            LaunchedEffect(active, result, appleTopResults) {
+                if (!active) return@LaunchedEffect
                 snapshotFlow {
                     val cursor = result.next
                     val last = result.items.lastOrNull()
