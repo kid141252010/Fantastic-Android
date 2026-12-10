@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Apple services (gsa.apple.com, *.itunes.apple.com, *.mzstatic.com) present a
+  chain rooted at "Apple Root CA", which is not in every Android system trust
+  store. Add ONLY that official root as an extra trust anchor for Apple
+  domains; system CAs remain trusted. No leaf pinning, no trust-all.
+
+  Certificate: Apple Root CA (serial 02, RSA, 2006-04-25 .. 2035-02-09)
+  Source: https://www.apple.com/appleca/AppleIncRootCertificate.cer
+          (linked from https://www.apple.com/certificateauthority/)
+  Retrieved: 2026-12-10; cross-checked against the root served by gsa.apple.com.
+  SHA-256: B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">apple.com</domain>
+        <domain includeSubdomains="true">itunes.com</domain>
+        <domain includeSubdomains="true">mzstatic.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/apple_root_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

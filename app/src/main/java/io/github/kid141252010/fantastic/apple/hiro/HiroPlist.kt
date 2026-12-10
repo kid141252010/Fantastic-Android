@@ -83,6 +83,7 @@ internal object HiroPlist {
             }
             "string" -> parser.nextText()
             "data" -> HiroCrypto.unb64(parser.nextText().filterNot { it.isWhitespace() })
+            "date" -> parseDate(parser.nextText())
             "integer" -> parser.nextText().trim().let { value ->
                 val integer = if (value.startsWith("0x", true)) java.math.BigInteger(value.substring(2), 16) else java.math.BigInteger(value)
                 if (integer.bitLength() > 64) throw HiroError("apple_plist_invalid")
@@ -93,6 +94,15 @@ internal object HiroPlist {
             "false" -> { if (parser.nextText().isNotBlank()) throw HiroError("apple_plist_invalid"); false }
             else -> throw HiroError("apple_plist_invalid")
         }
+    }
+
+    // Apple plist dates are ISO-8601 (e.g. 2026-12-10T12:51:09Z). Reject malformed
+    // values explicitly instead of letting a parse exception escape as a generic failure.
+    internal fun parseDate(raw: String): java.time.Instant {
+        val value = raw.trim()
+        if (value.length !in 20..40) throw HiroError("apple_plist_invalid")
+        try { return java.time.Instant.parse(value) }
+        catch (_: java.time.format.DateTimeParseException) { throw HiroError("apple_plist_invalid") }
     }
 
     fun encode(document: Map<String, Any?>): ByteArray {
