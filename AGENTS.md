@@ -43,13 +43,15 @@ Paths below are relative to `app/src/main/java/io/github/kid141252010/fantastic/
 
 ## Development Commands
 
-There is no Gradle wrapper. Use Gradle 8.11.1, JDK 17, and Android SDK 35 from the repository root:
+There is no Gradle wrapper. Run commands from the task worktree using the JDK, Gradle, and Android SDK/NDK already installed in the current system environment. Resolve Java through `JAVA_HOME` and `PATH`, Gradle through `PATH` or `GRADLE_HOME`, and the Android SDK through `ANDROID_HOME` / `ANDROID_SDK_ROOT` or the task worktree's ignored `local.properties`. Check that these paths exist and that the actual tool versions match the current checkout's build files and CI workflow; do not reuse version numbers or tool paths from old task notes.
 
 ```sh
+java -version
+gradle --version
 gradle :app:assembleDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Set `sdk.dir` in ignored `local.properties` or configure the Android SDK through the environment; do not commit machine-specific paths.
+The default debug APK is `app/build/outputs/apk/debug/app-debug.apk` within the task worktree. Do not let a stale `sdk.dir` override the selected system SDK; correct only this task's ignored configuration, never another worktree's. Do not commit machine-specific paths.
 
 ### Local release APKs
 
@@ -64,7 +66,7 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 - 推送成功后，询问用户是否合入。用户明确批准后，同一个任务改动先合入发行主线 `main`，再将 `main` 同步到本地调试主线 `fix/debug-side-by-side`。已明确批准时不重复询问。
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
 - 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
-- 双线交付使用上文固定的工具链和独立构建目录：从 `main` 构建并用既有发行密钥签署 Release APK，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。两边本机交付均显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体则停止交付；苹方仅运行时下载，必须从 APK 排除。其余本地字体打包方式不变；不提交私有字体、目录签名私钥和发行签名材料，公开 CI 继续使用系统字体回退。
+- 双线交付使用按上述方式核对的当前系统工具链和独立构建目录：从 `main` 构建并用既有发行密钥签署 Release APK，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。两边本机交付均显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体则停止交付；苹方仅运行时下载，必须从 APK 排除。其余本地字体打包方式不变；不提交私有字体、目录签名私钥和发行签名材料，公开 CI 继续使用系统字体回退。
 - 每次将任务更新合入 `main`，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
 - 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化、依赖维护及文档更新，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。不要因普通合入自动升级主版本（major）。
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及上次交付的本地正式版/Debug APK；保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
@@ -98,9 +100,11 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 
 ## Runtime/Tooling Preferences
 
-- CI uses Temurin JDK 17 and Gradle 8.11.1. Kotlin is 2.1.0, AGP is 8.7.3, compile/target SDK is 35, minimum SDK is 26, and Java/Kotlin output targets 17.
-- Android builds and runtime require only the Android and Gradle toolchain.
-- Keep downloaded tools, temporary build setup, and diagnostic artifacts under ignored `.work/`. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
+- 本机优先使用当前系统已安装并配置的工具链，不再固定旧任务的 JDK／Gradle／SDK 路径或默认使用 `.work/` 内的旧工具。若进程未继承新的环境变量，先重新读取系统／用户环境配置，再核实实际可执行文件；配置指向不存在的目录时如实报告，不将变量值当作工具已安装的证据，也不默认重新下载。
+- 工具版本以本任务实际 checkout 的 `build.gradle.kts`、`app/build.gradle.kts` 和 `.github/workflows/android.yml` 为准。当前 CI 为 Temurin JDK 21、Gradle 9.6.0；当前构建配置为 AGP 9.4.1、Kotlin 2.4.21、compile SDK 37.1、target SDK 37、min SDK 31、NDK 26.3.11579264，Java 输出目标为 17。构建 JDK 与应用输出目标不是同一个版本要求；后续配置更新时同步说明，不将此处快照作为降级依据。
+- 复用系统配置的 `GRADLE_USER_HOME`；未设置时使用用户默认的 `~/.gradle` 缓存。独立任务只隔离项目缓存与构建输出，不默认改用空的 `.work/gradle-home`，不因选错缓存而重新下载已有依赖。离线构建缺依赖时先核对实际工具与缓存，确认缺失后再处理。
+- `aapt2`、`zipalign`、`apksigner` 从所选系统 SDK 的对应 Build Tools 解析；NDK／CMake 按当前构建配置从该 SDK 的已安装组件解析。不以旧 QA 目录是否存在决定工具版本，不修改系统环境或其他工作树来掩盖路径问题。
+- Keep task-local temporary build setup and diagnostic artifacts under ignored `.work/`; prefer existing system tools and dependency caches over downloading duplicate toolchains there. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
 
 ## Testing & QA（验收仅由用户负责，强制）
 
