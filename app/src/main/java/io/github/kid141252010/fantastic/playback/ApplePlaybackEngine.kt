@@ -36,8 +36,8 @@ import io.github.kid141252010.fantastic.data.nativeAudioPresentation
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.FantasticApp
-import io.github.kid141252010.fantastic.data.AppleDeviceHttp
-import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
+import io.github.kid141252010.fantastic.data.FantasticServerConfig
+import io.github.kid141252010.fantastic.data.SourceStatus
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +70,7 @@ internal data class ApplePlaybackProfile(val network: String, val quality: Strin
 
 internal sealed interface ApplePlaybackInput {
     data class Device(val storefront: String, val accountKey: String) : ApplePlaybackInput
+    data class Server(val storefront: String, val config: FantasticServerConfig) : ApplePlaybackInput
     data class CachedAlac(val entry: PlaybackCacheEntry, val fallback: AppleResolvedSource? = null) : ApplePlaybackInput
     data class Downloaded(val audio: OfflineAudio) : ApplePlaybackInput
 }
@@ -228,6 +229,7 @@ internal class ApplePlaybackEngine(
             is ApplePlaybackInput.Downloaded -> input.audio.storefront
             is ApplePlaybackInput.CachedAlac -> input.entry.key.storefront
             is ApplePlaybackInput.Device -> input.storefront.normalizedAppleCountry().orEmpty()
+            is ApplePlaybackInput.Server -> input.storefront.normalizedAppleCountry().orEmpty()
         }
         activeDownloadedAudio = null
         downloadedFormat = null
@@ -301,19 +303,52 @@ internal class ApplePlaybackEngine(
                         activeProfile = profile
                         val choice = requestedQuality ?: profile.quality
                         activeInput = ApplePlaybackInput.Device(activeStorefront, deviceSession.accountKey)
-                        startDeviceMonitor(serial, deviceSession)
+                        val authorization = ApplePlaybackAuthorization.Device(appContext as FantasticApp, deviceSession)
+                        startAuthorizationMonitor(serial, authorization)
                         if (closed || serial != requestSerial) return@launch
-                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, deviceSession)
+                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, authorization)
                         val resolved = decrypt.prepare(selected.track.id, choice, profile)
                         if (closed || serial != requestSerial) return@launch
-                        runtime.requireCurrent(deviceSession)
-                        activateResolved(resolved, decrypt, key, serial, deviceSession)
+                        authorization.requireCurrent()
+                        activateResolved(resolved, decrypt, key, serial)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
                         if (!closed && serial == requestSerial) {
                             PlaybackDebugDiagnostics.audio("Apple", selected.track.id, requestedQuality ?: activeProfile.quality,
                                 "authorize", "failed", businessCode = 1)
+                            publishError(playbackFailureMessage(error, BackendText.applePlaybackFailed))
+                        }
+                    }
+                }
+            }
+            is ApplePlaybackInput.Server -> {
+                if (activeStorefront.isEmpty()) {
+                    publishError(BackendText.appleCountryInvalid)
+                    return@onMain
+                }
+                if (SourceStatus.normalizeBaseUrl(input.config.baseUrl) == null) {
+                    publishError(BackendText.applePlaybackSourceMissing)
+                    return@onMain
+                }
+                if (!playWhenReady) return@onMain
+                requestJob = scope.launch {
+                    try {
+                        val authorization = ApplePlaybackAuthorization.Server(appContext as FantasticApp, input.config)
+                        val key = authorization.cacheKey(activeStorefront, selected.track.id)
+                            ?: throw IOException(BackendText.applePlaybackSourceInvalid)
+                        activeProfile = applePlaybackProfile(appContext, prefs)
+                        val choice = requestedQuality ?: activeProfile.quality
+                        startAuthorizationMonitor(serial, authorization)
+                        val decrypt = AppleNativeDecrypt(appContext, appleMediaClient, authorization)
+                        val resolved = decrypt.prepare(selected.track.id, choice, activeProfile)
+                        if (closed || serial != requestSerial) return@launch
+                        authorization.requireCurrent()
+                        activateResolved(resolved, decrypt, key, serial)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (!closed && serial == requestSerial) {
                             publishError(playbackFailureMessage(error, BackendText.applePlaybackFailed))
                         }
                     }
@@ -403,6 +438,7 @@ internal class ApplePlaybackEngine(
             if (state.ended || state.error != null) {
                 val input = when (val previous = activeInput ?: return@onMain) {
                     is ApplePlaybackInput.Device -> previous.copy(accountKey = "")
+                    is ApplePlaybackInput.Server -> previous.copy(config = prefs.serverState.value)
                     else -> previous
                 }
                 playQueue(songs, state.queueIndex, if (state.ended) 0L else pendingPositionMs,
@@ -473,7 +509,7 @@ internal class ApplePlaybackEngine(
     }
 
     private fun activateResolved(resolved: AppleResolvedTrack, decrypt: AppleNativeDecrypt, key: PlaybackCacheKey,
-        serial: Long, session: AppleDeviceSession) {
+        serial: Long) {
         val song = songs.getOrNull(occurrence) ?: return
         val source = AppleResolvedSource(resolved, decrypt, key)
         activeResolvedSource = source
@@ -489,7 +525,7 @@ internal class ApplePlaybackEngine(
             startAlac(AlacSource.Online(source), serial)
         } else {
             activeAlacSource = null
-            startMedia3(resolved, decrypt, serial, session)
+            startMedia3(resolved, decrypt, serial)
         }
     }
 
@@ -509,9 +545,9 @@ internal class ApplePlaybackEngine(
             try {
                 val (decrypt, track) = source.decrypt.fallBack(source.track, failure, AppleSegmentPriority.Playback)
                 if (closed || serial != requestSerial) return@launch
-                (appContext as FantasticApp).appleRuntime.requireCurrent(decrypt.authorization)
-                startDeviceMonitor(serial, decrypt.authorization)
-                activateResolved(track, decrypt, source.key, serial, decrypt.authorization)
+                decrypt.authorization.requireCurrent()
+                startAuthorizationMonitor(serial, decrypt.authorization)
+                activateResolved(track, decrypt, source.key, serial)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (next: Exception) {
@@ -527,8 +563,7 @@ internal class ApplePlaybackEngine(
             ?: error.message?.takeIf(String::isNotBlank) ?: fallback
     }
 
-    private fun startMedia3(track: AppleResolvedTrack, decrypt: AppleNativeDecrypt, serial: Long,
-        deviceSession: AppleDeviceSession) {
+    private fun startMedia3(track: AppleResolvedTrack, decrypt: AppleNativeDecrypt, serial: Long) {
         abandonAlacAudioFocus()
         if (finishAtResolvedEnd(track)) return
         val playWhenReady = _state.value.playWhenReady
@@ -536,8 +571,7 @@ internal class ApplePlaybackEngine(
             .setMediaId("apple:${songs.getOrNull(occurrence)?.track?.id.orEmpty()}")
             .setUri(Uri.parse("apple-native://$serial/playlist.m3u8"))
             .setTag(serial)
-        val deviceHttp = AppleDeviceHttp((appContext as FantasticApp).appleRuntime, deviceSession.accountKey, deviceSession)
-        val drmManager = if (track.variant.widevine) appleWidevineSessionManager(track, deviceHttp) else null
+        val drmManager = if (track.variant.widevine) appleWidevineSessionManager(track, decrypt.authorization) else null
         if (drmManager != null) {
             mediaItemBuilder.setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                 .setLicenseUri("https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
@@ -778,8 +812,17 @@ internal class ApplePlaybackEngine(
                                 } else {
                                     val targetMs = pendingPositionMs
                                     val playing = _state.value.playWhenReady
-                                    playQueue(songs, occurrence, targetMs, playing, requestedQuality,
-                                        ApplePlaybackInput.Device(source.entry.key.storefront, source.entry.key.appleAccountKey.orEmpty()))
+                                    val key = source.entry.key
+                                    val input = if (key.appleAccountKey != null) {
+                                        ApplePlaybackInput.Device(key.storefront, key.appleAccountKey)
+                                    } else {
+                                        val config = prefs.serverState.value
+                                        if (SourceStatus.normalizeBaseUrl(config.baseUrl) != key.server) {
+                                            throw IOException(BackendText.appleCacheSourceMismatch)
+                                        }
+                                        ApplePlaybackInput.Server(key.storefront, config)
+                                    }
+                                    playQueue(songs, occurrence, targetMs, playing, requestedQuality, input)
                                 }
                             } else if (!retryAppleQuality(error)) {
                                 val message = if (source is AlacSource.Downloaded)
@@ -1280,16 +1323,25 @@ internal class ApplePlaybackEngine(
 
 
 
-    private fun startDeviceMonitor(serial: Long, expected: AppleDeviceSession) {
+    private fun startAuthorizationMonitor(serial: Long, authorization: ApplePlaybackAuthorization) {
         sessionMonitorJob?.cancel()
-        val runtime = (appContext as FantasticApp).appleRuntime
+        fun rejectSource() {
+            if (!closed && serial == requestSerial) {
+                ++requestSerial
+                cancelActive(releasePlayer = true)
+                _state.value = _state.value.copy(connected = false, isPlaying = false, playWhenReady = false,
+                    buffering = false, error = if (authorization is ApplePlaybackAuthorization.Device)
+                        BackendText.appleDeviceRuntimeUnavailable else BackendText.appleCacheSourceMismatch)
+            }
+        }
         val monitor = scope.launch(start = CoroutineStart.LAZY) {
-            runtime.state.collect {
-                if (!closed && serial == requestSerial && !runtime.isCurrent(expected)) {
-                    ++requestSerial
-                    cancelActive(releasePlayer = true)
-                    _state.value = _state.value.copy(connected = false, isPlaying = false, playWhenReady = false,
-                        buffering = false, error = BackendText.appleDeviceRuntimeUnavailable)
+            when (authorization) {
+                is ApplePlaybackAuthorization.Device -> {
+                    val runtime = (appContext as FantasticApp).appleRuntime
+                    runtime.state.collect { if (!runtime.isCurrent(authorization.session)) rejectSource() }
+                }
+                is ApplePlaybackAuthorization.Server -> prefs.serverState.collect {
+                    if (it != authorization.config) rejectSource()
                 }
             }
         }

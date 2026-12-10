@@ -245,6 +245,7 @@
     <string name="backend_apple_country_invalid">Apple Music 国家无效</string>
     <string name="backend_apple_cache_song_mismatch">Apple ALAC 缓存与当前曲目不匹配</string>
     <string name="backend_apple_playback_source_invalid">Apple 播放来源无效</string>
+    <string name="backend_apple_playback_source_missing">没有可用的 Apple Music 播放来源；请登录本人 Apple 账号或配置 Fantastic 服务器</string>
     <string name="backend_alac_playback_failed">ALAC 播放失败</string>
     <string name="backend_apple_song_id_invalid">Apple 歌曲 ID 无效</string>
     <string name="backend_apple_lyrics_tags_invalid">歌词语言或文字系统标签无效</string>

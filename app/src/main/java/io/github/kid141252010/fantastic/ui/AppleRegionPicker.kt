@@ -33,7 +33,6 @@ import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
-import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import java.util.Locale
@@ -59,7 +58,7 @@ internal fun rememberAppleAccountRegion(
     LaunchedEffect(result, active, result.request) {
         if (!active) return@LaunchedEffect
         if (account.login != AppleLoginState.SignedIn || account.availability != AppleRuntimeAvailability.Ready) {
-            result.error = AppText.get(R.string.settings_apple_region_sign_in)
+            result.error = AppText.get(R.string.settings_apple_region_account_unavailable)
             return@LaunchedEffect
         }
         result.loading = true
@@ -86,18 +85,22 @@ internal fun appleRegionName(country: String): String {
 }
 
 @Composable
-internal fun AppleRegionPicker(app: FantasticApp, accountCountry: String?, onDismiss: () -> Unit) {
+internal fun AppleRegionPicker(
+    app: FantasticApp,
+    accountCountry: String?,
+    accountSignedIn: Boolean,
+    onDismiss: () -> Unit,
+) {
     val override by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
-    val server = app.prefs.baseUrl
-    var countries by remember(server) { mutableStateOf<List<String>>(emptyList()) }
-    var loading by remember(server) { mutableStateOf(true) }
-    var failed by remember(server) { mutableStateOf(false) }
-    var request by remember(server) { mutableIntStateOf(0) }
-    LaunchedEffect(server, request) {
+    var countries by remember(app) { mutableStateOf<List<String>>(emptyList()) }
+    var loading by remember(app) { mutableStateOf(true) }
+    var failed by remember(app) { mutableStateOf(false) }
+    var request by remember(app) { mutableIntStateOf(0) }
+    LaunchedEffect(app, request) {
         loading = true
         failed = false
         try {
-            countries = if (request == 0) app.serverRegions.regions(server) else app.serverRegions.refresh(server, SourceStatus.wrapper(app.api.client, server))
+            countries = app.apple.storefronts().map { it.id }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -112,13 +115,15 @@ internal fun AppleRegionPicker(app: FantasticApp, accountCountry: String?, onDis
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(AppText.get(R.string.settings_apple_region_summary), style = MaterialTheme.typography.bodySmall)
-                RegionChoice(
-                    title = AppText.get(R.string.settings_apple_region_follow),
-                    summary = accountCountry?.let { AppText.get(R.string.settings_apple_region_account, appleRegionName(it)) },
-                    selected = override == null,
-                ) {
-                    app.prefs.appleSearchRegionOverride = null
-                    onDismiss()
+                if (accountSignedIn) {
+                    RegionChoice(
+                        title = AppText.get(R.string.settings_apple_region_follow),
+                        summary = accountCountry?.let { AppText.get(R.string.settings_apple_region_account, appleRegionName(it)) },
+                        selected = override == null,
+                    ) {
+                        app.prefs.appleSearchRegionOverride = null
+                        onDismiss()
+                    }
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (failed || !loading && countries.isEmpty()) {
@@ -140,6 +145,7 @@ internal fun AppleRegionPicker(app: FantasticApp, accountCountry: String?, onDis
         },
     )
 }
+
 
 @Composable
 private fun RegionChoice(title: String, summary: String?, selected: Boolean, onClick: () -> Unit) {

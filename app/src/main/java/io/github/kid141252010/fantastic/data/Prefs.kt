@@ -57,9 +57,14 @@ internal data class LyricLayoutOptions(val minimumFillPercent: Int = DEFAULT_FIL
     }
 }
 
+internal data class FantasticServerConfig(val baseUrl: String, val generation: Long)
+
 /** 简单的键值设置。服务器地址指向用户自己部署的 Fantastic。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
+    private val _serverState = MutableStateFlow(FantasticServerConfig(
+        sp.getString("baseUrl", DEFAULT_BASE_URL)!!.trim().trimEnd('/'), 0L))
+    internal val serverState: StateFlow<FantasticServerConfig> = _serverState.asStateFlow()
     private val _storefrontState = MutableStateFlow(sp.getString("storefront", DEFAULT_STOREFRONT)!!)
     val storefrontState: StateFlow<String> = _storefrontState.asStateFlow()
     private val _appleSearchRegionOverrideState = MutableStateFlow(
@@ -147,8 +152,15 @@ class Prefs(context: Context) {
         }
 
     var baseUrl: String
-        get() = sp.getString("baseUrl", DEFAULT_BASE_URL)!!.trimEnd('/')
-        set(value) = sp.edit { putString("baseUrl", value.trim().trimEnd('/')) }
+        get() = _serverState.value.baseUrl
+        set(value) = synchronized(_serverState) {
+            val normalized = value.trim().trimEnd('/')
+            val previous = _serverState.value
+            if (normalized != previous.baseUrl) {
+                sp.edit { putString("baseUrl", normalized) }
+                _serverState.value = FantasticServerConfig(normalized, previous.generation + 1L)
+            }
+        }
 
     /** Existing browse/playback region; search has a separate account-following preference. */
     var storefront: String

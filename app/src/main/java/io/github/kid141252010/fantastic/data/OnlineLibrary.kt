@@ -337,16 +337,20 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
         }
     }
 
-    suspend fun setBlock(rule: OnlineLibraryBlockRule) {
+    suspend fun setBlock(rule: OnlineLibraryBlockRule) = setBlock(rule, catalogId = null)
+
+    suspend fun setBlock(rule: OnlineLibraryBlockRule, catalogId: String?) {
+        val equivalentIds = setOfNotNull(rule.remoteId, catalogId)
         mutate { disk ->
             val index = disk.accounts.indexOfFirst { it.account == rule.account }
             require(index >= 0) { "Online library account is not active" }
             val account = disk.accounts[index]
-            val blocks = account.blocks.filterNot { it.kind == rule.kind && it.remoteId == rule.remoteId }
+            val blocks = account.blocks.filterNot { it.kind == rule.kind && it.remoteId in equivalentIds }
                 .let { if (rule.enabled) it + rule else it }
             disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = account.copy(blocks = blocks) })
         }
     }
+
 
     suspend fun replaceComplete(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult) {
         require(result.complete) { "Incomplete online library read cannot replace mirror" }
@@ -381,9 +385,24 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
 
     suspend fun markFailed(account: OnlineAccountKey, status: OnlineSyncStatus, errorClass: String) {
         require(status == OnlineSyncStatus.Partial || status == OnlineSyncStatus.Failed || status == OnlineSyncStatus.AccountChanged)
-        mutate { disk ->
-            val old = disk.accounts.firstOrNull { it.account == account } ?: return@mutate disk
-            updateSync(disk, account, old.sync.copy(status = status, completedAtMs = System.currentTimeMillis(), errorClass = errorClass))
+        try {
+            mutate { disk ->
+                val old = disk.accounts.firstOrNull { it.account == account } ?: return@mutate disk
+                updateSync(disk, account, old.sync.copy(status = status, completedAtMs = System.currentTimeMillis(), errorClass = errorClass))
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: OnlineLibraryException) {
+            if (error.reason != OnlineLibraryFailureReason.Storage) throw error
+            // A failed database cannot save its own failure. Publish status only in memory;
+            // keep every resource/relationship from the last successfully persisted mirror.
+            mutex.withLock {
+                val disk = _snapshot.value
+                val old = disk.accounts.firstOrNull { it.account == account }
+                _snapshot.value = (if (old == null) disk else updateSync(disk, account, old.sync.copy(
+                    status = OnlineSyncStatus.Failed, completedAtMs = System.currentTimeMillis(), errorClass = error.diagnostic,
+                ))).copy(storageError = true)
+            }
         }
     }
 
@@ -416,7 +435,7 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
 
     private suspend fun mutate(transform: (OnlineLibraryDiskSnapshot) -> OnlineLibraryDiskSnapshot) = mutex.withLock {
         ensureLoaded()
-        check(!_snapshot.value.storageError) { "Online library cache is unreadable; original file was preserved" }
+        if (_snapshot.value.storageError) throw OnlineLibraryException(OnlineLibraryStage.Storage, OnlineLibraryFailureReason.Storage)
         val next = transform(_snapshot.value)
         if (next == _snapshot.value) return@withLock
         require(next.accounts.size <= MAX_ACCOUNTS)
@@ -449,9 +468,15 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
     }
 
     private suspend fun persist(value: OnlineLibraryDiskSnapshot) {
-        val encoded = json.encodeToString(value)
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { "Online library file exceeds limit" }
-        database.documents().put(LibraryDocument(ONLINE_LIBRARY_DOCUMENT, encoded, System.currentTimeMillis()))
+        try {
+            val encoded = json.encodeToString(value)
+            require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { "Online library file exceeds limit" }
+            database.documents().put(LibraryDocument(ONLINE_LIBRARY_DOCUMENT, encoded, System.currentTimeMillis()))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw OnlineLibraryException(OnlineLibraryStage.Storage, OnlineLibraryFailureReason.Storage)
+        }
     }
 
     private companion object {
@@ -476,24 +501,30 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         withContext(Dispatchers.IO) { locks.getValue(adapter.source).withLock {
             if (!policy.enabled) return@withLock OnlineSyncRunResult(OnlineSyncStatus.Never, policy.account)
             if (policy.account.source != adapter.source || adapter.currentAccount() != policy.account) {
-                return@withLock OnlineSyncRunResult(OnlineSyncStatus.AccountChanged, adapter.currentAccount(), errorClass = "account_changed")
+                return@withLock OnlineSyncRunResult(OnlineSyncStatus.AccountChanged, adapter.currentAccount(), errorClass =
+                    OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged).diagnostic)
             }
+            var stage = OnlineLibraryStage.Storage
             try {
                 store.activate(policy.account, policy)
                 store.markStarted(policy.account)
+                stage = OnlineLibraryStage.Read
                 val result = adapter.read(policy)
                 when {
                     adapter.currentAccount() != policy.account -> {
-                        store.markFailed(policy.account, OnlineSyncStatus.AccountChanged, "account_changed")
-                        OnlineSyncRunResult(OnlineSyncStatus.AccountChanged, adapter.currentAccount(), errorClass = "account_changed")
+                        val diagnostic = OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged).diagnostic
+                        store.markFailed(policy.account, OnlineSyncStatus.AccountChanged, diagnostic)
+                        OnlineSyncRunResult(OnlineSyncStatus.AccountChanged, adapter.currentAccount(), errorClass = diagnostic)
                     }
                     store.account(policy.account)?.policy != policy ->
                         OnlineSyncRunResult(OnlineSyncStatus.Partial, policy.account, errorClass = "policy_changed")
                     !result.complete -> {
-                        store.markFailed(policy.account, OnlineSyncStatus.Partial, "incomplete")
-                        OnlineSyncRunResult(OnlineSyncStatus.Partial, policy.account, errorClass = "incomplete")
+                        val diagnostic = OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete).diagnostic
+                        store.markFailed(policy.account, OnlineSyncStatus.Partial, diagnostic)
+                        OnlineSyncRunResult(OnlineSyncStatus.Partial, policy.account, errorClass = diagnostic)
                     }
                     else -> {
+                        stage = OnlineLibraryStage.Commit
                         store.replaceComplete(policy, result)
                         OnlineSyncRunResult(OnlineSyncStatus.Complete, policy.account, result.resources.size, result.occurrences.size)
                     }
@@ -504,11 +535,26 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
                 }
                 throw cancelled
             } catch (error: Exception) {
-                val status = if (adapter.currentAccount() == policy.account) OnlineSyncStatus.Failed else OnlineSyncStatus.AccountChanged
-                if (!store.snapshot.value.storageError && store.account(policy.account)?.policy == policy) {
-                    store.markFailed(policy.account, status, error.javaClass.simpleName.take(64))
+                val changed = adapter.currentAccount() != policy.account
+                val failure = if (changed) OnlineLibraryException(
+                    (error as? OnlineLibraryException)?.stage ?: OnlineLibraryStage.Account,
+                    OnlineLibraryFailureReason.AccountChanged,
+                ) else error
+                val status = when {
+                    changed -> OnlineSyncStatus.AccountChanged
+                    (failure as? OnlineLibraryException)?.reason == OnlineLibraryFailureReason.Incomplete -> OnlineSyncStatus.Partial
+                    else -> OnlineSyncStatus.Failed
                 }
-                OnlineSyncRunResult(status, policy.account, errorClass = error.javaClass.simpleName.take(64))
+                val diagnostic = onlineLibraryDiagnostic(failure, stage)
+                if (store.account(policy.account)?.policy == policy) {
+                    store.markFailed(policy.account, status, diagnostic)
+                } else if ((failure as? OnlineLibraryException)?.reason == OnlineLibraryFailureReason.Storage) {
+                    store.markFailed(policy.account, status, diagnostic)
+                }
+                OnlineSyncRunResult(status, policy.account,
+                    errorClass = if (store.snapshot.value.storageError) {
+                        OnlineLibraryException(OnlineLibraryStage.Storage, OnlineLibraryFailureReason.Storage).diagnostic
+                    } else diagnostic)
             }
         } }
 }

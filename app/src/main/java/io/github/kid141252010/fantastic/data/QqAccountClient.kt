@@ -625,7 +625,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
 
     private fun librarySession(account: OnlineAccountKey): ProviderAccountSession {
         if (account.source != source || account.storefront.isNotEmpty() || currentAccount() != account) {
-            throw IOException("QQ 音乐资料库账号或会话已更新，请刷新后重试")
+            throw RequestFailure(OnlineLibraryFailureReason.AccountChanged, "QQ 音乐资料库账号或会话已更新，请刷新后重试")
         }
         return requireSession(account.accountId)
     }
@@ -659,9 +659,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     private fun JsonObject.libraryTotal(field: String): Int = number(field)
-        ?.takeIf { it in 0..LIBRARY_LIMIT }?.toInt() ?: throw IOException("QQ 列表总数缺失或超过安全上限")
+        ?.takeIf { it in 0..LIBRARY_LIMIT }?.toInt() ?: throw protocolError()
 
-    private fun incompleteLibrary(): Nothing = throw IOException("QQ 列表分页不完整或读取期间发生变化，保留原有镜像")
+    private fun incompleteLibrary(): Nothing = throw RequestFailure(
+        OnlineLibraryFailureReason.Incomplete, "QQ 列表分页不完整或读取期间发生变化，保留原有镜像",
+    )
 
     private fun playlistSummary(value: JsonObject, account: OnlineAccountKey, owned: Boolean): LibraryPlaylist {
         val tid = positiveId(value.text("tid").ifEmpty { value.text("id") }.ifEmpty { value.text("dissid") })
@@ -669,7 +671,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val dir = value.number("dirid") ?: value.number("dirId") ?: throw protocolError()
         if (dir < 0) throw protocolError()
         val owner = value.text("uin").takeIf { positiveId(it) != null } ?: throw protocolError()
-        if (owned && owner != account.accountId) throw IOException("QQ 歌单归属与当前账号不一致")
+        if (owned && owner != account.accountId) throw protocolError()
         if (value.containsKey("invalid") && value.libraryFlag("invalid")) incompleteLibrary()
         return LibraryPlaylist(
             tid, dir, owner, value.libraryText("title", "dissname", "name", "dirName"),
@@ -702,7 +704,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         put("onlysonglist", 0)
         if (euin.isNotEmpty()) put("enc_host_uin", euin)
     }).also {
-        if ((it.number("code") ?: 0L) != 0L || (it.number("subcode") ?: 0L) != 0L) incompleteLibrary()
+        for (field in listOf("code", "subcode")) {
+            val code = it.number(field) ?: if (it.containsKey(field)) throw protocolError() else continue
+            if (code != 0L) throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 歌单读取被拒绝", code)
+        }
     }
 
     private fun playlistInfo(data: JsonObject, account: OnlineAccountKey, favorite: Boolean): LibraryPlaylist {
@@ -724,7 +729,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val info = page["dirinfo"] as JsonObject
         val creator = info["creator"] as JsonObject
         val euin = creator.text("encrypt_uin").takeIf(::encryptedUin) ?: saved.takeIf(::encryptedUin)
-            ?: throw IOException("QQ 登录会话缺少加密账号标识，请重新登录后同步资料库")
+            ?: throw RequestFailure(OnlineLibraryFailureReason.Authentication, "QQ 登录会话缺少加密账号标识，请重新登录后同步资料库")
         return playlist to euin
     }
 
@@ -797,22 +802,47 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     override suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult {
+        var stage = OnlineLibraryStage.Account
+        try {
+            return readLibrary(policy) { stage = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val reason = when {
+                currentAccount() != policy.account -> OnlineLibraryFailureReason.AccountChanged
+                error is RequestFailure -> error.reason
+                error is IllegalArgumentException || error is ClassCastException -> OnlineLibraryFailureReason.Malformed
+                else -> OnlineLibraryFailureReason.Unexpected
+            }
+            throw OnlineLibraryException(stage, reason, (error as? RequestFailure)?.numericCode
+                ?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business })
+        }
+    }
+
+    private suspend fun readLibrary(
+        policy: OnlineSyncPolicy, stage: (OnlineLibraryStage) -> Unit,
+    ): OnlineLibraryReadResult {
         val account = policy.account
         librarySession(account)
         if (!policy.enabled) return OnlineLibraryReadResult(emptyList(), emptyList(), complete = false)
+        stage(OnlineLibraryStage.CreatedPlaylists)
         val owned = ownedPlaylists(account)
+        stage(OnlineLibraryStage.FavoriteIdentity)
         val (liked, euin) = favoriteIdentity(account)
+        stage(OnlineLibraryStage.CollectedPlaylists)
         val collected = libraryPages(account, "music.musicasset.PlaylistFavRead", "CgiGetPlaylistFavInfo", "v_list",
             base = buildJsonObject { put("uin", euin) }).map { playlistSummary(it, account, owned = false) }
+        if (collected.map { it.tid }.distinct().size != collected.size) incompleteLibrary()
+        stage(OnlineLibraryStage.Artists)
         val followed = libraryPages(account, "music.concern.RelationList", "GetFollowSingerList", "List",
             "Total", "HasMore", "From", "Size", buildJsonObject { put("HostUin", euin) })
+        if (followed.map { it.text("MID") }.distinct().size != followed.size) incompleteLibrary()
+        stage(OnlineLibraryStage.Albums)
         val albums = libraryPages(account, "music.musicasset.AlbumFavRead", "CgiGetAlbumFavInfo", "v_list",
             base = buildJsonObject { put("euin", euin) })
+        if (albums.map { it.text("mid").ifEmpty { it.text("albumMid") } }.distinct().size != albums.size) incompleteLibrary()
         val resources = linkedMapOf<String, OnlineLibraryResource>()
         val occurrences = ArrayList<OnlinePlaylistOccurrence>()
-        if (collected.map { it.tid }.distinct().size != collected.size ||
-            followed.map { it.text("MID") }.distinct().size != followed.size ||
-            albums.map { it.text("mid").ifEmpty { it.text("albumMid") } }.distinct().size != albums.size) incompleteLibrary()
         val scope = policy.scope
         fun selected(kind: OnlineResourceKind, id: String, favorite: Boolean = false): Boolean =
             scope.contains(kind, id, favorite)
@@ -843,6 +873,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             }
             return song
         }
+        stage(OnlineLibraryStage.Artists)
         for (artist in followed) {
             val mid = artist.text("MID").takeIf(::songMid) ?: throw protocolError()
             if (!artist.libraryFlag("IsFollow")) incompleteLibrary()
@@ -853,6 +884,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 resources[card.key] = card
             }
         }
+        stage(OnlineLibraryStage.PlaylistSongs)
         val playlists = linkedMapOf<Long, LibraryPlaylist>()
         for (playlist in owned + collected + liked) {
             val old = playlists[playlist.tid]
@@ -878,6 +910,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             }
             if (occurrences.size > LIBRARY_OCCURRENCE_LIMIT) incompleteLibrary()
         }
+        stage(OnlineLibraryStage.Albums)
         if (scope.type != OnlineSyncScopeType.Playlists) for (album in albums) {
             val mid = album.text("mid").ifEmpty { album.text("albumMid") }.takeIf(::songMid) ?: throw protocolError()
             val singers = album.array("v_singer").map { it.objectValue() }
@@ -889,6 +922,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 artistId = artistIds.firstOrNull().orEmpty(), favorite = true,
                 artwork = "https://y.gtimg.cn/music/photo_new/T002R300x300M000$mid.jpg",
                 artistIds = artistIds, artistNames = singers.map { it.libraryText("name") })
+            stage(OnlineLibraryStage.AlbumSongs)
             val songs = libraryPages(account, "music.musichallAlbum.AlbumSongList", "GetAlbumSongList", "songList",
                 "totalNum", "", "begin", "num", buildJsonObject { put("albumMid", mid) })
             var included = false
@@ -898,7 +932,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 included = included || keepSong(song)
             }
             if (included || selected(OnlineResourceKind.Album, mid, true)) resources[card.key] = card
+            stage(OnlineLibraryStage.Albums)
         }
+        stage(OnlineLibraryStage.Read)
         librarySession(account)
         if (resources.size > LIBRARY_LIMIT || occurrences.size > LIBRARY_OCCURRENCE_LIMIT) incompleteLibrary()
         return OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
@@ -1246,8 +1282,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     private fun requireSession(accountId: String? = null): ProviderAccountSession {
-        val session = store.session(provider) ?: throw IOException("请先登录 QQ 音乐账号")
-        if (accountId != null && session.accountId != accountId) throw IOException("QQ 音乐账号已切换，请刷新后重试")
+        val session = store.session(provider)
+            ?: throw RequestFailure(OnlineLibraryFailureReason.Authentication, "请先登录 QQ 音乐账号")
+        if (accountId != null && session.accountId != accountId) {
+            throw RequestFailure(OnlineLibraryFailureReason.AccountChanged, "QQ 音乐账号已切换，请刷新后重试")
+        }
         val loginType = session.credentials["login_type"]
         if (session.provider != provider || positiveId(session.accountId) == null ||
             session.credentials["musicid"] != session.accountId || (loginType != "1" && loginType != "2") ||
@@ -1255,7 +1294,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             (loginType == "1" && (session.credentials["wxopenid"]?.let(::cookieValue) != true ||
                 session.credentials["wxrefresh_token"]?.let(::cookieValue) != true))
         ) {
-            throw IOException("本机 QQ 音乐登录凭据不完整，请重新扫码登录")
+            throw RequestFailure(OnlineLibraryFailureReason.Authentication, "本机 QQ 音乐登录凭据不完整，请重新扫码登录")
         }
         return session
     }
@@ -1263,7 +1302,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private fun ensureSession(expected: ProviderAccountSession) {
         val current = requireSession(expected.accountId)
         if (current.sessionId != expected.sessionId) {
-            throw IOException("QQ 音乐登录会话已更新，请刷新后重试")
+            throw RequestFailure(OnlineLibraryFailureReason.AccountChanged, "QQ 音乐登录会话已更新，请刷新后重试")
         }
     }
 
@@ -1285,7 +1324,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val failure = if (numericCode == 1000) ProviderLoginFailure.Expired else ProviderLoginFailure.Rejected
             throw loginError(challenge.step, failure, businessCode = numericCode)
         }
-        throw IOException("QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试")
+        throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试", code)
     }
 
     private fun smsVerification(challenge: PendingLogin, url: HttpUrl): ProviderWebLoginChallenge? {
@@ -1329,7 +1368,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     if (continuation.isActive) continuation.resumeWithException(
                         if (challenge != null) loginError(
                             challenge.step, ProviderLoginFailure.Network, networkIssue = networkIssue(e),
-                        ) else IOException("QQ 网络请求失败，请检查网络后重试"),
+                        ) else RequestFailure(OnlineLibraryFailureReason.Transport, "QQ 网络请求失败，请检查网络后重试"),
                     )
                 }
 
@@ -1337,11 +1376,14 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     try {
                         val reply = response.use {
                             if (request.method == "HEAD") return@use Reply(it.code, it.headers, ByteArray(0))
-                            val body = it.body ?: throw IOException("QQ 响应为空")
-                            if (body.contentLength() > limit) throw IOException("QQ 响应超过安全大小限制")
+                            if (challenge == null && it.code !in 200..299) {
+                                throw RequestFailure(OnlineLibraryFailureReason.Http, "QQ 请求未成功", it.code.toLong())
+                            }
+                            val body = it.body ?: throw protocolError()
+                            if (body.contentLength() > limit) throw protocolError()
                             val source = body.source()
                             source.request(limit + 1)
-                            if (source.buffer.size > limit) throw IOException("QQ 响应超过安全大小限制")
+                            if (source.buffer.size > limit) throw protocolError()
                             Reply(it.code, it.headers, source.buffer.readByteArray())
                         }
                         if (continuation.isActive) continuation.resume(reply)
@@ -1349,7 +1391,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                         if (continuation.isActive) continuation.resumeWithException(
                             if (challenge != null) loginError(
                                 challenge.step, ProviderLoginFailure.Network, networkIssue = responseReadIssue(error),
-                            ) else IOException("QQ 响应读取失败或超过安全大小限制"),
+                            ) else if (error is RequestFailure) error
+                            else RequestFailure(OnlineLibraryFailureReason.Transport, "QQ 响应读取失败"),
                         )
                     } finally {
                         challenge?.unregister(call)
@@ -1360,7 +1403,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     private fun requireSuccess(reply: Reply) {
-        if (reply.status !in 200..299) throw IOException("QQ 请求未成功（HTTP ${reply.status}），请稍后重试")
+        if (reply.status !in 200..299) throw RequestFailure(
+            OnlineLibraryFailureReason.Http, "QQ 请求未成功（HTTP ${reply.status}），请稍后重试", reply.status.toLong(),
+        )
     }
 
     private fun checkedUrl(value: String, host: String, path: String): HttpUrl {
@@ -1439,7 +1484,13 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private fun JsonObject.number(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
     private fun JsonObject.array(key: String): JsonArray = this[key] as? JsonArray ?: throw protocolError()
     private fun kotlinx.serialization.json.JsonElement.objectValue(): JsonObject = this as? JsonObject ?: throw protocolError()
-    private fun protocolError() = IOException("QQ 响应格式与已核实协议不符，请更新客户端或稍后重试")
+    private class RequestFailure(
+        val reason: OnlineLibraryFailureReason, message: String, val numericCode: Long? = null,
+    ) : IOException(message)
+
+    private fun protocolError() = RequestFailure(
+        OnlineLibraryFailureReason.Malformed, "QQ 响应格式与已核实协议不符，请更新客户端或稍后重试",
+    )
     private fun positiveId(value: String): Long? = value.takeIf { it.length in 1..19 && it.all { char -> char in '0'..'9' } }
         ?.toLongOrNull()?.takeIf { it > 0 }
     private fun songMid(value: String): Boolean = value.length == 14 && value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }

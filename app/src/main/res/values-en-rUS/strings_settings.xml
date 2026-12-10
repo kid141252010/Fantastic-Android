@@ -294,12 +294,11 @@
     <string name="settings_apple_runtime_debug_details">Developer diagnostics (Debug)</string>
     <string name="settings_apple_region">Apple Music search region</string>
     <string name="settings_apple_region_short">Region</string>
-    <string name="settings_apple_region_summary">Follow your Apple Account region by default, or choose another region offered by your Fantastic server. This changes search only, not your account region.</string>
+    <string name="settings_apple_region_summary">A manually selected region takes priority. Otherwise, searches follow the signed-in Apple Account region; without an account, choose a region. The list comes from Apple Music and affects public catalog search only.</string>
     <string name="settings_apple_region_follow">Follow account</string>
     <string name="settings_apple_region_follow_account">Follow account · %1$s</string>
     <string name="settings_apple_region_account">Account region: %1$s</string>
     <string name="settings_apple_region_manual">Selected region · %1$s</string>
-    <string name="settings_apple_region_sign_in">Sign in to Apple Music before searching.</string>
-    <string name="settings_apple_region_account_unavailable">Your account region is unavailable. Try again or choose a search region.</string>
-    <string name="settings_apple_region_list_unavailable">Unable to load the available regions. Check your Fantastic server settings and try again.</string>
+    <string name="settings_apple_region_account_unavailable">The Apple Account region is unavailable. You can choose a search region manually.</string>
+    <string name="settings_apple_region_list_unavailable">Apple Music regions are unavailable. Check the network and try again.</string>
 </resources>

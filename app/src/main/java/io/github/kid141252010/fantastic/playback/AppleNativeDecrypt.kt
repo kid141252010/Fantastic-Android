@@ -13,9 +13,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.FantasticApp
-import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
-import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
-import io.github.kid141252010.fantastic.apple.hiro.HiroSampleMetadata
 import io.github.kid141252010.fantastic.apple.hiro.HiroSubsample
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -375,15 +372,10 @@ private class AppleSegmentHttpTrace(private val job: Long, private val index: In
 internal class AppleNativeDecrypt(
     context: Context,
     appleMediaClient: OkHttpClient,
-    private val deviceSession: AppleDeviceSession,
+    internal val authorization: ApplePlaybackAuthorization,
 ) {
     private val appContext = context.applicationContext
 
-    private fun deviceRuntime(expected: AppleDeviceSession): AppleRuntimeClient {
-        val runtime = (appContext as FantasticApp).appleRuntime
-        runtime.requireCurrent(expected)
-        return runtime
-    }
     private val client = appleMediaClient.newBuilder()
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -402,8 +394,8 @@ internal class AppleNativeDecrypt(
     @Volatile private var segmentCache: AppleSegmentCache? = null
     @Volatile private var loggedPrepare = false
     @Volatile private var loggedDecrypt = false
-    private val replayCache = (appContext as FantasticApp).appleReplayCache
-    private val replaySession = AppleReplaySession(deviceSession.epoch, deviceSession.generation, deviceSession.accountKey)
+    private val replayCache = authorization.replayCache
+    private val replaySession = authorization.replaySession
     private var replayPreparation: AppleReplayPreparation<AppleResolvedTrack>? = null
     private var preparationProfile: ApplePlaybackProfile? = null
     private var preparationSelection: AppleReplaySelection? = null
@@ -411,7 +403,6 @@ internal class AppleNativeDecrypt(
     private val originMutex = Mutex()
     @Volatile private var restoredOrigin: AppleResolvedTrack? = null
     private var qualitySelection: AppleQualitySelection? = null
-    internal val authorization: AppleDeviceSession get() = deviceSession
 
     internal fun canFallBack(track: AppleResolvedTrack, error: IOException): Boolean =
         error.appleQualityCanFallBack() && (qualitySelection?.canReject(track.variant, error) == true ||
@@ -421,7 +412,7 @@ internal class AppleNativeDecrypt(
         priority: AppleSegmentPriority): Pair<AppleNativeDecrypt, AppleResolvedTrack> {
         check(canFallBack(track, error))
         reportMediaFailure(error)
-        val next = AppleNativeDecrypt(appContext, client, deviceSession)
+        val next = AppleNativeDecrypt(appContext, client, authorization)
         val profile = checkNotNull(preparationProfile)
         val selection = checkNotNull(preparationSelection)
         next.preparationProfile = profile
@@ -453,7 +444,7 @@ internal class AppleNativeDecrypt(
     }
 
     internal fun ensureSegmentHealthy(track: AppleResolvedTrack) {
-        deviceRuntime(deviceSession)
+        authorization.requireCurrent()
         (track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl)?.let(::ensureRangeHealthy)
         val cache = segmentCache ?: return
         val namespace = cache.namespace
@@ -470,7 +461,7 @@ internal class AppleNativeDecrypt(
         priority: AppleSegmentPriority = AppleSegmentPriority.Playback,
         download: Boolean = false,
     ): AppleResolvedTrack {
-        deviceRuntime(deviceSession)
+        authorization.requireCurrent()
         preparationProfile = profile
         preparationDownload = download
         val selection = AppleReplaySelection(adamId, wanted ?: profile.quality, profile.spatial)
@@ -506,15 +497,20 @@ internal class AppleNativeDecrypt(
         rejected: Pair<AppleVariant, IOException>? = null,
     ): AppleResolvedTrack {
         require(adamId.matches(Regex("\\d+"))) { BackendText.appleTrackIdInvalid }
-        val masterUrl = deviceRuntime(deviceSession).manifest(adamId, download, deviceSession)
+        val manifest = authorization.manifest(adamId, download)
         if (!loggedPrepare) {
             loggedPrepare = true
             PlaybackDebugDiagnostics.audio("Apple", adamId, wanted ?: profile.quality,
                 "authorize", "manifest-ready", businessCode = 1)
         }
-        val masterMediaUrl = requireHttps(masterUrl)
-        val masterText = getText(masterMediaUrl, AppleMediaStage.Master, BackendText::applePlaylistFailed)
-        val variants = parseMaster(masterText, masterMediaUrl)
+        val masterMediaUrl = requireHttps(manifest.url)
+        val variants = if (manifest.directMedia) {
+            listOf(AppleVariant(masterMediaUrl.toString(), "audio-stereo-256", "mp4a.40.2", 256_000L,
+                "2", 0, 0, widevine = true))
+        } else {
+            val masterText = getText(masterMediaUrl, AppleMediaStage.Master, BackendText::applePlaylistFailed)
+            parseMaster(masterText, masterMediaUrl)
+        }
         val selection = AppleQualitySelection(variants, wanted?.takeIf(String::isNotBlank) ?: profile.quality,
             profile.spatial, BackendText.appleQualitiesUnavailable, ::reportQuality)
         rejected?.let { selection.resumeAfter(it.first, it.second) }
@@ -801,7 +797,7 @@ internal class AppleNativeDecrypt(
         transportReady()
         beforeProcessing()
         currentCoroutineContext().ensureActive()
-        deviceRuntime(deviceSession)
+        authorization.requireCurrent()
         if (segment.keyKind == KeyKind.WIDEVINE) return AppleFetchedSegment(fetched.bytes,
             fetched.cacheIdentity ?: throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.CacheIdentity))
         val encrypted = segment.keyKind == KeyKind.TRACK || segment.keyKind == KeyKind.PREFETCH
@@ -811,11 +807,7 @@ internal class AppleNativeDecrypt(
             val uri = checkNotNull(segment.keyUri)
             try {
                 appleSampleProcessing.withRequest(priority) {
-                    deviceRuntime(deviceSession).decryptSamples(fetched.bytes, IntArray(samples.size) { samples[it].start },
-                        IntArray(samples.size) { samples[it].end - samples[it].start },
-                        Array(samples.size) { adam }, Array(samples.size) { uri },
-                        samples.mapIndexed { sampleIndex, sample -> HiroSampleMetadata(sampleIndex, sample.iv,
-                            sample.cryptBlocks, sample.skipBlocks, sample.subsamples) }, track.media.adamId, preparationDownload, deviceSession)
+                    authorization.decrypt(fetched.bytes, samples, adam, uri, track.media.adamId, preparationDownload)
                 }
             } catch (error: Exception) {
                 if (error !is CancellationException) {

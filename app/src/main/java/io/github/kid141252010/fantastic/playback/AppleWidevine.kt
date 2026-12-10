@@ -6,7 +6,6 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.MediaDrmCallback
-import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
@@ -17,7 +16,7 @@ import java.util.UUID
 internal class AppleWidevineCallback(
     private val adamId: String,
     private val uri: String,
-    private val deviceHttp: AppleDeviceHttp,
+    private val authorization: ApplePlaybackAuthorization,
 ) : MediaDrmCallback {
 
     override fun executeProvisionRequest(uuid: UUID, request: ExoMediaDrm.ProvisionRequest): ByteArray =
@@ -26,7 +25,10 @@ internal class AppleWidevineCallback(
     override fun executeKeyRequest(uuid: UUID, request: ExoMediaDrm.KeyRequest): ByteArray {
         if (uuid != C.WIDEVINE_UUID) throw IOException(LICENSE_REJECTED)
         try {
-            return runBlocking(Dispatchers.IO) { deviceHttp.license(adamId, uri, request.data) }
+            return runBlocking(Dispatchers.IO) {
+                authorization.requireCurrent()
+                authorization.license(adamId, uri, request.data).also { authorization.requireCurrent() }
+            }
         } catch (error: IOException) {
             if (error.message == LICENSE_REJECTED) throw error
             throw IOException(LICENSE_REJECTED, error)
@@ -42,9 +44,9 @@ internal class AppleWidevineCallback(
 
 @UnstableApi
 internal fun appleWidevineSessionManager(track: AppleResolvedTrack,
-    deviceHttp: AppleDeviceHttp): DefaultDrmSessionManager {
+    authorization: ApplePlaybackAuthorization): DefaultDrmSessionManager {
     val uri = track.widevineUri ?: throw IOException(AppleWidevineCallback.LICENSE_REJECTED)
-    val callback = AppleWidevineCallback(track.media.adamId, uri, deviceHttp)
+    val callback = AppleWidevineCallback(track.media.adamId, uri, authorization)
     return DefaultDrmSessionManager.Builder()
         .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
         .setMultiSession(false)

@@ -48,12 +48,18 @@ import io.github.kid141252010.fantastic.data.OnlineAccountKey
 import io.github.kid141252010.fantastic.data.OnlineLibraryAccountSnapshot
 import io.github.kid141252010.fantastic.data.OnlineLibraryBlockRule
 import io.github.kid141252010.fantastic.data.OnlineLibraryResource
+import io.github.kid141252010.fantastic.data.OnlineLibraryException
+import io.github.kid141252010.fantastic.data.OnlineLibraryFailureReason
+import io.github.kid141252010.fantastic.data.OnlineLibraryStage
 import io.github.kid141252010.fantastic.data.OnlineResourceKind
+import io.github.kid141252010.fantastic.data.OnlineResourceState
 import io.github.kid141252010.fantastic.data.OnlineSyncPolicy
 import io.github.kid141252010.fantastic.data.OnlineSyncScope
 import io.github.kid141252010.fantastic.data.OnlineSyncScopeType
 import io.github.kid141252010.fantastic.data.OnlineSyncStatus
 import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.onlineLibraryDiagnostic
+import io.github.kid141252010.fantastic.data.savedOnlineLibraryDiagnostic
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.ui.Dimens
 import io.github.kid141252010.fantastic.ui.Md3BackButton
@@ -85,6 +91,14 @@ private fun OnlineSyncScopeType.resourceKind(): OnlineResourceKind? = when (this
     OnlineSyncScopeType.Songs -> OnlineResourceKind.Song
     else -> null
 }
+
+private fun OnlineResourceKind.scopeType(): OnlineSyncScopeType = when (this) {
+    OnlineResourceKind.Playlist -> OnlineSyncScopeType.Playlists
+    OnlineResourceKind.Artist -> OnlineSyncScopeType.Artists
+    OnlineResourceKind.Album -> OnlineSyncScopeType.Albums
+    OnlineResourceKind.Song -> OnlineSyncScopeType.Songs
+}
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,11 +180,17 @@ private fun OnlineScopeEditor(app: FantasticApp, source: Source, account: Online
                         try {
                             val adapter = app.onlineLibraryAdapter(source)
                             val result = withContext(Dispatchers.IO) { adapter.read(OnlineSyncPolicy(expected)) }
-                            check(adapter.currentAccount() == expected) { "account_changed" }
-                            check(result.complete) { "incomplete" }
+                            if (adapter.currentAccount() != expected) {
+                                throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+                            }
+                            if (!result.complete) {
+                                throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
+                            }
                             discovery = result.resources
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { error = AppText.get(R.string.online_library_screen_discovery_failed, failure.javaClass.simpleName) }
+                        catch (failure: Exception) {
+                            error = AppText.get(R.string.online_library_screen_discovery_failed, onlineLibraryDiagnostic(failure))
+                        }
                         finally { loading = false }
                     }
                 }) {
@@ -221,36 +241,89 @@ private fun BlockedItemsDialog(app: FantasticApp, account: OnlineAccountKey, onD
     val disk by app.onlineLibraryStore.snapshot.collectAsStateWithLifecycle()
     val stored = disk.accounts.firstOrNull { it.account == account }
     val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val editable = stored != null && !disk.storageError && app.onlineLibraryAdapter(account.source).currentAccount() == account
+    val resources = remember(stored?.resources) {
+        stored?.resources.orEmpty().asSequence()
+            .filter { it.state == OnlineResourceState.Present }
+            .distinctBy { it.key }
+            .sortedWith(compareBy<OnlineLibraryResource>({ it.kind.ordinal }, { it.title.lowercase() }))
+            .toList()
+    }
+    val blockedIds = remember(stored?.blocks) {
+        OnlineResourceKind.entries.associateWith { kind ->
+            stored?.blocks.orEmpty().asSequence()
+                .filter { it.enabled && it.kind == kind }
+                .mapTo(hashSetOf()) { it.remoteId }
+        }
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(AppText.get(R.string.online_library_screen_blocked)) }, text = {
         Column {
             Text(AppText.get(R.string.online_library_screen_blocked_detail))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                items(stored?.blocks.orEmpty(), key = { "${it.kind}:${it.remoteId}" }) { rule ->
-                    val resource = stored?.resources?.firstOrNull { it.kind == rule.kind && it.remoteId == rule.remoteId }
-                    TextButton(onClick = {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    check(app.onlineLibraryAdapter(account.source).currentAccount() == account) { "account_changed" }
-                                    app.onlineLibraryStore.setBlock(rule.copy(enabled = false))
+            if (resources.isEmpty()) {
+                Text(AppText.get(R.string.online_library_screen_blocked_empty))
+            } else {
+                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(resources, key = { it.key }) { resource ->
+                        val ids = blockedIds[resource.kind].orEmpty()
+                        val checked = resource.remoteId in ids || resource.catalogId?.let { it in ids } == true
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = checked, enabled = editable && !busy, onCheckedChange = { enabled ->
+                                if (editable && !busy) {
+                                    busy = true
+                                    error = null
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                check(!app.onlineLibraryStore.snapshot.value.storageError) { "storage_error" }
+                                                check(app.onlineLibraryAdapter(account.source).currentAccount() == account) { "account_changed" }
+                                                check(app.onlineLibraryStore.account(account) != null) { "missing_mirror" }
+                                                app.onlineLibraryStore.setBlock(
+                                                    OnlineLibraryBlockRule(
+                                                        account = account,
+                                                        kind = resource.kind,
+                                                        remoteId = resource.remoteId,
+                                                        enabled = enabled,
+                                                        updatedAtMs = System.currentTimeMillis(),
+                                                    ),
+                                                    resource.catalogId,
+                                                )
+                                            }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            error = failure.javaClass.simpleName
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
                                 }
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (failure: Exception) { error = failure.javaClass.simpleName }
+                            })
+                            Column(Modifier.weight(1f)) {
+                                Text(resource.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val detail = onlineScopeLabel(resource.kind.scopeType()) +
+                                    resource.artist.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                    }) { Text((resource?.title ?: rule.remoteId) + " · " + AppText.get(R.string.online_library_screen_unblock)) }
+                    }
                 }
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text(AppText.get(R.string.player_close)) } })
 }
 
-private fun syncStatus(snapshot: OnlineLibraryAccountSnapshot?): String = AppText.get(when (snapshot?.sync?.status) {
-    null, OnlineSyncStatus.Never -> R.string.online_library_screen_sync_never
-    OnlineSyncStatus.Running -> R.string.online_library_screen_sync_running
-    OnlineSyncStatus.Complete -> R.string.online_library_screen_sync_count
-    OnlineSyncStatus.Partial -> R.string.online_library_screen_sync_partial
-    OnlineSyncStatus.Failed -> R.string.online_library_screen_sync_failed
-    OnlineSyncStatus.AccountChanged -> R.string.online_library_screen_account_changed
-}, snapshot?.resources?.size ?: 0)
+private fun syncStatus(snapshot: OnlineLibraryAccountSnapshot?): String {
+    val status = AppText.get(when (snapshot?.sync?.status) {
+        null, OnlineSyncStatus.Never -> R.string.online_library_screen_sync_never
+        OnlineSyncStatus.Running -> R.string.online_library_screen_sync_running
+        OnlineSyncStatus.Complete -> R.string.online_library_screen_sync_count
+        OnlineSyncStatus.Partial -> R.string.online_library_screen_sync_partial
+        OnlineSyncStatus.Failed -> R.string.online_library_screen_sync_failed
+        OnlineSyncStatus.AccountChanged -> R.string.online_library_screen_account_changed
+    }, snapshot?.resources?.size ?: 0)
+    val diagnostic = savedOnlineLibraryDiagnostic(snapshot?.sync?.errorClass) ?: return status
+    return status + "\n" + AppText.get(R.string.online_library_screen_diagnostic, diagnostic)
+}

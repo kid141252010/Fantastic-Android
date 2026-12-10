@@ -18,6 +18,7 @@
     <string name="online_library_screen_discover">Read available items</string>
     <string name="online_library_screen_discovering">Reading available items…</string>
     <string name="online_library_screen_discovery_failed">Read failed: %1$s</string>
+    <string name="online_library_screen_diagnostic">Diagnostic (stage:reason:optional status code): %1$s</string>
     <string name="online_library_screen_discovery_incomplete">The read was incomplete; existing mirror and choices were kept</string>
     <string name="online_library_screen_discovery_ready">%1$d available items found</string>
     <string name="online_library_screen_scope">Sync scope</string>
@@ -34,7 +35,8 @@
     <string name="online_library_screen_block">Block this item</string>
     <string name="online_library_screen_unblock">Unblock</string>
     <string name="online_library_screen_blocked">Blocked items</string>
-    <string name="online_library_screen_blocked_detail">Blocking affects this mirror only; it never deletes provider data.</string>
+    <string name="online_library_screen_blocked_detail">Check items to block; uncheck them to restore. Blocking affects this local mirror only and never deletes provider data.</string>
+    <string name="online_library_screen_blocked_empty">No account-mirror resources are available to block.</string>
     <string name="online_library_screen_no_account">Sign in to this provider first.</string>
     <string name="online_library_screen_browse_empty">Nothing is visible online. Complete a sync first.</string>
     <string name="online_library_screen_search">Search online mirror</string>

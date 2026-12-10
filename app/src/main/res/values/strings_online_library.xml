@@ -18,6 +18,7 @@
     <string name="online_library_screen_discover">读取可选项目</string>
     <string name="online_library_screen_discovering">正在读取可选项目…</string>
     <string name="online_library_screen_discovery_failed">读取失败：%1$s</string>
+    <string name="online_library_screen_diagnostic">诊断（阶段:原因:可选状态码）：%1$s</string>
     <string name="online_library_screen_discovery_incomplete">读取不完整，未替换现有镜像或选项</string>
     <string name="online_library_screen_discovery_ready">已发现 %1$d 个可选项目</string>
     <string name="online_library_screen_scope">同步范围</string>
@@ -34,7 +35,8 @@
     <string name="online_library_screen_block">屏蔽此项目</string>
     <string name="online_library_screen_unblock">取消屏蔽</string>
     <string name="online_library_screen_blocked">已屏蔽项目</string>
-    <string name="online_library_screen_blocked_detail">屏蔽只影响本机镜像，不会删除平台内容。</string>
+    <string name="online_library_screen_blocked_detail">勾选资源以屏蔽，取消勾选即可恢复。屏蔽只影响本机镜像，不会删除平台内容。</string>
+    <string name="online_library_screen_blocked_empty">当前账号镜像中没有可屏蔽的资源。</string>
     <string name="online_library_screen_no_account">请先登录此平台账号。</string>
     <string name="online_library_screen_browse_empty">没有可显示的在线项目，请先完成同步。</string>
     <string name="online_library_screen_search">搜索在线镜像</string>

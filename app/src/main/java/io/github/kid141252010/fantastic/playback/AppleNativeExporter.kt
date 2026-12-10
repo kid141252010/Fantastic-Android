@@ -5,8 +5,6 @@ import android.media.MediaDrm
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import io.github.kid141252010.fantastic.FantasticApp
-import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
-import io.github.kid141252010.fantastic.data.AppleDeviceHttp
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.Prefs
 import java.io.File
@@ -22,7 +20,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
-/** Device-authorized export uses the playback resolver, scheduler and sample decryptor. */
+/** Explicit downloads require device permission; automatic cache work retains the playback authorization. */
 @UnstableApi
 internal class AppleNativeExporter(
     private val context: Context,
@@ -31,26 +29,33 @@ internal class AppleNativeExporter(
 ) {
     suspend fun export(request: FullAudioRequest, target: File, reserve: (Long) -> Unit,
         progress: (Int?) -> Unit): AudioFileInfo = withContext(Dispatchers.IO) {
-        val runtime = (context.applicationContext as FantasticApp).appleRuntime
+        val app = context.applicationContext as FantasticApp
+        val source = request.resolvedApple
+        val runtime = if (source?.decrypt?.authorization is ApplePlaybackAuthorization.Server) null else app.appleRuntime
         val lease = "export:${UUID.randomUUID()}"
-        runtime.retainLease(lease)
+        runtime?.retainLease(lease)
         var drm: DrmSession? = null
-        var authorization: AppleDeviceSession? = null
+        var authorization: ApplePlaybackAuthorization? = null
         try {
-            val session = runtime.playbackSession()
-            authorization = session
-            val key = PlaybackCacheKey.device(session.accountKey, request.storefront, request.track.id)
+            val selected = source?.decrypt?.authorization
+                ?: ApplePlaybackAuthorization.Device(app, checkNotNull(runtime).playbackSession())
+            authorization = selected
+            selected.requireCurrent()
+            val key = selected.cacheKey(request.storefront, request.track.id)
                 ?: throw IOException(BackendText.applePlaybackSourceInvalid)
-            if (request.appleKey != null && request.appleKey != key) throw IOException(BackendText.appleCacheSourceMismatch)
-            var decrypt = AppleNativeDecrypt(context, appleMediaClient, session)
+            if (request.appleKey != null && request.appleKey != key || source != null &&
+                (source.key != key || source.track.media.adamId != request.track.id)) {
+                throw IOException(BackendText.appleCacheSourceMismatch)
+            }
+            var decrypt = source?.decrypt ?: AppleNativeDecrypt(context, appleMediaClient, selected)
             val profile = applePlaybackProfile(context, prefs).copy(quality = request.quality, spatial = "off")
-            // Playback permission is not offline permission. Never fall back to the Server transport.
-            var track = decrypt.prepare(request.track.id, request.quality, profile,
+            // Only explicit downloads obtain a fresh offline grant. Automatic work uses its original resolver.
+            var track = source?.track ?: decrypt.prepare(request.track.id, request.quality, profile,
                 request.appleSegmentPriority, download = true)
             var completed: AudioFileInfo? = null
             while (completed == null) {
                 try {
-                    runtime.requireCurrent(session)
+                    selected.requireCurrent()
                     if (request.appleGroup != null && request.appleGroup != track.variant.groupId ||
                         request.appleCodecs != null && request.appleCodecs != track.variant.codecs) {
                         throw IOException(BackendText.appleCacheQualityChanged)
@@ -66,7 +71,7 @@ internal class AppleNativeExporter(
                         progress(output.nextSegment * 99 / track.media.segments.size)
                         // A fully committed retry needs neither another license nor another sample decrypt.
                         if (track.variant.widevine && output.nextSegment < track.media.segments.size) {
-                            drm = openWidevine(track, session)
+                            drm = openWidevine(track, selected)
                         }
                         supervisorScope {
                             val window = AppleSegmentWindow(decrypt.segmentSource(track, request.appleSegmentPriority),
@@ -75,7 +80,7 @@ internal class AppleNativeExporter(
                                 while (output.nextSegment < track.media.segments.size) {
                                     currentCoroutineContext().ensureActive()
                                     val raw = window.read(output.nextSegment)
-                                    runtime.requireCurrent(session)
+                                    selected.requireCurrent()
                                     output.append(raw, drm?.let { crypto -> { bytes, offset, size, iv ->
                                         crypto.decrypt(bytes, offset, size, iv)
                                     } })
@@ -83,7 +88,7 @@ internal class AppleNativeExporter(
                                 }
                             } finally { window.close() }
                         }
-                        runtime.requireCurrent(session)
+                        selected.requireCurrent()
                         val duration = output.finish()
                         val expected = maxOf(request.track.durationMs, request.expectedDurationMs)
                         if (duration <= 0L) throw IOException(BackendText.appleAudioTrackEmpty)
@@ -105,12 +110,14 @@ internal class AppleNativeExporter(
         } catch (error: IOException) {
             // These public resolver failures identify an expired/refused resource, not a disk or mux failure.
             if (error is AppleMediaHttpFailure && error.status in listOf(401, 403, 404, 410)) {
-                authorization?.let { runtime.forgetManifest(request.track.id, true, it) }
+                (authorization as? ApplePlaybackAuthorization.Device)?.let {
+                    if (source == null) app.appleRuntime.forgetManifest(request.track.id, true, it.session)
+                }
             }
             if (error is AppleLocalVerificationFailure) throw IOException(BackendText.appleLocalVerificationFailed(error.point.code), error)
             throw error
         } finally {
-            try { drm?.close() } finally { runtime.releaseLease(lease) }
+            try { drm?.close() } finally { runtime?.releaseLease(lease) }
         }
     }
 
@@ -118,7 +125,7 @@ internal class AppleNativeExporter(
         val sourceText = track.media.sourceText ?: return null
         val hash = MessageDigest.getInstance("SHA-256")
         fun add(value: String) { hash.update(value.toByteArray(Charsets.UTF_8)); hash.update(0.toByte()) }
-        add(key.appleAccountKey.orEmpty()); add(key.storefront); add(key.trackId)
+        add(key.server); add(key.appleAccountKey.orEmpty()); add(key.storefront); add(key.trackId)
         add(track.variant.groupId); add(track.variant.codecs); add(track.variant.sampleRate.toString()); add(track.variant.bitDepth.toString())
         add(resource.total.toString()); add(resource.strongEtag.orEmpty()); add(resource.finalResource.orEmpty())
         hash.update(track.initBytes)
@@ -127,7 +134,7 @@ internal class AppleNativeExporter(
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    private suspend fun openWidevine(track: AppleResolvedTrack, session: AppleDeviceSession): DrmSession {
+    private suspend fun openWidevine(track: AppleResolvedTrack, authorization: ApplePlaybackAuthorization): DrmSession {
         val drm = MediaDrm(C.WIDEVINE_UUID)
         var id: ByteArray? = null
         try {
@@ -135,9 +142,9 @@ internal class AppleNativeExporter(
             val pssh = track.widevinePssh ?: throw IOException(BackendText.licenseRejected)
             val uri = track.widevineUri ?: throw IOException(BackendText.licenseRejected)
             val request = drm.getKeyRequest(id, pssh, "audio/mp4", MediaDrm.KEY_TYPE_STREAMING, null)
-            val runtime = (context.applicationContext as FantasticApp).appleRuntime
-            val license = AppleDeviceHttp(runtime, session.accountKey, session).license(track.media.adamId, uri, request.data)
-            runtime.requireCurrent(session)
+            authorization.requireCurrent()
+            val license = authorization.license(track.media.adamId, uri, request.data)
+            authorization.requireCurrent()
             try { drm.provideKeyResponse(id, license) } finally { license.fill(0) }
             if (pssh.size < 48 || pssh[8].toInt() != 1 ||
                 ByteBuffer.wrap(pssh, 28, 4).order(ByteOrder.BIG_ENDIAN).int != 1) throw IOException(BackendText.licenseRejected)

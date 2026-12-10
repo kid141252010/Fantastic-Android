@@ -220,6 +220,7 @@
     <string name="backend_apple_country_invalid">Apple Music 國家無效</string>
     <string name="backend_apple_cache_song_mismatch">Apple ALAC 快取與目前曲目不相符</string>
     <string name="backend_apple_playback_source_invalid">Apple 播放來源無效</string>
+    <string name="backend_apple_playback_source_missing">沒有可用的 Apple Music 播放來源；請登入本人的 Apple 帳號或設定 Fantastic 伺服器</string>
     <string name="backend_alac_playback_failed">ALAC 播放失敗</string>
     <string name="backend_apple_song_id_invalid">Apple 歌曲 ID 無效</string>
     <string name="backend_apple_lyrics_tags_invalid">歌詞語言或文字系統標籤無效</string>
