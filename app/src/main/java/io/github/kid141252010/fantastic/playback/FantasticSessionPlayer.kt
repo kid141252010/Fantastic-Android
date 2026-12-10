@@ -162,6 +162,7 @@ internal class FantasticSessionPlayer(
                     it.song.uid == native.currentMediaItem.occurrence()
             }
             if (selected != null) engineSelected(selected.song, selected.requestId)
+            requests.activate(selected?.requestId?.takeIf { !stopped && native.playerError == null }, native.isPlaying)
             val error = native.playerError
             if (error != null) {
                 clearNativeFormat()
@@ -223,7 +224,6 @@ internal class FantasticSessionPlayer(
                     publish()
                 }
         }
-        scope.launch { cache.runPending() }
         scope.launch {
             val runtime = (appContext as io.github.kid141252010.fantastic.FantasticApp).appleRuntime
             runtime.state.map { it.accountKey }.distinctUntilChanged().collect { account ->
@@ -426,13 +426,8 @@ internal class FantasticSessionPlayer(
         Log.i(TAG, "Playing ${stream.song.track.mediaId} occurrence=${stream.song.uid} quality=$quality mime=${format.sampleMimeType} " +
             "codecs=${format.codecs?.appleLogToken() ?: "-"} " +
             when { stream.cached != null -> "cache=${stream.cached.fileId}"; stream.offline != null -> "download"; else -> "online" })
-        val key = stream.key ?: return
-        if (stream.offline != null) return
-        cache.markPlayed(key)
-        if (stream.cached != null || source.qualities.none { it.id == quality }) return
-        cache.enqueue(PlaybackRendition(stream.song.track, stream.song.uid, stream.requestedQuality, quality,
-            native.duration, format, stream.requestId, resolvedNetease = resolution,
-            neteaseRequestQuality = stream.quality.takeIf { source == Source.Netease }, key = key))
+        requests.activate(stream.requestId, prefetch = true)
+        stream.key?.let(cache::markPlayed)
     }
 
 
@@ -578,7 +573,7 @@ internal class FantasticSessionPlayer(
         stopped = true
         lastStart = null
         clearNativeFormat()
-        cache.cancelPending()
+        requests.activate(null)
         cache.pinCurrent(null)
         if (appleActive) {
             if (selectedStream?.offline != null) apple.stop() else apple.pause()
@@ -593,7 +588,6 @@ internal class FantasticSessionPlayer(
             released = true
             native.removeListener(nativeListener)
             native.removeAnalyticsListener(analyticsListener)
-            cache.cancelPending()
             cache.pinCurrent(null)
             requests.clear()
             scope.cancel()
@@ -897,6 +891,7 @@ internal class FantasticSessionPlayer(
                 cache.pinCurrent(selected.cached?.fileId)
                 native.repeatMode = engineRepeatMode()
                 native.setMediaItems(run.map(::mediaItem), before.size, at)
+                requests.activate(selected.requestId)
                 native.playWhenReady = playing
                 if (playing) native.prepare()
             }
@@ -978,6 +973,7 @@ internal class FantasticSessionPlayer(
             cache.pinCurrent(selected.cached?.fileId)
             run = run.toMutableList().apply { set(index, selected) }
             native.replaceMediaItem(index, mediaItem(selected))
+            requests.activate(selected.requestId)
             native.seekTo(index, at)
             native.playWhenReady = playing
             native.prepare()
@@ -1017,7 +1013,6 @@ internal class FantasticSessionPlayer(
         stoppedPositionMs = null
         stopped = false
         queueSection.reset()
-        cache.cancelPending()
         cache.pinCurrent(null)
         cacheRecovery = null
         clearNativeFormat()
