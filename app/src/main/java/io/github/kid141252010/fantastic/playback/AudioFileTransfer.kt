@@ -286,7 +286,7 @@ internal class AudioFileTransfer(
         val writtenBytes get() = synchronized(this) { written }
     }
 
-    private fun verifyAudio(file: File, expectedDurationMs: Long, strict: Boolean, quality: String): AudioFileInfo {
+    internal fun verifyAudio(file: File, expectedDurationMs: Long, strict: Boolean, quality: String): AudioFileInfo {
         val extractor = MediaExtractor()
         val format = try {
             extractor.setDataSource(file.path)
