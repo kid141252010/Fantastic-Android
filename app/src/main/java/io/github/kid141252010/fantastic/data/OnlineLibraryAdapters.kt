@@ -144,8 +144,14 @@ internal class AppleOnlineLibraryAdapter(
         OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
     }
 
+    override fun validatePlaylistName(name: String) {
+        if (name.isBlank() || name.length > 200) {
+            throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+        }
+    }
+
     override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = bound(account) { http ->
-        require(name.isNotBlank() && name.length <= 200)
+        validatePlaylistName(name)
         val response = request(http, account, "/v1/me/library/playlists", body = buildJsonObject {
             put("attributes", buildJsonObject { put("name", name.trim()) })
         }.toString(), post = true)

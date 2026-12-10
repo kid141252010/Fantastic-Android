@@ -695,7 +695,9 @@ class MusicLibrary internal constructor(context: Context, private val database: 
         saveVerifiedBackup: (String) -> Unit,
     ) {
         durableMigration { current ->
-            check(!current.persistenceError) { "Local library persistence must recover before migration" }
+            if (current.persistenceError) {
+                throw OnlineLibraryException(OnlineLibraryStage.Backup, OnlineLibraryFailureReason.LocalNotReady)
+            }
             saveVerifiedBackup(encodeSnapshot(current))
             if (!clear) current else {
                 val selectedSource = requireNotNull(source) { "Choose a platform before replacing local content" }

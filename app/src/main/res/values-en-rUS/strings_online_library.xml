@@ -93,7 +93,7 @@
     <string name="online_library_song_create_playlist">Create playlist and add</string>
     <string name="online_library_song_receipt">Online write-back result</string>
     <string name="online_library_song_confirmed">Write-back confirmed</string>
-    <string name="online_library_song_unconfirmed">Submitted but not yet confirmed</string>
+    <string name="online_library_song_unconfirmed">Target membership has not been confirmed</string>
     <string name="online_library_song_failed">Write-back not confirmed: %1$s</string>
     <string name="online_library_song_sign_in">Sign in before writing back.</string>
     <string name="online_library_settings_sync">Online library sync</string>
@@ -102,4 +102,12 @@
     <string name="online_library_migration_abandon_detail">Stop further local write-back only. Completed provider actions are not undone; no cloud songs or playlists are deleted.</string>
     <string name="online_library_resolve_confirm">Resume the pending write into playlist “%1$s” (ID: %2$s), account: %3$s. Only missing songs will be added.</string>
     <string name="online_library_screen_migration_replace_requires_sync">Sign in and complete a full sync for this account first. Failed or incomplete syncs never remove local content.</string>
+    <string name="online_library_write_pending">This account has a pending write-back. Resume or end it in “Migration and write-back” first.</string>
+    <string name="online_library_write_no_pending">This account has no write-back to recover. Refresh this page.</string>
+    <string name="online_library_write_local_not_ready">The local library is not ready or could not be saved. Write-back stopped and your data was kept.</string>
+    <string name="online_library_write_sync_required">Configure and enable online sync for this provider before merging. Independent write-back is unaffected.</string>
+    <string name="online_library_write_backup_invalid">The migration backup failed verification. Write-back stopped; original files were kept.</string>
+    <string name="online_library_write_merge_incomplete">Song write-back results were kept, but the merge did not complete. %1$s</string>
+    <string name="online_library_write_invalid_input">Invalid write-back parameters. Check the playlist name length and control characters.</string>
+    <string name="online_library_write_membership_unconfirmed">Target membership has not been confirmed</string>
 </resources>

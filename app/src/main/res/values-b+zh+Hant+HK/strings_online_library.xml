@@ -93,7 +93,7 @@
     <string name="online_library_song_create_playlist">建立播放清單並加入</string>
     <string name="online_library_song_receipt">線上寫回結果</string>
     <string name="online_library_song_confirmed">已確認寫回</string>
-    <string name="online_library_song_unconfirmed">已提交但尚未確認</string>
+    <string name="online_library_song_unconfirmed">目標成員尚未確認</string>
     <string name="online_library_song_failed">未確認寫回：%1$s</string>
     <string name="online_library_song_sign_in">請先登入後寫回。</string>
     <string name="online_library_settings_sync">線上資料庫同步</string>
@@ -102,4 +102,12 @@
     <string name="online_library_migration_abandon_detail">只停止本機繼續寫回，不撤銷已完成的平台操作，也不會刪除雲端歌曲或播放清單。</string>
     <string name="online_library_resolve_confirm">將未完成寫回恢復到播放清單「%1$s」（ID：%2$s），帳戶：%3$s。只補入尚不存在的歌曲。</string>
     <string name="online_library_screen_migration_replace_requires_sync">請先登入此平台並完成一次完整同步。同步失敗或不完整時不會移除本機內容。</string>
+    <string name="online_library_write_pending">此帳戶有待恢復寫回，請先在「遷移與寫回」中繼續或結束記錄。</string>
+    <string name="online_library_write_no_pending">此帳戶沒有可恢復的寫回記錄，請重新整理頁面。</string>
+    <string name="online_library_write_local_not_ready">本機資料庫尚未就緒或儲存失敗，已停止寫回並保留資料。</string>
+    <string name="online_library_write_sync_required">合併前請先設定並啟用此平台的線上同步；獨立寫回不受影響。</string>
+    <string name="online_library_write_backup_invalid">遷移備份驗證失敗，已停止寫回；原檔案已保留。</string>
+    <string name="online_library_write_merge_incomplete">歌曲寫回結果已保留，但合併未完成。%1$s</string>
+    <string name="online_library_write_invalid_input">寫回參數無效，請檢查播放清單名稱長度及控制字元。</string>
+    <string name="online_library_write_membership_unconfirmed">目標成員尚未確認</string>
 </resources>

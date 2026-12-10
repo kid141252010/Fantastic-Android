@@ -249,6 +249,7 @@ internal interface ProviderOnlineLibraryAdapter {
     val source: Source
     fun currentAccount(): OnlineAccountKey?
     suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult
+    fun validatePlaylistName(name: String)
     suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource
     suspend fun addTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
 }
@@ -259,7 +260,11 @@ internal enum class OnlineWriteTargetKind { Library, Favorites, Playlist }
 @Serializable
 internal data class OnlineWriteTarget(val kind: OnlineWriteTargetKind, val playlistId: String = "")
 
-internal data class OnlineWriteReceipt(val confirmedIds: List<String>, val unconfirmedIds: List<String> = emptyList())
+internal data class OnlineWriteReceipt(
+    val confirmedIds: List<String>,
+    val unconfirmedIds: List<String> = emptyList(),
+    val diagnostics: List<String> = emptyList(),
+)
 
 internal data class OnlineSyncRunResult(
     val status: OnlineSyncStatus,

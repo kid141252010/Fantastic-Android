@@ -54,6 +54,7 @@ internal data class OnlineMigrationOperation(
     val tracks: List<Track> = emptyList(),
     val blocks: List<OnlineLibraryBlockRule> = emptyList(),
     val confirmedAtMs: Long = 0,
+    val diagnostics: List<String> = emptyList(),
 )
 
 internal data class LibraryMigrationState(
@@ -69,6 +70,7 @@ internal data class OnlineMigrationWriteReport(
     val account: OnlineAccountKey,
     val playlistId: String?,
     val items: List<OnlineMigrationItem>,
+    val diagnostics: List<String> = emptyList(),
 )
 
 @Serializable
@@ -124,32 +126,46 @@ internal class LibraryMigrationCoordinator(
             when (mode) {
                 LocalLibraryMigrationMode.Keep -> Unit
                 LocalLibraryMigrationMode.Replace -> {
-                    val selectedSource = requireNotNull(source) { "Choose a platform before replacing local content" }
-                    val expected = requireNotNull(account) { "Sign in before replacing local content" }
-                    require(expected.source == selectedSource && isCurrentAccount(expected)) { "Online account changed" }
+                    val selectedSource = source
+                        ?: throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+                    val expected = account
+                        ?: throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+                    if (expected.source != selectedSource || !isCurrentAccount(expected)) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+                    }
                     val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
-                        ?: throw IllegalStateException("Sync the selected account before replacing local content")
-                    check(stored.policy.enabled && stored.sync.status == OnlineSyncStatus.Complete && stored.sync.completedAtMs > 0) {
-                        "A complete sync is required before replacing local content"
+                    if (stored == null || !stored.policy.enabled) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
+                    }
+                    if (stored.sync.status != OnlineSyncStatus.Complete || stored.sync.completedAtMs <= 0) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
                     }
                     backupLocked(clear = true, source = selectedSource)
                 }
                 LocalLibraryMigrationMode.Merge -> {
-                    val selectedSource = requireNotNull(source) { "Choose a platform before merging local content" }
-                    val expected = requireNotNull(account) { "Sign in before merging local content" }
-                    require(expected.source == selectedSource && isCurrentAccount(expected)) { "Online account changed" }
+                    val selectedSource = source
+                        ?: throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+                    val expected = account
+                        ?: throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+                    if (expected.source != selectedSource || !isCurrentAccount(expected)) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+                    }
+                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
+                    if (stored == null || !stored.policy.enabled) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
+                    }
                     val tracks = localTracks().filter { it.source == selectedSource }.mapTo(hashSetOf()) { it.source to it.id }
-                    check(tracks.isNotEmpty()) { "No local songs are available to merge" }
                     val operation = disk.operations.filter { it.account.sameAccount(expected) && it.confirmedAtMs > 0 }
                         .maxByOrNull { it.confirmedAtMs }
-                        ?: throw IllegalStateException("Write and verify every local song before merging")
+                        ?: throw OnlineLibraryException(OnlineLibraryStage.Merge, OnlineLibraryFailureReason.Incomplete)
                     val confirmed = operation.items.asSequence().filter { it.status == OnlineMigrationItemStatus.Confirmed }
                         .mapTo(hashSetOf()) { it.source to it.id }
-                    check(tracks.all { it in confirmed }) { "Some local songs are not confirmed on the selected platform" }
-                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
-                        ?: throw IllegalStateException("The selected account has no cached library")
-                    check(stored.sync.status == OnlineSyncStatus.Complete && stored.sync.completedAtMs >= operation.confirmedAtMs) {
-                        "Refresh and verify the platform library after writing local songs"
+                    if (tracks.isEmpty() || !tracks.all { it in confirmed }) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Merge, OnlineLibraryFailureReason.Incomplete)
+                    }
+                    if (stored.sync.status != OnlineSyncStatus.Complete || stored.sync.completedAtMs <= 0 ||
+                        stored.sync.completedAtMs < operation.confirmedAtMs) {
+                        throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
                     }
                 }
             }
@@ -164,7 +180,7 @@ internal class LibraryMigrationCoordinator(
     suspend fun restore() = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoaded(); requireJournal()
-            check(disk.backups.isNotEmpty()) { "No migration backup is available" }
+            if (disk.backups.isEmpty()) throw OnlineLibraryException(OnlineLibraryStage.Backup, OnlineLibraryFailureReason.BackupInvalid)
             val backups = disk.backups.sortedByDescending { it.atMs }.map { readBackup(it).library }
             library.migrationRestore(backups)
             save(disk.copy(mode = LocalLibraryMigrationMode.Keep))
@@ -199,14 +215,16 @@ internal class LibraryMigrationCoordinator(
         mutex.withLock {
             ensureLoaded(); requireJournal()
             requireAccount(adapter, account)
-            check(disk.operations.none { it.account.sameAccount(account) && it.stage != OnlineMigrationStage.Complete && it.stage != OnlineMigrationStage.Abandoned }) {
-                "Resolve or resume the pending migration before starting another write"
+            if (disk.operations.any { it.account.sameAccount(account) && it.stage != OnlineMigrationStage.Complete && it.stage != OnlineMigrationStage.Abandoned }) {
+                throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.PendingOperation)
             }
-            require(target != OnlineWriteTargetKind.Library || account.source == Source.Apple) { "Unsupported library target" }
+            if (target == OnlineWriteTargetKind.Library && account.source != Source.Apple) {
+                throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+            }
             val name = playlistName.trim()
-            require(target != OnlineWriteTargetKind.Playlist || name.isNotEmpty() && name.length <= 200) { "Playlist name is required" }
+            if (target == OnlineWriteTargetKind.Playlist) adapter.validatePlaylistName(name)
             val clean = tracks.distinctBy { it.source to it.id }.map(::journalTrack)
-            require(clean.size <= MAX_TRACKS) { "Too many migration tracks" }
+            if (clean.size > MAX_TRACKS) throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
             val rules = blocks.filter { it.account.sameAccount(account) && it.enabled }
             val activeRules = currentBlocks?.invoke(account) ?: rules
             val items = clean.map { track ->
@@ -231,15 +249,30 @@ internal class LibraryMigrationCoordinator(
                 try {
                     requireAccount(adapter, account)
                     val playlist = adapter.createPlaylist(account, name)
-                    requireAccount(adapter, account)
-                    check(playlist.kind == OnlineResourceKind.Playlist && playlist.remoteId.isNotBlank()) { "Invalid created playlist" }
+                    if (playlist.kind != OnlineResourceKind.Playlist || playlist.remoteId.isBlank()) {
+                        throw OnlineLibraryException(OnlineLibraryStage.CreatePlaylist, OnlineLibraryFailureReason.Malformed)
+                    }
                     operation = operation.copy(playlistId = playlist.remoteId, stage = OnlineMigrationStage.Writing)
                     // Persist the exact provider ID before the first addTracks call.
                     put(operation)
+                    requireAccount(adapter, account)
                 } catch (error: CancellationException) {
                     throw error
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    if (error is OnlineLibraryException && error.stage == OnlineLibraryStage.Journal) throw error
+                    val createdId = (error as? OnlineLibraryException)?.createdPlaylistId ?: operation.playlistId
+                    val changed = adapter.currentAccount() != account ||
+                        (error as? OnlineLibraryException)?.reason == OnlineLibraryFailureReason.AccountChanged
+                    val failure = if (changed) OnlineLibraryException(OnlineLibraryStage.Account,
+                        OnlineLibraryFailureReason.AccountChanged) else error
+                    if (changed && createdId == null) throw failure
+                    if (!changed) requireAccount(adapter, account)
+                    // A known ID belongs to the original intent even if its session just changed.
+                    // Save that checkpoint without issuing any compensating provider request.
                     operation = operation.copy(stage = OnlineMigrationStage.NeedsReview,
+                        playlistId = createdId,
+                        diagnostics = savedOnlineWriteDiagnostics(operation.diagnostics +
+                            onlineLibraryDiagnostic(failure, OnlineLibraryStage.CreatePlaylist)),
                         items = operation.items.map { if (it.status == OnlineMigrationItemStatus.Skipped) it else
                             it.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "creation_needs_review") })
                     put(operation)
@@ -275,10 +308,12 @@ internal class LibraryMigrationCoordinator(
     ): OnlineMigrationWriteReport = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoaded(); requireJournal(); requireAccount(adapter, account)
-            require(playlistId.isNotBlank() && playlistId.length <= 256 && playlistId.none { it.isISOControl() }) { "Invalid playlist ID" }
+            if (playlistId.isBlank() || playlistId.length > 256 || playlistId.any { it.isISOControl() }) {
+                throw OnlineLibraryException(OnlineLibraryStage.Recovery, OnlineLibraryFailureReason.InvalidInput)
+            }
             var operation = pendingForRecovery(account)
-            require(operation.targetKind == OnlineWriteTargetKind.Playlist.name && operation.playlistId == null) {
-                "Only uncertain playlist creation can be resolved"
+            if (operation.targetKind != OnlineWriteTargetKind.Playlist.name || operation.playlistId != null) {
+                throw OnlineLibraryException(OnlineLibraryStage.Recovery, OnlineLibraryFailureReason.TargetRejected)
             }
             if (operation.account != account) operation = operation.copy(account = account)
             backupLocked(clear = false)
@@ -303,11 +338,7 @@ internal class LibraryMigrationCoordinator(
             operation.items[it].status != OnlineMigrationItemStatus.Skipped }
         for (indices in pending.chunked(100)) {
             currentCoroutineContext().ensureActive()
-            if (!isCurrentAccount(adapter.currentAccount(), operation.account)) {
-                operation = operation.copy(stage = OnlineMigrationStage.NeedsReview)
-                put(operation)
-                return report(operation)
-            }
+            requireAccount(adapter, operation.account)
             val rules = currentBlocks?.invoke(operation.account) ?: operation.blocks
             val items = operation.items.toMutableList()
             val batch = indices.filter { index ->
@@ -320,37 +351,46 @@ internal class LibraryMigrationCoordinator(
             // Persist every in-flight item before a batch can change the provider account.
             put(operation)
             if (batch.isEmpty()) continue
+            var diagnostics = emptyList<String>()
             val receipt = try {
                 requireAccount(adapter, operation.account)
                 adapter.addTracks(operation.account, target, batch.map { operation.tracks[it] }).also {
                     requireAccount(adapter, operation.account)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-            val current = isCurrentAccount(adapter.currentAccount(), operation.account)
+            catch (error: Exception) {
+                if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.AccountChanged) throw error
+                requireAccount(adapter, operation.account)
+                diagnostics = listOf(onlineLibraryDiagnostic(error, OnlineLibraryStage.WriteTracks))
+                null
+            }
+            diagnostics = savedOnlineWriteDiagnostics(diagnostics + receipt?.diagnostics.orEmpty())
             val confirmed = receipt?.confirmedIds.orEmpty().toHashSet()
             val unconfirmed = receipt?.unconfirmedIds.orEmpty().toHashSet()
             val results = operation.items.toMutableList()
             batch.forEach { index ->
                 val item = results[index]
-                results[index] = when {
-                    !current -> item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "account_changed")
-                    receipt == null -> item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "write_not_confirmed")
-                    item.id in confirmed -> item.copy(status = OnlineMigrationItemStatus.Confirmed, reason = "")
-                    item.id in unconfirmed -> item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "accepted_not_read_back")
-                    else -> item.copy(status = OnlineMigrationItemStatus.Failed, reason = "not_confirmed_by_provider")
+                results[index] = if (item.id in confirmed && item.id !in unconfirmed) {
+                    item.copy(status = OnlineMigrationItemStatus.Confirmed, reason = "")
+                } else {
+                    item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "target_membership_not_confirmed")
                 }
             }
-            operation = operation.copy(items = results, stage = if (current && receipt != null) OnlineMigrationStage.Writing else OnlineMigrationStage.NeedsReview)
+            val needsReview = diagnostics.isNotEmpty() || batch.any { results[it].status != OnlineMigrationItemStatus.Confirmed }
+            operation = operation.copy(items = results,
+                diagnostics = savedOnlineWriteDiagnostics(operation.diagnostics + diagnostics),
+                stage = if (needsReview) OnlineMigrationStage.NeedsReview else OnlineMigrationStage.Writing)
             put(operation)
-            if (!current || receipt == null) return report(operation)
+            if (needsReview) return report(operation)
         }
         val allConfirmed = operation.items.isNotEmpty() && operation.items.all { it.status == OnlineMigrationItemStatus.Confirmed }
+        val diagnostics = if (allConfirmed) emptyList() else operation.diagnostics
         operation = operation.copy(
-            stage = if (operation.items.all {
+            stage = if (diagnostics.isEmpty() && operation.items.all {
                 it.status == OnlineMigrationItemStatus.Confirmed || it.status == OnlineMigrationItemStatus.Skipped
             }) OnlineMigrationStage.Complete else OnlineMigrationStage.NeedsReview,
             confirmedAtMs = if (allConfirmed) System.currentTimeMillis() else 0,
+            diagnostics = diagnostics,
         )
         put(operation)
         return report(operation)
@@ -383,18 +423,21 @@ internal class LibraryMigrationCoordinator(
 
     private fun pendingForRecovery(account: OnlineAccountKey): OnlineMigrationOperation =
         disk.operations.firstOrNull { it.stage != OnlineMigrationStage.Complete && it.stage != OnlineMigrationStage.Abandoned && it.account.sameAccount(account) }
-            ?: throw IllegalStateException("No pending migration for this signed-in account")
+            ?: throw OnlineLibraryException(OnlineLibraryStage.Recovery, OnlineLibraryFailureReason.NoPendingOperation)
 
     private fun isCurrentAccount(current: OnlineAccountKey?, expected: OnlineAccountKey): Boolean =
         current == expected
 
     private fun requireAccount(adapter: ProviderOnlineLibraryAdapter, account: OnlineAccountKey) {
-        check(adapter.source == account.source && isCurrentAccount(adapter.currentAccount(), account)) { "Online account changed" }
+        if (adapter.source != account.source || !isCurrentAccount(adapter.currentAccount(), account)) {
+            throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+        }
     }
 
 
     private fun report(operation: OnlineMigrationOperation) =
-        OnlineMigrationWriteReport(operation.account, operation.playlistId, operation.items)
+        OnlineMigrationWriteReport(operation.account, operation.playlistId, operation.items,
+            savedOnlineWriteDiagnostics(operation.diagnostics))
 
     private fun put(operation: OnlineMigrationOperation) {
         val index = disk.operations.indexOfFirst { it.operationId == operation.operationId }
@@ -403,29 +446,48 @@ internal class LibraryMigrationCoordinator(
     }
 
     private suspend fun backupLocked(clear: Boolean, source: Source? = null) {
-        library.migrationBackup(clear, source) { text ->
-            library.validateMigrationBackup(text)
-            val backup = MigrationBackup(atMs = System.currentTimeMillis(), version = BuildConfig.VERSION_NAME,
-                sha256 = sha256(text), library = text)
-            val ref = MigrationBackupRef("backup-${backup.atMs}-${UUID.randomUUID()}.json", backup.atMs, backup.version, backup.sha256)
-            writeFile(AtomicFile(File(directory, ref.name)), json.encodeToString(backup))
-            check(readBackup(ref) == backup) { "Migration backup verification failed" }
-            save(disk.copy(backups = disk.backups + ref))
+        try {
+            library.migrationBackup(clear, source) { text ->
+                try {
+                    library.validateMigrationBackup(text)
+                } catch (_: Exception) {
+                    throw OnlineLibraryException(OnlineLibraryStage.Backup, OnlineLibraryFailureReason.BackupInvalid)
+                }
+                val backup = MigrationBackup(atMs = System.currentTimeMillis(), version = BuildConfig.VERSION_NAME,
+                    sha256 = sha256(text), library = text)
+                val ref = MigrationBackupRef("backup-${backup.atMs}-${UUID.randomUUID()}.json", backup.atMs, backup.version, backup.sha256)
+                writeFile(AtomicFile(File(directory, ref.name)), json.encodeToString(backup), stage = OnlineLibraryStage.Backup)
+                if (readBackup(ref) != backup) {
+                    throw OnlineLibraryException(OnlineLibraryStage.Backup, OnlineLibraryFailureReason.BackupInvalid)
+                }
+                save(disk.copy(backups = disk.backups + ref))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: OnlineLibraryException) {
+            throw error
+        } catch (_: Exception) {
+            throw OnlineLibraryException(OnlineLibraryStage.Backup, OnlineLibraryFailureReason.Storage)
         }
     }
 
-    private fun readBackup(ref: MigrationBackupRef): MigrationBackup {
-        require(ref.name.matches(Regex("backup-[0-9]+-[a-f0-9-]+\\.json"))) { "Invalid backup path" }
+    private fun readBackup(ref: MigrationBackupRef): MigrationBackup = try {
+        require(ref.name.matches(Regex("backup-[0-9]+-[a-f0-9-]+\\.json")))
         val backup = json.decodeFromString<MigrationBackup>(readFile(AtomicFile(File(directory, ref.name)), MAX_BACKUP_BYTES))
         check(backup.schema == 1 && backup.atMs == ref.atMs && backup.version == ref.version &&
-            backup.sha256 == ref.sha256 && sha256(backup.library) == ref.sha256) { "Migration backup checksum mismatch" }
+            backup.sha256 == ref.sha256 && sha256(backup.library) == ref.sha256)
         library.validateMigrationBackup(backup.library)
-        return backup
+        backup
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        throw OnlineLibraryException(OnlineLibraryStage.Backup,
+            if (error is IOException) OnlineLibraryFailureReason.Storage else OnlineLibraryFailureReason.BackupInvalid)
     }
 
     private fun load(): MigrationDisk = try {
         if (!journal.baseFile.exists() && !File(journal.baseFile.path + ".bak").exists()) MigrationDisk()
-        else json.decodeFromString<MigrationDisk>(readFile(journal, MAX_JOURNAL_BYTES)).also { stored ->
+        else json.decodeFromString<MigrationDisk>(readFile(journal, MAX_JOURNAL_BYTES)).let { stored ->
             require(stored.schema == 1)
             stored.backups.forEach { readBackup(it) }
             stored.operations.forEach { operation ->
@@ -435,9 +497,13 @@ internal class LibraryMigrationCoordinator(
                     it.source == operation.tracks[index].source && it.id == operation.tracks[index].id
                 } })
             }
+            stored.copy(operations = stored.operations.map { operation ->
+                operation.copy(diagnostics = savedOnlineWriteDiagnostics(operation.diagnostics))
+            })
         }
     } catch (error: Exception) {
-        loadFailure = error
+        loadFailure = error as? OnlineLibraryException
+            ?: OnlineLibraryException(OnlineLibraryStage.Journal, OnlineLibraryFailureReason.Storage)
         MigrationDisk()
     }
 
@@ -455,7 +521,7 @@ internal class LibraryMigrationCoordinator(
     }
 
     private fun requireJournal() {
-        loadFailure?.let { throw IOException("Migration recovery journal is unreadable; original files were preserved", it) }
+        loadFailure?.let { throw it }
     }
 
     private fun project() = LibraryMigrationState(disk.mode, disk.backups.isNotEmpty(),
@@ -470,17 +536,28 @@ internal class LibraryMigrationCoordinator(
         mutableState.value = project()
     }
 
-    private fun writeFile(file: AtomicFile, text: String, limit: Int = MAX_BACKUP_BYTES) {
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= limit) { "Migration storage limit exceeded" }
-        check(directory.isDirectory || directory.mkdirs()) { "Cannot create private migration directory" }
-        val stream = file.startWrite()
+    private fun writeFile(
+        file: AtomicFile,
+        text: String,
+        limit: Int = MAX_BACKUP_BYTES,
+        stage: OnlineLibraryStage = OnlineLibraryStage.Journal,
+    ) {
         try {
-            stream.write(bytes)
-            file.finishWrite(stream)
-        } catch (error: Exception) {
-            file.failWrite(stream)
-            throw error
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            require(bytes.size <= limit)
+            check(directory.isDirectory || directory.mkdirs())
+            val stream = file.startWrite()
+            try {
+                stream.write(bytes)
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw OnlineLibraryException(stage, OnlineLibraryFailureReason.Storage)
         }
     }
 

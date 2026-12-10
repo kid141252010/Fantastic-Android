@@ -641,6 +641,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private data class LibraryPlaylist(
         val tid: Long, val dirId: Long, val owner: String, val title: String,
         val artwork: String? = null, val favorite: Boolean = false,
+        val ownedByCurrentAccount: Boolean = false,
     ) {
         val id: String get() = tid.toString()
         fun resource() = OnlineLibraryResource(
@@ -678,6 +679,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             artworkUrl(value.text("picurl").ifEmpty { value.text("picUrl") }.ifEmpty { value.text("cover") })
                 ?.takeIf { it.length <= 2000 },
             favorite = !owned || dir == 201L,
+            ownedByCurrentAccount = owned,
         )
     }
 
@@ -710,14 +712,26 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
     }
 
-    private fun playlistInfo(data: JsonObject, account: OnlineAccountKey, favorite: Boolean): LibraryPlaylist {
+    private fun playlistInfo(
+        data: JsonObject,
+        account: OnlineAccountKey,
+        favorite: Boolean,
+        expectedOwned: LibraryPlaylist? = null,
+    ): LibraryPlaylist {
         val info = data["dirinfo"] as? JsonObject ?: throw protocolError()
         val creator = info["creator"] as? JsonObject ?: throw protocolError()
-        val owner = creator.text("musicid").takeIf { positiveId(it) != null } ?: throw protocolError()
         val tid = positiveId(info.text("id").ifEmpty { info.text("tid") }.ifEmpty { info.text("dissid") })
             ?: throw protocolError()
         val dir = info.number("dirid") ?: info.number("dirId") ?: throw protocolError()
-        if (dir < 0 || (favorite && (owner != account.accountId || dir != 201L))) throw protocolError()
+        val creatorId = creator.text("musicid")
+        val owner = if (creatorId == "0" && !favorite && expectedOwned != null &&
+            expectedOwned.ownedByCurrentAccount && expectedOwned.owner == account.accountId &&
+            expectedOwned.tid == tid && expectedOwned.dirId == dir && info.number("dir_show") == 2L &&
+            info.number("owndir") == 1L) {
+            expectedOwned.owner
+        } else creatorId.takeIf { positiveId(it) != null } ?: throw protocolError()
+        if (dir < 0 || (favorite && (owner != account.accountId || dir != 201L)) ||
+            (expectedOwned != null && owner != expectedOwned.owner)) throw protocolError()
         return LibraryPlaylist(tid, dir, owner, info.libraryText("title", "dissname", "name", "dirName"),
             artworkUrl(info.text("picurl").ifEmpty { info.text("cover") })?.takeIf { it.length <= 2000 }, favorite)
     }
@@ -743,7 +757,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val ownFavorites = playlist.owner == account.accountId && playlist.dirId == 201L
             val page = playlistPage(account, if (ownFavorites) 0 else playlist.tid,
                 if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
-            val actual = playlistInfo(page, account, ownFavorites)
+            val actual = playlistInfo(page, account, ownFavorites,
+                expectedOwned = playlist.takeIf { it.ownedByCurrentAccount && !ownFavorites })
             if (actual.tid != playlist.tid || actual.owner != playlist.owner || actual.dirId != playlist.dirId) incompleteLibrary()
             val count = page.libraryTotal("total_song_num")
             if (total != null && total != count) incompleteLibrary()
@@ -889,7 +904,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         for (playlist in owned + collected + liked) {
             val old = playlists[playlist.tid]
             if (old != null && (old.owner != playlist.owner || old.dirId != playlist.dirId)) incompleteLibrary()
-            playlists[playlist.tid] = playlist.copy(favorite = playlist.favorite || old?.favorite == true)
+            playlists[playlist.tid] = playlist.copy(favorite = playlist.favorite || old?.favorite == true,
+                ownedByCurrentAccount = playlist.ownedByCurrentAccount || old?.ownedByCurrentAccount == true)
         }
         if (scope.type == OnlineSyncScopeType.Playlists && scope.ids.any { id -> playlists.values.none { it.id == id } }) {
             incompleteLibrary()
@@ -940,91 +956,163 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
     }
 
-    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource {
-        librarySession(account)
+    override fun validatePlaylistName(name: String) {
         val title = name.trim()
-        require(title.isNotBlank() && title.length <= 100 && title.none { it.isISOControl() }) { "QQ 歌单名称无效" }
-        val data = libraryRequest(account, "music.musicasset.PlaylistBaseWrite", "AddPlaylist",
-            buildJsonObject { put("dirName", title) })
-        if (data.number("retCode") != 0L) throw IOException("QQ 未确认歌单创建成功，不会自动重试")
-        val result = data["result"] as? JsonObject ?: throw protocolError()
-        val tid = positiveId(result.text("tid")) ?: throw protocolError()
-        val dir = positiveId(result.text("dirId")) ?: throw protocolError()
-        val confirmed = ownedPlaylists(account).singleOrNull { it.tid == tid && it.dirId == dir }
-            ?: throw IOException("QQ 新歌单尚未通过当前账号归属回读确认，请刷新后检查，勿重复创建")
-        librarySession(account)
-        return confirmed.resource()
+        if (title.isBlank() || title.length > 100 || title.any { it.isISOControl() }) {
+            throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+        }
+    }
+
+    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource {
+        validatePlaylistName(name)
+        var stage = OnlineLibraryStage.CreatePlaylist
+        var createdPlaylistId: String? = null
+        try {
+            librarySession(account)
+            val data = libraryRequest(account, "music.musicasset.PlaylistBaseWrite", "AddPlaylist",
+                buildJsonObject { put("dirName", name.trim()) })
+            requireWriteSuccess(data)
+            val result = data["result"] as? JsonObject ?: throw protocolError()
+            val tid = positiveId(result.text("tid")) ?: throw protocolError()
+            createdPlaylistId = tid.toString()
+            val dir = positiveId(result.text("dirId")) ?: throw protocolError()
+            stage = OnlineLibraryStage.ResolveTarget
+            val confirmed = ownedPlaylists(account).singleOrNull { it.tid == tid && it.dirId == dir }
+                ?: throw OnlineLibraryException(stage, OnlineLibraryFailureReason.Incomplete)
+            librarySession(account)
+            return confirmed.resource()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val failure = writeFailure(account, stage, error)
+            throw OnlineLibraryException(failure.stage, failure.reason, failure.numericCode,
+                createdPlaylistId ?: failure.createdPlaylistId)
+        }
     }
 
     override suspend fun addTracks(
         account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
     ): OnlineWriteReceipt {
-        librarySession(account)
-        require(target.kind != OnlineWriteTargetKind.Library) { "QQ 不支持独立的加入资料库操作，请选择我喜欢或歌单" }
-        require(tracks.size <= LIBRARY_LIMIT) { "QQ 写入曲目超过安全上限" }
-        require(tracks.all { it.source == source && songMid(it.id) &&
-            (it.providerAccountId == null || it.providerAccountId == account.accountId) }) { "QQ 歌曲来源或账号不一致" }
-        val ids = tracks.map { it.id }.distinct()
-        if (ids.isEmpty()) return OnlineWriteReceipt(emptyList())
-        val (liked, euin) = favoriteIdentity(account)
-        val playlist = when (target.kind) {
-            OnlineWriteTargetKind.Favorites -> liked
-            OnlineWriteTargetKind.Playlist -> ownedPlaylists(account).singleOrNull { it.id == target.playlistId }
-                ?: throw IOException("QQ 写入目标不是当前账号创建的歌单")
-            OnlineWriteTargetKind.Library -> throw IOException("QQ 不支持独立资料库写入")
-        }
-        // Resume may revisit a batch whose reply was lost. Never append a known member again.
-        val existing = libraryPlaylistSongs(account, playlist, euin).map {
-            it.text("mid").takeIf(::songMid) ?: throw protocolError()
-        }.toHashSet()
-        val missing = ids.filterNot { it in existing }
-        if (missing.isEmpty()) {
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
             librarySession(account)
-            return OnlineWriteReceipt(ids)
-        }
-        val nativeSongs = ArrayList<Pair<Long, Int>>(missing.size)
-        for (batch in missing.chunked(DETAIL_BATCH_SIZE)) {
-            val data = libraryRequest(account, "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo", buildJsonObject {
-                put("ids", JsonArray(emptyList()))
-                put("mids", JsonArray(batch.map(::JsonPrimitive)))
-                put("types", JsonArray(batch.map { JsonPrimitive(1) }))
-            })
-            val found = linkedMapOf<String, Pair<Long, Int>>()
-            for (entry in data.array("tracks")) {
-                val song = songObject(entry.objectValue())
-                val mid = song.text("mid").takeIf { it in batch } ?: throw protocolError()
-                val id = positiveId(song.text("id")) ?: throw protocolError()
-                val type = song.number("type")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: throw protocolError()
-                val writeType = when (type) { 0, 1 -> 0; 5, 111, 112, 113 -> type; else -> 1 }
-                if (found.put(mid, id to writeType) != null) throw protocolError()
+            require(target.kind != OnlineWriteTargetKind.Library)
+            require(tracks.size <= LIBRARY_LIMIT)
+            require(tracks.all { it.source == source && songMid(it.id) &&
+                (it.providerAccountId == null || it.providerAccountId == account.accountId) })
+            val ids = tracks.map { it.id }.distinct()
+            if (ids.isEmpty()) return OnlineWriteReceipt(emptyList())
+            val (playlist, euin) = when (target.kind) {
+                OnlineWriteTargetKind.Favorites -> favoriteIdentity(account)
+                OnlineWriteTargetKind.Playlist -> {
+                    val owned = ownedPlaylists(account).singleOrNull { it.id == target.playlistId }
+                        ?: throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
+                    if (owned.dirId == 201L) throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
+                    owned to ""
+                }
+                OnlineWriteTargetKind.Library -> throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
             }
-            if (found.keys != batch.toSet()) incompleteLibrary()
-            nativeSongs.addAll(batch.map { found.getValue(it) })
-        }
-        // No automatic write retry. Even business success is not a confirmation until read-back.
-        for (batch in nativeSongs.chunked(DETAIL_BATCH_SIZE)) {
-            val data = try {
-                libraryRequest(account, "music.musicasset.PlaylistDetailWrite", "AddSonglist", buildJsonObject {
-                    put("dirId", playlist.dirId)
-                    put("tid", if (target.kind == OnlineWriteTargetKind.Favorites) 0L else playlist.tid)
-                    put("bFmtUtf8", true)
-                    put("v_songInfo", JsonArray(batch.map { (id, type) -> buildJsonObject {
-                        put("songId", id)
-                        put("songType", type)
-                    } }))
-                })
-            } catch (_: IOException) {
-                // A lost reply may have committed a batch. Read it back, never resend it.
+            // Resume reads the real target before resolving or sending only its missing members.
+            val existing = libraryPlaylistSongs(account, playlist, euin).map {
+                it.text("mid").takeIf(::songMid) ?: throw protocolError()
+            }.toHashSet()
+            val missing = ids.filterNot { it in existing }
+            if (missing.isEmpty()) {
                 librarySession(account)
-                break
+                return OnlineWriteReceipt(ids)
             }
-            if (data.number("retCode") != 0L) break
+            stage = OnlineLibraryStage.ResolveTracks
+            val nativeSongs = ArrayList<Pair<Long, Int>>(missing.size)
+            for (batch in missing.chunked(DETAIL_BATCH_SIZE)) {
+                val data = libraryRequest(account, "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo", buildJsonObject {
+                    put("ids", JsonArray(emptyList()))
+                    put("mids", JsonArray(batch.map(::JsonPrimitive)))
+                    put("types", JsonArray(batch.map { JsonPrimitive(1) }))
+                })
+                val found = linkedMapOf<String, Pair<Long, Int>>()
+                for (entry in data.array("tracks")) {
+                    val song = songObject(entry.objectValue())
+                    val mid = song.text("mid").takeIf { it in batch } ?: throw protocolError()
+                    val id = positiveId(song.text("id")) ?: throw protocolError()
+                    val type = song.number("type")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: throw protocolError()
+                    val writeType = when (type) { 0, 1 -> 0; 5, 111, 112, 113 -> type; else -> 1 }
+                    if (found.put(mid, id to writeType) != null) throw protocolError()
+                }
+                if (found.keys != batch.toSet()) incompleteLibrary()
+                nativeSongs.addAll(batch.map { found.getValue(it) })
+            }
+            stage = OnlineLibraryStage.WriteTracks
+            var diagnostics = emptyList<String>()
+            // A failed reply may have committed a prefix. Stop sending, then read once, never retry.
+            for (batch in nativeSongs.chunked(DETAIL_BATCH_SIZE)) {
+                try {
+                    val data = libraryRequest(account, "music.musicasset.PlaylistDetailWrite", "AddSonglist", buildJsonObject {
+                        put("dirId", playlist.dirId)
+                        put("tid", if (target.kind == OnlineWriteTargetKind.Favorites) 0L else playlist.tid)
+                        put("bFmtUtf8", true)
+                        put("v_songInfo", JsonArray(batch.map { (id, type) -> buildJsonObject {
+                            put("songId", id)
+                            put("songType", type)
+                        } }))
+                    })
+                    requireWriteSuccess(data)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val failure = writeFailure(account, stage, error)
+                    if (failure.reason == OnlineLibraryFailureReason.AccountChanged) throw failure
+                    diagnostics = listOf(failure.diagnostic)
+                    break
+                }
+            }
+            stage = OnlineLibraryStage.VerifyTracks
+            val present = try {
+                libraryPlaylistSongs(account, playlist, euin).map {
+                    it.text("mid").takeIf(::songMid) ?: throw protocolError()
+                }.toHashSet().also { librarySession(account) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val failure = writeFailure(account, stage, error)
+                if (failure.reason == OnlineLibraryFailureReason.AccountChanged) throw failure
+                return OnlineWriteReceipt(emptyList(), ids, savedOnlineWriteDiagnostics(diagnostics + failure.diagnostic))
+            }
+            val unconfirmed = ids.filterNot { it in present }
+            if (unconfirmed.isEmpty()) diagnostics = emptyList()
+            else if (diagnostics.isEmpty()) diagnostics = listOf(
+                OnlineLibraryException(stage, OnlineLibraryFailureReason.Incomplete).diagnostic)
+            return OnlineWriteReceipt(ids.filter { it in present }, unconfirmed, savedOnlineWriteDiagnostics(diagnostics))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
         }
-        val present = libraryPlaylistSongs(account, playlist, euin).map {
-            it.text("mid").takeIf(::songMid) ?: throw protocolError()
-        }.toHashSet()
-        librarySession(account)
-        return OnlineWriteReceipt(ids.filter { it in present }, ids.filterNot { it in present })
+    }
+
+    private fun requireWriteSuccess(data: JsonObject) {
+        val retCode = data.number("retCode") ?: throw protocolError()
+        if (retCode != 0L) throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 写入被拒绝", retCode)
+        for (field in listOf("code", "subcode")) {
+            if (!data.containsKey(field)) continue
+            val code = data.number(field) ?: throw protocolError()
+            if (code != 0L) throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 写入被拒绝", code)
+        }
+    }
+
+    private fun writeFailure(account: OnlineAccountKey, stage: OnlineLibraryStage, error: Exception): OnlineLibraryException {
+        val reason = when {
+            currentAccount() != account -> OnlineLibraryFailureReason.AccountChanged
+            error is OnlineLibraryException -> error.reason
+            error is RequestFailure -> error.reason
+            error is IllegalArgumentException || error is ClassCastException -> OnlineLibraryFailureReason.Malformed
+            else -> OnlineLibraryFailureReason.Unexpected
+        }
+        val numericCode = when (error) {
+            is OnlineLibraryException -> error.numericCode
+            is RequestFailure -> error.numericCode
+            else -> null
+        }?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business }
+        return OnlineLibraryException(stage, reason, numericCode, (error as? OnlineLibraryException)?.createdPlaylistId)
     }
 
     override suspend fun resolveAudio(track: Track, quality: String, accountId: String): ProviderAudioAddress {

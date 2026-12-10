@@ -2,7 +2,7 @@ package io.github.kid141252010.fantastic.data
 
 import java.io.IOException
 
-/** Only fixed identifiers and numeric protocol status values may leave a library read. */
+/** Only fixed identifiers and numeric protocol status values may leave a library operation. */
 internal enum class OnlineLibraryStage(val code: String) {
     Account("account"),
     CreatedPlaylists("qq_created_playlists"),
@@ -15,6 +15,17 @@ internal enum class OnlineLibraryStage(val code: String) {
     Read("read"),
     Commit("commit"),
     Storage("storage"),
+    WritePreflight("write_preflight"),
+    Backup("write_backup"),
+    Journal("write_journal"),
+    CreatePlaylist("write_create_playlist"),
+    ResolveTarget("write_target"),
+    ResolveTracks("write_resolve_tracks"),
+    WriteTracks("write_tracks"),
+    VerifyTracks("write_verify"),
+    Refresh("write_refresh"),
+    Merge("write_merge"),
+    Recovery("write_recovery"),
 }
 
 internal enum class OnlineLibraryFailureReason(val code: String) {
@@ -27,6 +38,13 @@ internal enum class OnlineLibraryFailureReason(val code: String) {
     Incomplete("incomplete"),
     Storage("storage"),
     Unexpected("unexpected"),
+    PendingOperation("pending_operation"),
+    NoPendingOperation("no_pending_operation"),
+    LocalNotReady("local_not_ready"),
+    SyncRequired("sync_required"),
+    BackupInvalid("backup_invalid"),
+    TargetRejected("target_rejected"),
+    InvalidInput("invalid_input"),
 }
 
 /** Never retain an upstream exception: its message/cause may contain account data or a URL. */
@@ -34,7 +52,10 @@ internal class OnlineLibraryException(
     val stage: OnlineLibraryStage,
     val reason: OnlineLibraryFailureReason,
     val numericCode: Long? = null,
-) : IOException("${stage.code}:${reason.code}${numericCode?.let { ":$it" }.orEmpty()}") {
+    val createdPlaylistId: String? = null,
+) : IOException("${stage.code}:${reason.code}${numericCode?.takeIf {
+    reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business
+}?.let { ":$it" }.orEmpty()}") {
     val diagnostic: String get() = message!!
 }
 
@@ -51,3 +72,6 @@ internal fun savedOnlineLibraryDiagnostic(value: String?): String? {
     if (fields.size == 3 && (fields[1] !in listOf("http", "business") || fields[2].toLongOrNull() == null)) return null
     return value
 }
+
+internal fun savedOnlineWriteDiagnostics(values: Iterable<String>): List<String> =
+    values.asSequence().mapNotNull(::savedOnlineLibraryDiagnostic).distinct().take(4).toList()

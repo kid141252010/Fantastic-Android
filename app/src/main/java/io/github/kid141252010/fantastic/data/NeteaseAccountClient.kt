@@ -227,79 +227,162 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
     }
 
-    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = withContext(Dispatchers.IO) {
-        require(name.isNotBlank() && name == name.trim() && name.length <= MAX_PLAYLIST_NAME && name.none { it.code < 0x20 || it.code in 0x7f..0x9f }) {
-            "Invalid NetEase playlist name"
+    override fun validatePlaylistName(name: String) {
+        if (name.isBlank() || name != name.trim() || name.length > MAX_PLAYLIST_NAME ||
+            name.any { it.code < 0x20 || it.code in 0x7f..0x9f }) {
+            throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
         }
-        val bound = onlineAccount(account)
-        // A timeout is ambiguous. Neither transport nor this operation retries creation.
-        val created = accountRequest(bound, PLAYLIST_CREATE_PATH, buildJsonObject {
-            put("name", name); put("privacy", "0"); put("type", "NORMAL")
-        }, Mode.Weapi).objectField("playlist")
-        val id = validId(created.text("id"))
-        requirePlaylistOwner(created, account.accountId)
-        val listed = userPlaylists(bound).singleOrNull { it.text("id") == id } ?: incompleteLibrary()
-        requirePlaylistOwner(listed, account.accountId)
-        val detail = libraryPlaylist(bound, id)
-        requirePlaylistOwner(detail, account.accountId)
-        if (detail.requiredName("name") != name) protocolError()
-        ensureOnlineAccount(account)
-        playlistResource(detail, favorite = false, now = System.currentTimeMillis())
+    }
+
+    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = withContext(Dispatchers.IO) {
+        validatePlaylistName(name)
+        var stage = OnlineLibraryStage.CreatePlaylist
+        var createdPlaylistId: String? = null
+        try {
+            val bound = onlineAccount(account)
+            // A timeout is ambiguous. Neither transport nor this operation retries creation.
+            val created = accountRequest(bound, PLAYLIST_CREATE_PATH, buildJsonObject {
+                put("name", name); put("privacy", "0"); put("type", "NORMAL")
+            }, Mode.Weapi).objectField("playlist")
+            val id = validId(created.text("id"))
+            createdPlaylistId = id
+            stage = OnlineLibraryStage.ResolveTarget
+            val listed = userPlaylists(bound).singleOrNull { it.text("id") == id } ?: incompleteLibrary()
+            requirePlaylistOwner(listed, account.accountId)
+            val detail = libraryPlaylist(bound, id)
+            requirePlaylistOwner(detail, account.accountId)
+            if (listed.requiredName("name") != name || detail.requiredName("name") != name) protocolError()
+            ensureOnlineAccount(account)
+            playlistResource(detail, favorite = false, now = System.currentTimeMillis())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val failure = writeFailure(account, stage, error)
+            throw OnlineLibraryException(failure.stage, failure.reason, failure.numericCode,
+                createdPlaylistId ?: failure.createdPlaylistId)
+        }
     }
 
     override suspend fun addTracks(
         account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
     ): OnlineWriteReceipt = withContext(Dispatchers.IO) {
-        require(target.kind != OnlineWriteTargetKind.Library) { "NetEase requires a favorites or playlist target" }
-        require(tracks.size <= MAX_ONLINE_WRITE_TRACKS) { "Too many NetEase write tracks" }
-        val ids = tracks.map { track ->
-            require(track.source == source && (track.providerAccountId == null || track.providerAccountId == account.accountId)) {
-                "NetEase write track belongs to another source or account"
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
+            require(target.kind != OnlineWriteTargetKind.Library)
+            require(tracks.size <= MAX_ONLINE_WRITE_TRACKS)
+            val ids = tracks.map { track ->
+                require(track.source == source && (track.providerAccountId == null || track.providerAccountId == account.accountId))
+                validId(track.id)
+            }.distinct()
+            val bound = onlineAccount(account)
+            val playlists = userPlaylists(bound)
+            val favorites = target.kind == OnlineWriteTargetKind.Favorites
+            val targetId = when (target.kind) {
+                OnlineWriteTargetKind.Favorites -> {
+                    require(target.playlistId.isEmpty())
+                    validId(favoritePlaylist(playlists, account.accountId).text("id"))
+                }
+                OnlineWriteTargetKind.Playlist -> validId(target.playlistId)
+                OnlineWriteTargetKind.Library -> throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
             }
-            validId(track.id)
-        }.distinct()
-        val bound = onlineAccount(account)
-        val playlists = userPlaylists(bound)
-        val targetId = when (target.kind) {
-            OnlineWriteTargetKind.Favorites -> {
-                require(target.playlistId.isEmpty()) { "Favorites do not accept a playlist override" }
-                validId(favoritePlaylist(playlists, account.accountId).text("id"))
+            val listed = playlists.singleOrNull { it.text("id") == targetId }
+                ?: throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
+            requirePlaylistOwner(listed, account.accountId)
+            val existing = readVerifiedTargetIds(bound, targetId, favorites).toHashSet()
+            val missing = ids.filterNot { it in existing }
+            if (missing.isEmpty()) {
+                ensureOnlineAccount(account)
+                return@withContext OnlineWriteReceipt(ids)
             }
-            OnlineWriteTargetKind.Playlist -> validId(target.playlistId)
-            OnlineWriteTargetKind.Library -> error("Unsupported NetEase write target")
+            // Only members that need a write require authenticated numeric song details.
+            stage = OnlineLibraryStage.ResolveTracks
+            songDetails(bound, missing)
+            stage = OnlineLibraryStage.WriteTracks
+            var diagnostics = emptyList<String>()
+            try {
+                if (favorites) {
+                    for (id in missing) accountRequest(bound, LIKE_PATH, buildJsonObject {
+                        put("alg", "itembased"); put("trackId", id); put("like", true); put("time", "3")
+                    }, Mode.Weapi)
+                } else {
+                    for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
+                        put("op", "add"); put("pid", targetId)
+                        put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
+                    }, Mode.Eapi)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // No resend or alternative encryption/profile: preserve the original failure.
+                diagnostics = writeDiagnostics(account, stage, error)
+            }
+            stage = OnlineLibraryStage.VerifyTracks
+            val present = try {
+                readVerifiedTargetIds(bound, targetId, favorites).toHashSet().also { ensureOnlineAccount(account) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                return@withContext OnlineWriteReceipt(emptyList(), ids,
+                    savedOnlineWriteDiagnostics(diagnostics + writeDiagnostics(account, stage, error)))
+            }
+            val unconfirmed = ids.filterNot { it in present }
+            diagnostics = if (unconfirmed.isEmpty()) emptyList() else savedOnlineWriteDiagnostics(diagnostics +
+                OnlineLibraryException(stage, OnlineLibraryFailureReason.Incomplete).diagnostic)
+            OnlineWriteReceipt(ids.filter { it in present }, unconfirmed, diagnostics)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
         }
-        val listed = playlists.singleOrNull { it.text("id") == targetId } ?: throw IOException("NetEase write target is not in this account")
-        requirePlaylistOwner(listed, account.accountId)
-        val before = libraryPlaylist(bound, targetId)
-        requirePlaylistOwner(before, account.accountId)
-        // Resolve numeric identity through authenticated detail, never from caller metadata.
-        songDetails(bound, ids)
-        val beforeIds = playlistIds(before)
-        val likedBefore = if (target.kind == OnlineWriteTargetKind.Favorites) favoriteIds(bound) else null
-        if (likedBefore != null && (beforeIds.size != likedBefore.size || beforeIds.toSet() != likedBefore.toSet())) incompleteLibrary()
-        val existing = (likedBefore ?: beforeIds).toHashSet()
-        val missing = ids.filterNot { it in existing }
-        if (target.kind == OnlineWriteTargetKind.Favorites) {
-            for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) for (id in batch) {
-                accountRequest(bound, LIKE_PATH, buildJsonObject {
-                    put("alg", "itembased"); put("trackId", id); put("like", true); put("time", "3")
-                }, Mode.Weapi)
-            }
-        } else {
-            for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
-                put("op", "add"); put("pid", targetId)
-                put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
-            }, Mode.Eapi)
+    }
+
+    private suspend fun readVerifiedTargetIds(account: Account, playlistId: String, favorites: Boolean): List<String> {
+        ensureAccount(account)
+        val playlist = libraryPlaylist(account, playlistId)
+        requirePlaylistOwner(playlist, account.session.accountId)
+        val ids = playlistIds(playlist)
+        if (favorites) {
+            val liked = favoriteIds(account)
+            if (ids.size != liked.size || ids.toHashSet() != liked.toHashSet()) incompleteLibrary()
         }
-        val after = libraryPlaylist(bound, targetId)
-        requirePlaylistOwner(after, account.accountId)
-        val afterIds = playlistIds(after)
-        val likedAfter = if (target.kind == OnlineWriteTargetKind.Favorites) favoriteIds(bound) else null
-        if (likedAfter != null && (afterIds.size != likedAfter.size || afterIds.toSet() != likedAfter.toSet())) incompleteLibrary()
-        val present = afterIds.toHashSet()
-        if (likedAfter != null) present.retainAll(likedAfter.toHashSet())
-        ensureOnlineAccount(account)
-        OnlineWriteReceipt(ids.filter { it in present }, ids.filterNot { it in present })
+        ensureAccount(account)
+        return ids
+    }
+
+    private fun writeFailure(account: OnlineAccountKey, stage: OnlineLibraryStage, error: Exception): OnlineLibraryException {
+        val reason = when {
+            currentAccount() != account -> OnlineLibraryFailureReason.AccountChanged
+            error is OnlineLibraryException -> error.reason
+            error is ProviderLoginException -> when (error.failure) {
+                ProviderLoginFailure.Network -> OnlineLibraryFailureReason.Transport
+                ProviderLoginFailure.Http -> OnlineLibraryFailureReason.Http
+                ProviderLoginFailure.Protocol -> OnlineLibraryFailureReason.Malformed
+                ProviderLoginFailure.Rejected, ProviderLoginFailure.VerificationRequired ->
+                    if (error.businessCode != null) OnlineLibraryFailureReason.Business else OnlineLibraryFailureReason.Authentication
+                ProviderLoginFailure.Expired -> OnlineLibraryFailureReason.Authentication
+                ProviderLoginFailure.InvalidInput -> OnlineLibraryFailureReason.InvalidInput
+            }
+            error is IOException || error is IllegalArgumentException || error is ClassCastException -> OnlineLibraryFailureReason.Malformed
+            else -> OnlineLibraryFailureReason.Unexpected
+        }
+        val numericCode = when {
+            error is OnlineLibraryException -> error.numericCode
+            error is ProviderLoginException && reason == OnlineLibraryFailureReason.Http -> error.httpStatus?.toLong()
+            error is ProviderLoginException && reason == OnlineLibraryFailureReason.Business -> error.businessCode?.toLong()
+            else -> null
+        }?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business }
+        return OnlineLibraryException(stage, reason, numericCode, (error as? OnlineLibraryException)?.createdPlaylistId)
+    }
+
+    private fun writeDiagnostics(account: OnlineAccountKey, stage: OnlineLibraryStage, error: Exception): List<String> {
+        val failure = writeFailure(account, stage, error)
+        if (failure.reason == OnlineLibraryFailureReason.AccountChanged) throw failure
+        val diagnostics = mutableListOf(failure.diagnostic)
+        if (error is ProviderLoginException) {
+            error.httpStatus?.let { diagnostics += OnlineLibraryException(stage, OnlineLibraryFailureReason.Http, it.toLong()).diagnostic }
+            error.businessCode?.let { diagnostics += OnlineLibraryException(stage, OnlineLibraryFailureReason.Business, it.toLong()).diagnostic }
+        }
+        return savedOnlineWriteDiagnostics(diagnostics)
     }
 
     private suspend fun userPlaylists(account: Account): List<JsonObject> =
@@ -407,9 +490,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private fun requirePlaylistOwner(playlist: JsonObject, accountId: String) {
         if (validId(playlist.objectField("creator").text("userId")) != accountId) {
-            throw IOException("NetEase playlist is not owned by this account")
+            throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
         }
-        playlist.optionalId("userId")?.let { if (it != accountId) protocolError() }
+        playlist.optionalId("userId")?.let {
+            if (it != accountId) throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
+        }
     }
 
     private fun playlistResource(playlist: JsonObject, favorite: Boolean, now: Long): OnlineLibraryResource = OnlineLibraryResource(
@@ -424,7 +509,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         else -> protocolError()
     }
 
-    private fun incompleteLibrary(): Nothing = throw IOException("NetEase online library response is incomplete or exceeds supported limits")
+    private fun incompleteLibrary(): Nothing = throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
 
 
     override suspend fun beginWebLogin(mode: ProviderWebLoginMode): ProviderWebLoginChallenge = loginOperation("web_create") {
