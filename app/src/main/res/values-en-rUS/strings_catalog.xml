@@ -17,6 +17,7 @@
     <string name="catalog_search_back">Back to Search</string>
     <string name="catalog_search_clear">Clear Search</string>
     <string name="catalog_search_region">Apple Music search region: %1$s. Tap to change.</string>
+    <string name="catalog_search_region_required">Choose an Apple Music region before searching.</string>
     <string name="catalog_library_tab">Library</string>
     <string name="catalog_search_top_results">Top Results</string>
     <string name="catalog_library_search_title">Search Library</string>
@@ -28,6 +29,7 @@
     <string name="catalog_library_unavailable_title">Library Unavailable</string>
     <string name="catalog_library_unavailable_message">The local library could not be read.</string>
     <string name="catalog_search_failed_title">Search Failed</string>
+    <string name="catalog_search_suggestions_failed">Search suggestions are unavailable. Try again.</string>
     <string name="catalog_no_search_results_title">No Search Results</string>
     <string name="catalog_no_search_results_message">Try another keyword or music source.</string>
     <string name="catalog_load_more">Load More</string>

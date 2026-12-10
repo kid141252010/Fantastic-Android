@@ -65,7 +65,6 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
-import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Source
@@ -124,6 +123,8 @@ private class SearchResults(
     var failures by mutableStateOf<List<SearchCatalog.GroupFailure>>(emptyList())
     var next by mutableStateOf(initialNext)
     var suggestions by mutableStateOf<List<SearchCatalog.Suggestion>>(emptyList())
+    var suggestionError by mutableStateOf(false)
+    var suggestionRequest by mutableIntStateOf(0)
     var busy by mutableStateOf(false)
     var loaded by mutableStateOf(initiallyLoaded)
     var error by mutableStateOf<String?>(null)
@@ -148,19 +149,21 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     val appleAccount by runtime.state.collectAsStateWithLifecycle()
     val appleSearchActive = source == Source.Apple && !librarySelected
     val accountConsumer = remember(runtime) { "search:${UUID.randomUUID()}" }
-    DisposableEffect(runtime, active, appleSearchActive, accountConsumer) {
-        if (active && appleSearchActive) runtime.retainLease(accountConsumer)
-        onDispose { if (active && appleSearchActive) runtime.releaseLease(accountConsumer) }
+    val accountRegionActive = active && appleSearchActive && appleAccount.login == AppleLoginState.SignedIn
+    DisposableEffect(runtime, accountRegionActive, accountConsumer) {
+        if (accountRegionActive) runtime.retainLease(accountConsumer)
+        onDispose { if (accountRegionActive) runtime.releaseLease(accountConsumer) }
     }
-    val accountRegion = rememberAppleAccountRegion(app, appleAccount, active && appleSearchActive)
+    val accountRegion = rememberAppleAccountRegion(app, appleAccount, accountRegionActive)
     val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
     var regionPickerOpen by remember { mutableStateOf(false) }
     val librarySnapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val requestStorefront = if (source == Source.Apple) regionOverride ?: accountRegion.country.orEmpty() else ""
-    val appleSearchBlocked = appleSearchActive && (requestStorefront.isEmpty() ||
-        appleAccount.login != AppleLoginState.SignedIn || appleAccount.availability != AppleRuntimeAvailability.Ready)
-    val regionLoading = appleSearchBlocked && regionOverride == null && accountRegion.loading
-    val regionError = if (appleSearchBlocked) accountRegion.error else null
+    val appleSearchBlocked = appleSearchActive && requestStorefront.isEmpty()
+    val regionLoading = appleSearchBlocked && regionOverride == null &&
+        appleAccount.login == AppleLoginState.SignedIn && accountRegion.loading
+    val regionError = if (appleSearchBlocked && appleAccount.login == AppleLoginState.SignedIn) accountRegion.error else null
+    val regionRequired = AppText.get(R.string.catalog_search_region_required)
     val search = remember(app) { SearchCatalog(app.apple, app.netease, app.qq) }
     val requestIdentity = when {
         librarySelected -> null
@@ -182,7 +185,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     val focus = LocalFocusManager.current
     val searchQueryDescription = stringResource(R.string.catalog_search_query_description)
     val regionDescription = stringResource(R.string.catalog_search_region,
-        requestStorefront.uppercase().ifEmpty { stringResource(R.string.settings_apple_region_follow) })
+        requestStorefront.uppercase().ifEmpty { regionRequired })
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
     LaunchedEffect(rootNavigationRequest, active) {
         if (!active) return@LaunchedEffect
@@ -202,7 +205,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         if (appleSearchBlocked) {
             result.busy = regionLoading
             result.loaded = false
-            result.error = regionError
+            result.error = regionError ?: if (regionLoading) null else regionRequired
             return@LaunchedEffect
         }
         if (!librarySelected && result.loaded && result.pageRequest == result.handledPageRequest) return@LaunchedEffect
@@ -262,20 +265,26 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         }
     }
 
-    LaunchedEffect(active, result, editing, librarySelected) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(active, result, editing, librarySelected, result.suggestionRequest, appleSearchBlocked) {
+        if (!active || librarySelected || !editing || term.isEmpty() || appleSearchBlocked) {
+            result.suggestions = emptyList()
+            result.suggestionError = false
+            return@LaunchedEffect
+        }
         delay(220)
         try {
             result.suggestions = search.suggestions(source, term, requestStorefront)
+            result.suggestionError = false
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            result.suggestions = emptyList()
+            result.suggestionError = true
         }
     }
 
     if (regionPickerOpen && appleSearchActive) {
-        AppleRegionPicker(app, accountRegion.country, onDismiss = { regionPickerOpen = false })
+        AppleRegionPicker(app, accountRegion.country, appleAccount.login == AppleLoginState.SignedIn,
+            onDismiss = { regionPickerOpen = false })
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -397,6 +406,15 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 } else if (librarySelected && term.isEmpty()) item("library-prompt") {
                     Md3EmptyState(stringResource(R.string.catalog_library_search_title), stringResource(R.string.catalog_library_search_message), icon = Icons.Rounded.Search)
                 }
+                if (!librarySelected && editing && result.suggestionError) {
+                    item("suggestions-error") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.catalog_search_suggestions_failed), Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { result.suggestionRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
+                        }
+                    }
+                }
                 if (!librarySelected && editing && result.suggestions.isNotEmpty()) {
                     item("suggestions") { Md3MediaSectionHeader(stringResource(R.string.catalog_search_suggestions)) }
                     items(result.suggestions, key = { "suggestion:${it.hit?.source}:${it.hit?.kind}:${it.hit?.id}:${it.query}" }) { suggestion ->
@@ -470,8 +488,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 } else if (error != null) item("error") {
                     Md3EmptyState(stringResource(R.string.catalog_search_failed_title), error, icon = Icons.Rounded.ErrorOutline) {
                         FilledTonalButton(onClick = {
-                            if (appleSearchBlocked) accountRegion.retry()
-                            else result.pageRequest++
+                            if (appleSearchBlocked) {
+                                if (appleAccount.login == AppleLoginState.SignedIn && regionError != null) accountRegion.retry()
+                                else regionPickerOpen = true
+                            } else result.pageRequest++
                         }) { Text(stringResource(R.string.catalog_retry)) }
                     }
                 } else if (result.loaded && noResults && !(librarySelected && librarySnapshot.persistenceError)) item("empty") {

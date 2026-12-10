@@ -318,7 +318,7 @@ private fun ProviderRecommendationSection(
                             Column(Modifier.width(columnWidth)) {
                                 column.forEachIndexed { rowIndex, track ->
                                     key(track.source, track.id) {
-                                        RecommendationSongRow(track, showDivider = rowIndex != column.lastIndex) {
+                                        RecommendationSongRow(track, showDivider = rowIndex > 0) {
                                             app.player.playQueue(songs, columnIndex * 4 + rowIndex)
                                         }
                                     }
@@ -392,7 +392,8 @@ private fun RecommendationPlaylistCard(playlist: PersonalizedPlaylist, onClick: 
 @Composable
 private fun RecommendationSongRow(track: Track, showDivider: Boolean = true, onPlay: () -> Unit) {
     AmSongRow(title = track.title, subtitle = track.artist, style = AmSongRowStyle.Shelf,
-        artworkUrl = track.artwork(300), onClick = onPlay, showDivider = showDivider)
+        artworkUrl = track.artwork(300), onClick = onPlay, showDivider = showDivider,
+        reserveFavoriteSlot = false)
 }
 
 @Composable

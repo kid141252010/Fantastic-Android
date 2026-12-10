@@ -43,6 +43,7 @@ import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.createMotionArtworkDataSource
 import io.github.kid141252010.fantastic.playback.AppleReplayCache
 import io.github.kid141252010.fantastic.playback.AppleResolvedTrack
+import io.github.kid141252010.fantastic.playback.AppleServerPlayback
 import android.util.Log
 import okhttp3.Dispatcher
 import java.io.File
@@ -73,6 +74,7 @@ class FantasticApp : Application() {
                 "misses=${values.misses} cachedBytes=${values.cachedBytes} evictions=${values.evictions} intervals=${values.intervals}")
         }
     }
+    internal val appleServerPlayback by lazy { AppleServerPlayback(this) }
     val apple by lazy {
         AppleCatalogApi(api, prefs, File(cacheDir, "apple-motion-artwork.json"), appleRuntime).apply {
             deviceAccountKey = { appleRuntime.state.value.accountKey }

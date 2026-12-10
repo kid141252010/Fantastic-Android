@@ -220,6 +220,7 @@
     <string name="backend_apple_country_invalid">Apple Music country is invalid</string>
     <string name="backend_apple_cache_song_mismatch">Apple ALAC cache does not match the current song</string>
     <string name="backend_apple_playback_source_invalid">Apple playback source is invalid</string>
+    <string name="backend_apple_playback_source_missing">No Apple Music playback source is available. Sign in to your Apple account or configure a Fantastic server.</string>
     <string name="backend_alac_playback_failed">ALAC playback failed</string>
     <string name="backend_apple_song_id_invalid">Apple song ID is invalid</string>
     <string name="backend_apple_lyrics_tags_invalid">Lyric language or script tag is invalid</string>

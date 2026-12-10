@@ -32,6 +32,8 @@ import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
 import io.github.kid141252010.fantastic.data.ProviderAccountStore
 import io.github.kid141252010.fantastic.data.musicProvider
+import io.github.kid141252010.fantastic.data.FantasticServerConfig
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.drop
@@ -77,12 +79,14 @@ internal class FantasticSessionPlayer(
         val requestId: String? = null,
         val providerAccountId: String? = null,
         val providerSessionId: String? = null,
+        val appleServerConfig: FantasticServerConfig? = null,
     ) {
         val onlineApple get() = song.track.source == Source.Apple && offline == null && cached == null
         val usesAppleEngine get() = song.track.source == Source.Apple &&
             (onlineApple || offline != null || cached?.isCompleteAppleAlac == true)
         fun matches(other: Stream) = song == other.song && server == other.server && key == other.key &&
             providerAccountId == other.providerAccountId && providerSessionId == other.providerSessionId &&
+            appleServerConfig == other.appleServerConfig &&
             (onlineApple && other.onlineApple || requestedQuality == other.requestedQuality && quality == other.quality) &&
             offline == other.offline && cached?.fileId == other.cached?.fileId
     }
@@ -792,13 +796,17 @@ internal class FantasticSessionPlayer(
         val storefront = if (track.source == Source.Apple) track.country.normalizedAppleCountry() ?: prefs.storefront else prefs.storefront
         if (track.source == Source.Apple) {
             val runtime = (appContext as io.github.kid141252010.fantastic.FantasticApp).appleRuntime
-            val account = runtime.state.value.accountKey
-            val key = account?.let { PlaybackCacheKey.device(it, storefront, track.id) }
+            val snapshot = runtime.state.value
+            val account = snapshot.accountKey
+            val server = if (account == null && snapshot.login != AppleLoginState.SignedIn) prefs.serverState.value else null
+            val key = if (server == null) account?.let { PlaybackCacheKey.device(it, storefront, track.id) }
+                else PlaybackCacheKey.from(server.baseUrl, storefront, Source.Apple, track.id)
             val profile = applePlaybackProfile(appContext, prefs, key?.let(cache::appleNetwork))
             val preferred = song.quality ?: profile.quality
             val offline = downloads.audio(track, song.quality)
             if (offline != null) return Stream(song, "", key, preferred, offline.quality, offline, null)
-            return Stream(song, "", key, preferred, preferred, null, null)
+            return Stream(song, key?.server ?: server?.baseUrl.orEmpty(), key, preferred, preferred, null, null,
+                appleServerConfig = server)
         }
         val account = track.source.musicProvider?.let(accounts::session)
         val owner = track.providerAccountId ?: account?.accountId
@@ -866,12 +874,17 @@ internal class FantasticSessionPlayer(
             val wasApple = appleActive
             appleActive = selected.usesAppleEngine
             if (appleActive) {
-                if (selected.onlineApple) Log.i(TAG, "apple-route id=${song.track.id.appleLogToken()} path=hosted occurrence=${song.uid}")
+                if (selected.onlineApple) Log.i(TAG, "apple-route id=${song.track.id.appleLogToken()} " +
+                    "path=${if (selected.appleServerConfig == null) "device" else "server"} occurrence=${song.uid}")
                 if (!wasApple) { native.pause(); native.stop(); native.clearMediaItems() }
                 apple.setRepeatMode(engineRepeatMode())
                 val input = when {
                     selected.offline != null -> ApplePlaybackInput.Downloaded(selected.offline)
                     selected.cached?.isCompleteAppleAlac == true -> ApplePlaybackInput.CachedAlac(selected.cached)
+                    selected.appleServerConfig != null -> ApplePlaybackInput.Server(
+                        selected.key?.storefront ?: song.track.country.normalizedAppleCountry() ?: prefs.storefront,
+                        selected.appleServerConfig,
+                    )
                     else -> ApplePlaybackInput.Device(
                         selected.key?.storefront ?: song.track.country.normalizedAppleCountry() ?: prefs.storefront,
                         selected.key?.appleAccountKey.orEmpty(),

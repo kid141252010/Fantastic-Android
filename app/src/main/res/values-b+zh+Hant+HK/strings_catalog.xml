@@ -17,6 +17,7 @@
     <string name="catalog_search_back">返回搜尋</string>
     <string name="catalog_search_clear">清除搜尋</string>
     <string name="catalog_search_region">Apple Music 搜尋地區：%1$s，點按更改</string>
+    <string name="catalog_search_region_required">請先選擇 Apple Music 搜尋地區。</string>
     <string name="catalog_library_tab">資料庫</string>
     <string name="catalog_search_top_results">最佳結果</string>
     <string name="catalog_library_search_title">搜尋資料庫</string>
@@ -28,6 +29,7 @@
     <string name="catalog_library_unavailable_title">資料庫暫時無法使用</string>
     <string name="catalog_library_unavailable_message">讀取本機資料庫時遇到問題。</string>
     <string name="catalog_search_failed_title">搜尋失敗</string>
+    <string name="catalog_search_suggestions_failed">暫時無法載入搜尋建議，請重試。</string>
     <string name="catalog_no_search_results_title">沒有搜尋結果</string>
     <string name="catalog_no_search_results_message">請嘗試其他關鍵字或音樂來源。</string>
     <string name="catalog_load_more">載入更多</string>

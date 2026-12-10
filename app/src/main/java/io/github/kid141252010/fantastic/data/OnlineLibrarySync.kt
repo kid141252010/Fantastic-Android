@@ -105,9 +105,8 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
                 if (enabled) launchRefresh(source, force = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (!app.onlineLibraryStore.snapshot.value.storageError) {
-                    app.onlineLibraryStore.markFailed(expected, OnlineSyncStatus.Failed, error.javaClass.simpleName.take(64))
-                }
+                app.onlineLibraryStore.markFailed(expected, OnlineSyncStatus.Failed,
+                    onlineLibraryDiagnostic(error, OnlineLibraryStage.Storage))
             }
         }
     }

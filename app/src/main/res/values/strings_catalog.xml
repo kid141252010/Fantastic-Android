@@ -17,6 +17,7 @@
     <string name="catalog_search_back">返回搜索</string>
     <string name="catalog_search_clear">清除搜索</string>
     <string name="catalog_search_region">Apple Music 搜索地区：%1$s，点按更改</string>
+    <string name="catalog_search_region_required">请先选择 Apple Music 搜索地区。</string>
     <string name="catalog_library_tab">资料库</string>
     <string name="catalog_search_top_results">最佳结果</string>
     <string name="catalog_library_search_title">搜索资料库</string>
@@ -28,6 +29,7 @@
     <string name="catalog_library_unavailable_title">资料库暂不可用</string>
     <string name="catalog_library_unavailable_message">本地资料库读取遇到问题。</string>
     <string name="catalog_search_failed_title">搜索失败</string>
+    <string name="catalog_search_suggestions_failed">暂时无法加载搜索建议，请重试。</string>
     <string name="catalog_no_search_results_title">没有搜索结果</string>
     <string name="catalog_no_search_results_message">试试其他关键词或音乐来源。</string>
     <string name="catalog_load_more">加载更多</string>

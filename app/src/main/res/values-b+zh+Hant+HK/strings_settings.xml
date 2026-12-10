@@ -285,12 +285,11 @@
     <string name="settings_apple_runtime_debug_details">開發者診斷（Debug）</string>
     <string name="settings_apple_region">Apple Music 搜尋地區</string>
     <string name="settings_apple_region_short">地區</string>
-    <string name="settings_apple_region_summary">預設跟隨 Apple 帳戶地區。亦可選擇 Fantastic 伺服器提供的其他地區，只更改搜尋地區，不改變帳戶所屬地區。</string>
+    <string name="settings_apple_region_summary">手動選擇的地區優先；未手動選擇時，已登入 Apple 帳戶預設使用帳戶地區。未登入時請先選擇一個地區。列表來自 Apple Music，地區只影響公開目錄搜尋。</string>
     <string name="settings_apple_region_follow">跟隨帳戶</string>
     <string name="settings_apple_region_follow_account">跟隨帳戶 · %1$s</string>
     <string name="settings_apple_region_account">帳戶地區：%1$s</string>
     <string name="settings_apple_region_manual">手動選擇 · %1$s</string>
-    <string name="settings_apple_region_sign_in">請先登入 Apple Music 帳戶再搜尋。</string>
-    <string name="settings_apple_region_account_unavailable">暫時無法取得帳戶地區。請重試，或手動選擇搜尋地區。</string>
-    <string name="settings_apple_region_list_unavailable">暫時無法取得可選地區。請檢查 Fantastic 伺服器設定後重試。</string>
+    <string name="settings_apple_region_account_unavailable">暫時無法取得 Apple 帳戶地區；可以手動選擇搜尋地區。</string>
+    <string name="settings_apple_region_list_unavailable">暫時無法從 Apple Music 取得可選地區，請檢查網絡後重試。</string>
 </resources>

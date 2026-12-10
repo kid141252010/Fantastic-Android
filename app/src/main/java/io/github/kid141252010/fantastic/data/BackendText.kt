@@ -177,6 +177,7 @@ internal object BackendText {
     val appleCountryInvalid get() = AppText.get(R.string.backend_apple_country_invalid)
     val appleCacheSongMismatch get() = AppText.get(R.string.backend_apple_cache_song_mismatch)
     val applePlaybackSourceInvalid get() = AppText.get(R.string.backend_apple_playback_source_invalid)
+    val applePlaybackSourceMissing get() = AppText.get(R.string.backend_apple_playback_source_missing)
     val alacPlaybackFailed get() = AppText.get(R.string.backend_alac_playback_failed)
     fun lyricCacheHit(source: String, count: Int) = AppText.get(R.string.backend_lyric_cache_hit, source, count)
     fun lyricParallelRequest(options: String) = AppText.get(R.string.backend_lyric_parallel_request, options)

@@ -128,11 +128,13 @@ internal fun AmSongRow(
     queueSwipeActions: List<QueueInsertion> = emptyList(),
     onQueueSwipe: ((QueueInsertion) -> Unit)? = null,
     showDivider: Boolean = true,
+    reserveFavoriteSlot: Boolean = true,
 ) {
     val numbered = style == AmSongRowStyle.AlbumNumbered
     val search = style == AmSongRowStyle.Search
     val chart = style == AmSongRowStyle.Chart
     val collection = style == AmSongRowStyle.Collection
+    val showFavoriteSlot = reserveFavoriteSlot || favorite
     val artworkSize = if (search) 56.dp else 48.dp
     val verticalPadding = when (style) {
         AmSongRowStyle.Library -> 8.dp
@@ -162,8 +164,10 @@ internal fun AmSongRow(
         Box(rowModifier.background(amPageBackground())) {
             Row(Modifier.fillMaxWidth().heightIn(min = if (numbered) 48.dp else artworkSize + verticalPadding * 2)
                 .padding(end = endPadding), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                    if (favorite) Icon(Icons.Rounded.Star, stringResource(R.string.player_favorite), Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
+                if (showFavoriteSlot) {
+                    Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
+                        if (favorite) Icon(Icons.Rounded.Star, stringResource(R.string.player_favorite), Modifier.size(16.dp).padding(3.dp), tint = Color(0xFFFFCC00))
+                    }
                 }
                 if (numbered) {
                     Text(trackNumber.orEmpty(), Modifier.widthIn(min = 24.dp), color = secondary,
@@ -199,7 +203,8 @@ internal fun AmSongRow(
             if (showDivider) {
                 val bottom = collection || numbered
                 HorizontalDivider(Modifier.align(if (bottom) Alignment.BottomStart else Alignment.TopStart)
-                    .padding(start = style.dividerStart, end = if (bottom) 16.dp else 0.dp),
+                    .padding(start = style.dividerStart - if (showFavoriteSlot) 0.dp else 16.dp,
+                        end = if (bottom) 16.dp else 0.dp),
                     thickness = .5.dp, color = amDividerColor())
             }
         }

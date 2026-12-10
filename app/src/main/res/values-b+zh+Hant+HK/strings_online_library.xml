@@ -18,6 +18,7 @@
     <string name="online_library_screen_discover">讀取可選項目</string>
     <string name="online_library_screen_discovering">正在讀取可選項目…</string>
     <string name="online_library_screen_discovery_failed">讀取失敗：%1$s</string>
+    <string name="online_library_screen_diagnostic">診斷（階段:原因:可選狀態碼）：%1$s</string>
     <string name="online_library_screen_discovery_incomplete">讀取不完整，未取代現有鏡像或選項</string>
     <string name="online_library_screen_discovery_ready">已找到 %1$d 個可選項目</string>
     <string name="online_library_screen_scope">同步範圍</string>
@@ -34,7 +35,8 @@
     <string name="online_library_screen_block">封鎖此項目</string>
     <string name="online_library_screen_unblock">解除封鎖</string>
     <string name="online_library_screen_blocked">已封鎖項目</string>
-    <string name="online_library_screen_blocked_detail">封鎖只影響本機鏡像，不會刪除平台內容。</string>
+    <string name="online_library_screen_blocked_detail">勾選項目以封鎖，取消勾選即可恢復。封鎖只影響本機鏡像，不會刪除平台內容。</string>
+    <string name="online_library_screen_blocked_empty">目前帳戶鏡像中沒有可封鎖的項目。</string>
     <string name="online_library_screen_no_account">請先登入此平台帳戶。</string>
     <string name="online_library_screen_browse_empty">沒有可顯示的線上項目，請先完成同步。</string>
     <string name="online_library_screen_search">搜尋線上鏡像</string>

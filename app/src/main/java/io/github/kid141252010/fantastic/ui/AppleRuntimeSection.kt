@@ -168,7 +168,8 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             ?: AppText.get(R.string.settings_apple_region_follow),
         onClick = { regionPickerOpen = true },
     )
-    if (regionPickerOpen) AppleRegionPicker(app, accountRegion.country, onDismiss = { regionPickerOpen = false })
+    if (regionPickerOpen) AppleRegionPicker(app, accountRegion.country, state.login == AppleLoginState.SignedIn,
+        onDismiss = { regionPickerOpen = false })
     TextButton(onClick = { licenseOpen = true }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
         Text(AppText.get(R.string.settings_apple_runtime_license))
     }
