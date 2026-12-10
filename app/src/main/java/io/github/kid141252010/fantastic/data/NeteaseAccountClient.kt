@@ -297,23 +297,18 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             stage = OnlineLibraryStage.WriteTracks
             var diagnostics = emptyList<String>()
             try {
-                if (favorites) {
-                    for (id in missing) accountRequest(bound, LIKE_PATH, buildJsonObject {
-                        put("alg", "itembased"); put("trackId", id); put("like", true); put("time", "3")
-                    }, Mode.Weapi)
-                } else {
-                    for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
-                        put("op", "add"); put("pid", targetId)
-                        put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
-                    }, Mode.Weapi)
-                }
+                // The owned favorites playlist accepts the same Web playlist operation.
+                for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
+                    put("op", "add"); put("pid", targetId)
+                    put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
+                }, Mode.Weapi)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 // No resend or alternative encryption/profile: preserve the original failure.
                 if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.Storage) throw error
                 diagnostics = savedOnlineWriteDiagnostics(writeDiagnostics(account, stage, error) +
-                    if (favorites) emptyList() else writeDiagnostics(account, OnlineLibraryStage.WebWriteContract, error))
+                    writeDiagnostics(account, if (favorites) OnlineLibraryStage.FavoritePlaylistWriteContract else OnlineLibraryStage.WebWriteContract, error))
             }
             stage = OnlineLibraryStage.VerifyTracks
             val present = try {
@@ -378,7 +373,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private suspend fun readVerifiedTargetIds(account: Account, playlistId: String, favorites: Boolean): List<String> {
         ensureAccount(account)
-        val playlist = libraryPlaylist(account, playlistId, if (favorites) Mode.Eapi else Mode.Weapi)
+        val playlist = libraryPlaylist(account, playlistId, Mode.Weapi)
         requirePlaylistOwner(playlist, account.session.accountId)
         val ids = playlistIds(playlist)
         if (favorites) {
@@ -1364,7 +1359,6 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val ALBUM_SUBLIST_PATH = "/api/album/sublist"
         const val PLAYLIST_CREATE_PATH = "/api/playlist/create"
         const val PLAYLIST_ADD_PATH = "/api/playlist/manipulate/tracks"
-        const val LIKE_PATH = "/api/radio/like"
         val ALBUM_PATH_PATTERN = Regex("^/api/v1/album/[1-9][0-9]{0,18}$")
         const val LIBRARY_PAGE_SIZE = 100
         const val MAX_LIBRARY_PAGES = 1000
@@ -1392,7 +1386,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
             USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
-            PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH, LIKE_PATH,
+            PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH,
         )
         val RSA_KEY = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.decode(

@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -835,21 +836,27 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     /** Offsets are counted before any filtering so repeated songs retain their physical positions. */
     private suspend fun libraryPlaylistSongs(
         account: OnlineAccountKey, playlist: LibraryPlaylist, euin: String,
+        stage: ((OnlineLibraryStage) -> Unit)? = null,
     ): List<JsonObject> {
         val songs = ArrayList<JsonObject>()
         var total: Int? = null
         do {
+            stage?.invoke(OnlineLibraryStage.PlaylistSongs)
             val ownFavorites = playlist.owner.accountId == account.accountId && playlist.dirId == 201L
             val page = playlistPage(account, if (ownFavorites) 0 else playlist.tid,
                 if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
+            stage?.invoke(OnlineLibraryStage.PlaylistMetadata)
             playlistInfo(page, account, ownFavorites, expected = playlist)
+            stage?.invoke(OnlineLibraryStage.PlaylistPage)
             val count = page.libraryTotal("total_song_num")
             if (total != null && total != count) incompleteLibrary()
             total = count
             val entries = page.array("songlist")
             if (entries.size > LIBRARY_PAGE || songs.size + entries.size > count ||
                 page.libraryTotal("songlist_size") != entries.size) incompleteLibrary()
-            songs.addAll(entries.map { songObject(it.objectValue()) })
+            stage?.invoke(OnlineLibraryStage.PlaylistSong)
+            songs.addAll(entries.map { librarySongObject(it.objectValue()) })
+            stage?.invoke(OnlineLibraryStage.PlaylistPage)
             val more = if (page.containsKey("hasmore")) page.libraryFlag("hasmore") else songs.size < count
             if (more != (songs.size < count) || (more && entries.isEmpty())) incompleteLibrary()
         } while (songs.size < total!!)
@@ -884,17 +891,39 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return entries
     }
 
+    private fun librarySongObject(value: JsonObject): JsonObject {
+        val song = songObject(value)
+        val legacyId = song.text("id").isEmpty() && song.containsKey("songid")
+        val legacyMid = song.text("mid").isEmpty() && song.containsKey("songmid")
+        val legacyType = (song["type"] == null || song["type"] == JsonNull) && song.containsKey("songtype")
+        if (!legacyId && !legacyMid && !legacyType) return song
+        return JsonObject(song.toMutableMap().apply {
+            if (legacyId) put("id", song.getValue("songid"))
+            if (legacyMid) put("mid", song.getValue("songmid"))
+            if (legacyType) put("type", song.getValue("songtype"))
+        })
+    }
+
     private fun librarySong(song: JsonObject, account: OnlineAccountKey, favorite: Boolean, member: Boolean): OnlineLibraryResource {
         val track = songTrack(song, account.accountId)
-        val artists = song.array("singer").map { it.objectValue() }
-        val ids = artists.map { it.text("mid").takeIf(::songMid) ?: throw protocolError() }
+        val artistIds = ArrayList<String>()
+        val artistNames = ArrayList<String>()
+        for (entry in song.array("singer")) {
+            val artist = entry.objectValue()
+            val mid = artist.text("mid")
+            // Display names remain in the song even when no catalog artist link is supplied.
+            if (mid.isEmpty()) continue
+            if (!songMid(mid)) throw protocolError()
+            artistIds += mid
+            artistNames += artist.libraryText("name", "title")
+        }
         val type = song.number("type")?.takeIf { it in 0..Int.MAX_VALUE } ?: throw protocolError()
         return OnlineLibraryResource(
             OnlineResourceKind.Song, track.id, catalogId = track.id, title = track.title.take(300),
             artist = track.artist.take(300), album = track.album.take(300), artwork = track.artworkTemplate,
             durationMs = track.durationMs.takeIf { it <= 86_400_000L } ?: throw protocolError(),
             artistId = track.artistId, albumId = track.albumId, favorite = favorite, providerType = type.toString(),
-            libraryMember = member, artistIds = ids, artistNames = artists.map { it.libraryText("name") },
+            libraryMember = member, artistIds = artistIds, artistNames = artistNames,
             writeId = (positiveId(song.text("id")) ?: throw protocolError()).toString(),
         )
     }
@@ -1003,7 +1032,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         for (playlist in playlists.values) {
             if (scope.type == OnlineSyncScopeType.Playlists && !selected(OnlineResourceKind.Playlist, playlist.id, playlist.favorite)) continue
             if (scope.type == OnlineSyncScopeType.Favorites && !playlist.favorite) continue
-            val songs = libraryPlaylistSongs(account, playlist, euin)
+            val songs = libraryPlaylistSongs(account, playlist, euin, stage)
+            stage(OnlineLibraryStage.PlaylistTrack)
             val added = ArrayList<OnlinePlaylistOccurrence>()
             for ((position, raw) in songs.withIndex()) {
                 val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
@@ -1033,7 +1063,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 "totalNum", "", "begin", "num", buildJsonObject { put("albumMid", mid) })
             var included = false
             for (entry in songs) {
-                val song = addSong(songObject(entry), favorite = false, member = true)
+                val song = addSong(librarySongObject(entry), favorite = false, member = true)
                 if (song.albumId != mid) incompleteLibrary()
                 included = included || keepSong(song)
             }
@@ -1379,7 +1409,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             id = mid,
             source = Source.QQ,
             title = title.take(MAX_TEXT_LENGTH),
-            artist = singers.joinToString(" / ") { it.text("name").take(MAX_TEXT_LENGTH) }.take(MAX_TEXT_LENGTH),
+            artist = singers.joinToString(" / ") { it.text("name").ifEmpty { it.text("title") }.take(MAX_TEXT_LENGTH) }.take(MAX_TEXT_LENGTH),
             album = album?.text("name").orEmpty().ifEmpty { album?.text("title").orEmpty() }
                 .ifEmpty { song.text("albumname") }.take(MAX_TEXT_LENGTH),
             artworkTemplate = albumMid.takeIf(String::isNotEmpty)?.let {
