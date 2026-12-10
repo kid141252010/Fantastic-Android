@@ -2,7 +2,7 @@
   "schema": 1,
   "count": 24,
   "provenance": "Recovered byte-for-byte from previously audited local release asset payload; not a new first-party download.",
-  "licenseBoundary": "Embedded name-table notices are reproduced verbatim; project Apache-2.0 does not grant rights to third-party fonts; no additional redistribution license is asserted.",
+  "licenseBoundary": "Embedded name-table notices are reproduced verbatim; project AGPL-3.0-only does not grant rights to third-party fonts; no additional redistribution license is asserted.",
   "fonts": [
     {
       "file": "apple_sd_gothic_neo.ttc",

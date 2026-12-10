@@ -100,7 +100,7 @@ val verifyAppleMemoryTransport by tasks.registering {
     }
 }
 
-tasks.register<Copy>("copyApacheLicense") {
+tasks.register<Copy>("copyProjectLicense") {
     from(rootProject.file("LICENSE"))
     into(generatedLicenseAssets)
 }
@@ -112,7 +112,7 @@ tasks.register<Copy>("copyThirdPartyLicenses") {
 
 
 tasks.named("preBuild").configure {
-    dependsOn("copyApacheLicense", "copyThirdPartyLicenses")
+    dependsOn("copyProjectLicense", "copyThirdPartyLicenses")
     dependsOn(verifyAppleMemoryTransport)
 }
 

@@ -2,7 +2,7 @@ BUNDLED FONT NOTICES
 
 24 fixed-version font assets; PingFang binaries excluded.
 Recovered from previously verified local APK assets, not newly downloaded from a first-party source.
-These font files retain their own copyright and license terms. The project Apache-2.0 license does not relicense them. Inclusion in version control is not evidence of a general redistribution grant, and Apple public downloads do not by themselves grant such a right. The operator must hold the applicable rights for distribution.
+These font files retain their own copyright and license terms. The project AGPL-3.0-only license does not relicense them. Inclusion in version control is not evidence of a general redistribution grant, and Apple public downloads do not by themselves grant such a right. The operator must hold the applicable rights for distribution.
 Embedded name-table copyright, trademark, vendor, designer and license notices follow verbatim; manifest.json records every file hash and all available name fields.
 
 apple_sd_gothic_neo.ttc

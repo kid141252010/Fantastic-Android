@@ -22,9 +22,9 @@ APK 交付核对该目录的每个 ABI 与最终包逐字节一致；运输层�
 
 按 [Apple 的 CJK 字体建议](https://support.apple.com/zh-cn/guide/pages/tanfbd4156e/mac)，Android 10 及以上的界面和歌词共用 SF Pro 与 CJK 回退链：简体中文用苹方-简、台湾繁体用苹方-繁、香港和澳门用苹方-港，日文用无衬线 Hiragino Sans，韩文用 Apple SD Gothic Neo。应用语言决定汉字字形与回退顺序；苹方 UI 使用自身的 `wght`（100–900）和固定 `wdth=100`，不传 SF 的 `opsz`。请求字重优先，并补齐真实 400/700 实例供常规/粗体 run 选择；日文和韩文保留完整静态字重家族。Android 8–9 的 CJK 继续使用系统字体。
 
-苹方固定为 [ACT-02/PingFangUI-VF 21.4d1e1](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)原始附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`，70,100,384 bytes（66.85 MiB），SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`。手机保留原始集合，使用 SC0／TC1／HK2，澳门使用 HK；MO3／JA4 不启用，不在手机上裁剪或重建集合。原先移除 MO 的本地文件不是同一身份，不能作为同版原始文件导入。来源说明沿用[固定版本 README](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)；项目 Apache-2.0 不替代字体使用条件。SF 的公开下载也不等于开源或新增分发授权。
+苹方固定为 [ACT-02/PingFangUI-VF 21.4d1e1](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1)原始附件 `PingFangUI.tahoe.26.4.1.wght.wdth.ttc`，70,100,384 bytes（66.85 MiB），SHA-256 为 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`。手机保留原始集合，使用 SC0／TC1／HK2，澳门使用 HK；MO3／JA4 不启用，不在手机上裁剪或重建集合。原先移除 MO 的本地文件不是同一身份，不能作为同版原始文件导入。来源说明沿用[固定版本 README](https://raw.githubusercontent.com/ACT-02/PingFangUI-VF/8a901f9d8820bf8752fa20ca9903a33c9f225bbc/README.md)；项目 AGPL-3.0-only 不替代字体使用条件。SF 的公开下载也不等于开源或新增分发授权。
 
-苹方仍只在运行时下载，不进入项目字体目录或 APK。资产合并排除 `pingfang_ui_vf.ttc` 及旧名 `pingfang_ui.ttc`、`pingfang.ttc`。其余 TTF／TTC 保持不压缩及只读映射，源 Font 数据复用、128 项 Typeface 和 32 项 CJK LRU 缓存策略不变。字体进入版本控制不改变其版权；项目 Apache-2.0 不向第三方字体授予分发许可。
+苹方仍只在运行时下载，不进入项目字体目录或 APK。资产合并排除 `pingfang_ui_vf.ttc` 及旧名 `pingfang_ui.ttc`、`pingfang.ttc`。其余 TTF／TTC 保持不压缩及只读映射，源 Font 数据复用、128 项 Typeface 和 32 项 CJK LRU 缓存策略不变。字体进入版本控制不改变其版权；项目 AGPL-3.0-only 不向第三方字体授予分发许可。
 
 ## 苹方下载与管理
 

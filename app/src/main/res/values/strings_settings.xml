@@ -279,7 +279,7 @@
     <string name="settings_apple_runtime_error_fps">Apple 内容密钥未能验证。</string>
     <string name="settings_apple_runtime_error_cbc">Apple 加密分片校验或解密失败。</string>
     <string name="settings_apple_runtime_license">Hiro / Kotone 许可与源码</string>
-    <string name="settings_apple_runtime_license_notice">组合程序：AGPL-3.0-only。Hiro：WorldObservationLog；Kotone：Copyright (c) 2026 WorldObservationLog，MIT。Android Kotlin 移植：2026-12-09。不提供担保；允许按相应许可复制、修改和再分发。完整 AGPLv3 许可如下。</string>
+    <string name="settings_apple_runtime_license_notice">本项目与组合程序：AGPL-3.0-only。Hiro：WorldObservationLog；Kotone：Copyright (c) 2026 WorldObservationLog，MIT。Android Kotlin 移植：2026-12-09。不提供担保；允许按相应许可复制、修改和再分发。完整 AGPLv3 许可如下。</string>
     <string name="settings_apple_runtime_license_source">查看对应源码</string>
     <string name="settings_apple_runtime_license_close">关闭</string>
     <string name="settings_apple_runtime_error_native_code">Apple 返回的错误码／响应类型：%1$s（原始响应未保存）。</string>
