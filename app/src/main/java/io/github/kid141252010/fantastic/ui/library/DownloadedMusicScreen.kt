@@ -89,6 +89,8 @@ internal fun DownloadedMusicScreen(
     onOpenCatalog: (CatalogHit) -> Unit,
 ) {
     val records by app.downloads.entries.collectAsStateWithLifecycle()
+    val currentRecords by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val downloadSelection by app.downloads.selection.collectAsStateWithLifecycle()
     val ready = remember(records) { records.filter { it.status == DownloadStatus.Ready } }
     val tasks = remember(records) { records.filter { it.status != DownloadStatus.Ready } }
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
@@ -128,7 +130,9 @@ internal fun DownloadedMusicScreen(
             DownloadedArtist(key.source, key.id, key.country, first.artist.ifBlank { key.id }, first.artistArtwork(500), members.toList())
         }
     }
-    val readyByMediaId = remember(ready) { ready.associateBy { it.track.mediaId } }
+    val readyByMediaId = remember(currentRecords) {
+        currentRecords.filter { it.status == DownloadStatus.Ready }.associateBy { it.track.mediaId }
+    }
     val playlists = remember(snapshot.playlists, readyByMediaId) {
         snapshot.playlists.mapNotNull { playlist ->
             val members = playlist.tracks.mapNotNull { member ->
@@ -347,7 +351,10 @@ internal fun DownloadedMusicScreen(
                                             Icon(Icons.Rounded.Close, stringResource(R.string.library_a11y_cancel_download))
                                         }
                                         DownloadStatus.Failed, DownloadStatus.Cancelled -> {
-                                            IconButton(onClick = { app.downloads.retry(record.key) }) { Icon(Icons.Rounded.Refresh, stringResource(R.string.library_a11y_retry_download)) }
+                                            IconButton(onClick = { app.downloads.retry(record.key) },
+                                                enabled = remember(record, downloadSelection) { app.downloads.canRetry(record) }) {
+                                                Icon(Icons.Rounded.Refresh, stringResource(R.string.library_a11y_retry_download))
+                                            }
                                             IconButton(onClick = { app.downloads.remove(record.key) }) { Icon(Icons.Rounded.Delete, stringResource(R.string.library_a11y_remove_record)) }
                                         }
                                         DownloadStatus.Ready -> Unit
@@ -364,25 +371,17 @@ internal fun DownloadedMusicScreen(
                         DownloadPage.Playlist.name -> selectedPlaylist?.members?.map { it.record }.orEmpty()
                         else -> ready
                     }
-                    val collectionTracks = remember(page, collectionRecords, ready) {
-                        val records = if (page == DownloadPage.Album.name) selectedAlbum?.records.orEmpty()
-                            .let { albumRecords ->
-                                val sorted = orderLibraryAlbumTracks(albumRecords.map { it.track }, emptyList())
-                                val byId = albumRecords.associateBy { it.track.mediaId }
-                                sorted.mapNotNull { byId[it.mediaId] }
-                            }
-                        else if (page == DownloadPage.Songs.name) ready else collectionRecords
-                        records.map { it.track }
+                    val orderedRecords = remember(page, collectionRecords) {
+                        if (page == DownloadPage.Album.name) {
+                            val order = orderLibraryAlbumTracks(collectionRecords.map { it.track }, emptyList())
+                                .mapIndexed { index, track -> track.mediaId to index }.toMap()
+                            collectionRecords.sortedBy { order[it.track.mediaId] ?: Int.MAX_VALUE }
+                        } else collectionRecords
                     }
-                    val collectionEntries = remember(page, collectionRecords, selectedPlaylist, collectionTracks) {
-                        when (page) {
-                            DownloadPage.Playlist.name -> selectedPlaylist?.members?.map { it.uid to it.record }.orEmpty()
-                            DownloadPage.Album.name -> {
-                                val byId = collectionRecords.associateBy { it.track.mediaId }
-                                collectionTracks.mapNotNull { track -> byId[track.mediaId]?.let { it.fileId to it } }
-                            }
-                            else -> collectionRecords.map { it.fileId to it }
-                        }
+                    val collectionTracks = remember(orderedRecords) { orderedRecords.map { it.track } }
+                    val collectionEntries = remember(page, selectedPlaylist, orderedRecords) {
+                        if (page == DownloadPage.Playlist.name) selectedPlaylist?.members?.map { it.uid to it.record }.orEmpty()
+                        else orderedRecords.map { it.fileId to it }
                     }
                     val hasMultipleDiscs = remember(collectionTracks) { collectionTracks.any { it.discNumber > 1 } }
                     LazyColumn(body, contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp)) {
@@ -400,8 +399,8 @@ internal fun DownloadedMusicScreen(
                                     caption = pluralStringResource(R.plurals.library_count_downloaded_songs, album.records.size, album.records.size),
                                     description = "",
                                     busy = false,
-                                    onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
-                                    onShuffle = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0, shuffle = true) },
+                                    onPlay = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0) },
+                                    onShuffle = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0, shuffle = true) },
                                 )
                             }
                             DownloadPage.Artist.name -> item(key = "collection-header") {
@@ -414,8 +413,8 @@ internal fun DownloadedMusicScreen(
                                     caption = pluralStringResource(R.plurals.library_count_downloaded_songs, artist.records.size, artist.records.size),
                                     description = "",
                                     busy = false,
-                                    onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
-                                    onShuffle = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0, shuffle = true) },
+                                    onPlay = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0) },
+                                    onShuffle = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0, shuffle = true) },
                                 )
                             }
                             DownloadPage.Playlist.name -> item(key = "collection-header") {
@@ -427,8 +426,8 @@ internal fun DownloadedMusicScreen(
                                     caption = pluralStringResource(R.plurals.library_count_downloaded_songs, downloadedPlaylist.members.size, downloadedPlaylist.members.size),
                                     description = downloadedPlaylist.playlist.description,
                                     busy = false,
-                                    onPlay = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0) },
-                                    onShuffle = { if (collectionTracks.isNotEmpty()) app.player.playQueue(collectionTracks, 0, shuffle = true) },
+                                    onPlay = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0) },
+                                    onShuffle = { if (orderedRecords.isNotEmpty()) app.player.playDownloadedQueue(orderedRecords, 0, shuffle = true) },
                                     actionReady = downloadedPlaylist.allReady,
                                 )
                             }
@@ -452,8 +451,8 @@ internal fun DownloadedMusicScreen(
                                 favorite = record.track.mediaId in favoriteMediaIds,
                                 playing = player.mediaId == record.track.mediaId,
                                 queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
-                                onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(record.track), insertion) },
-                                onClick = { app.player.playQueue(collectionTracks, index) },
+                                onQueueSwipe = { insertion -> app.player.insertDownloadedQueueItems(listOf(record), insertion) },
+                                onClick = { app.player.playDownloadedQueue(orderedRecords, index) },
                                 onMore = { menuFileId = record.fileId },
                                 trackNumber = number,
                             )
@@ -477,7 +476,7 @@ internal fun DownloadedMusicScreen(
             }
         }
         GlassSheet(hit.title, onDismissRequest = { menuFileId = null }, showHeader = false) {
-            MediaActionContent(hit, app.library, listOf(song),
+            MediaActionContent(hit, app.library, listOf(song), downloadRecord = record,
                 onView = { openFromRecord(hit) }, onOpenRelated = ::openFromRecord,
                 onDismiss = { menuFileId = null })
         }

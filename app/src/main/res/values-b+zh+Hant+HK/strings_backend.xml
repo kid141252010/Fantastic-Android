@@ -271,4 +271,8 @@
     <string name="backend_catalog_json_invalid">Apple Music 目錄回應不是有效 JSON</string>
     <string name="backend_queue_invalid">播放佇列無效</string>
     <string name="backend_library_depth_invalid">資料庫 JSON 巢狀層數過多</string>
+    <string name="backend_apple_template_format_invalid">伺服器解密範本格式無效</string>
+    <string name="backend_apple_template_identity_mismatch">伺服器解密範本與請求的歌曲不符</string>
+    <string name="backend_apple_template_runtime_unavailable">本機解密元件無法使用</string>
+    <string name="backend_apple_template_rejected">伺服器解密參數請求失敗（業務碼 %1$d）</string>
 </resources>

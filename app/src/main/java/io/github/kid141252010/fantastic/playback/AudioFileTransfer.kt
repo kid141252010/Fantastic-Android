@@ -38,6 +38,8 @@ internal data class FullAudioRequest(
     val resolvedApple: AppleResolvedSource? = null,
     val appleSegmentPriority: AppleSegmentPriority = AppleSegmentPriority.Background,
     val appleKey: PlaybackCacheKey? = null,
+    val appleAuthorization: ApplePlaybackAuthorization? = null,
+    val appleReplayOnly: Boolean = false,
 )
 
 internal data class AudioFileInfo(

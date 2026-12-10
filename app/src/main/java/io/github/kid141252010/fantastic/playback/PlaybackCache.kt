@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.playback
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
 import androidx.annotation.OptIn
@@ -12,6 +13,7 @@ import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
+import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.BackendText
 import java.io.DataInputStream
 import java.io.FileInputStream
@@ -26,23 +28,41 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+internal data class PlaybackRendition(
+    val track: Track,
+    val occurrence: Int,
+    val requestedQuality: String,
+    val actualQuality: String,
+    val durationMs: Long,
+    val requestId: String?,
+    val appleGroup: String? = null,
+    val appleCodecs: String? = null,
+    val appleProfile: ApplePlaybackProfile? = null,
+    val appleMode: String? = null,
+    val resolvedApple: AppleResolvedSource? = null,
+    val appleReplayOnly: Boolean = false,
+    val key: PlaybackCacheKey,
+)
 
 @Serializable
 internal data class PlaybackCacheKey(
@@ -95,6 +115,9 @@ internal data class PlaybackCacheEntry(
 internal val PlaybackCacheEntry.isCompleteAppleAlac: Boolean
     get() = key.source == Source.Apple && actualQuality == "alac" && appleMode == "alac" &&
         appleGroup?.contains("alac", true) == true
+
+internal val PlaybackCacheEntry.isCompleteAppleAudio: Boolean
+    get() = key.source == Source.Apple && (isCompleteAppleAlac || appleMode == "mse")
 
 internal class PlaybackCacheLease(val file: File, private val release: () -> Unit) : AutoCloseable {
     private val closed = AtomicBoolean()
@@ -168,6 +191,7 @@ internal class AppleSegmentCache internal constructor(
 @OptIn(UnstableApi::class)
 internal class PlaybackCache(context: Context, private val prefs: Prefs, private val transfer: AudioFileTransfer) {
     private class Record(var entry: PlaybackCacheEntry, var readers: Int = 0, var available: Boolean = true, var invalid: Boolean = false)
+    private class Work(val rendition: PlaybackRendition, var lastUsed: Long)
     private data class SegmentKey(val namespace: String, val index: Int)
     private class SegmentRecord(
         val key: SegmentKey,
@@ -196,9 +220,15 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
     private val nativeByKey = mutableMapOf<PlaybackCacheKey, NativeCacheRecord>()
     private val nativeById = mutableMapOf<String, NativeCacheRecord>()
     private var nativeReserved = 0L
+    private var appleReserved = 0L
     private var occupied = 0L
     private var segmentReserved = 0L
     private var serial = 0L
+    private var lastMark: Pair<PlaybackCacheKey, Long>? = null
+    private val pending = linkedMapOf<PlaybackCacheKey, Work>()
+    private var active: Pair<Work, Job>? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val writes = Mutex()
     private var pinned: String? = null
     private var dirty = false
     private val io = Dispatchers.IO.limitedParallelism(1)
@@ -244,7 +274,6 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun find(key: PlaybackCacheKey, requestedQuality: String, appleProfile: ApplePlaybackProfile? = null): PlaybackCacheEntry? =
         synchronized(lock) {
-            if (key.source == Source.Apple) return@synchronized null
             val record = byKey[key] ?: return@synchronized null
             val entry = record.entry
             val matches = if (key.source == Source.Apple) {
@@ -553,9 +582,9 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
     }
 
     private fun trimStorageLocked(limit: Long, segmentTarget: Long, nativeTarget: Long,
-        diskNeeded: Long, priority: AppleSegmentPriority): Boolean {
+        diskNeeded: Long, priority: AppleSegmentPriority, appleTarget: Long = appleReserved): Boolean {
         val extraNative = nativeTarget - nativeReserved
-        fun fits() = withinLimit(limit, segmentTarget, nativeReserved + extraNative) &&
+        fun fits() = withinLimit(limit, segmentTarget, nativeReserved + extraNative, appleTarget) &&
             (diskNeeded <= 0L || diskNeeded <= directory.usableSpace)
         if (fits()) return true
         data class Candidate(val used: Long, val id: String, val foreground: Boolean, val remove: () -> Unit)
@@ -585,7 +614,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun openAppleSegments(key: PlaybackCacheKey, track: AppleResolvedTrack): AppleSegmentCache {
         require(key.source == Source.Apple && key.trackId == track.media.adamId)
-        require(key.appleAccountKey == null) { BackendText.appleDeviceStreamingOnly }
+        require(track.media.resourceUrl != null && track.media.sourceText != null)
         val namespace = AppleSegmentNamespace(
             id = UUID.randomUUID().toString(),
             key = key,
@@ -594,7 +623,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             codecs = track.variant.codecs,
             sampleRate = track.variant.sampleRate,
             bitDepth = track.variant.bitDepth,
-            resourceUrl = track.media.resourceUrl.toString(),
+            resourceUrl = checkNotNull(track.media.resourceUrl).toString(),
             segments = track.media.segments.map { segment ->
                 AppleSegmentRequestIdentity(segment.range.start, segment.range.end, segment.keyKind, segment.keyUri)
             },
@@ -803,10 +832,14 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         return serial
     }
 
-    private fun withinLimit(limit: Long, segmentReservation: Long, nativeReservation: Long = nativeReserved): Boolean {
-        if (limit < 0L || occupied < 0L || segmentReservation < 0L || nativeReservation < 0L || occupied > limit) return false
+    private fun withinLimit(limit: Long, segmentReservation: Long, nativeReservation: Long = nativeReserved,
+        appleReservation: Long = appleReserved): Boolean {
+        if (limit < 0L || occupied < 0L || segmentReservation < 0L || nativeReservation < 0L ||
+            appleReservation < 0L || occupied > limit) return false
         val afterOccupied = limit - occupied
-        return segmentReservation <= afterOccupied && nativeReservation <= afterOccupied - segmentReservation
+        if (segmentReservation > afterOccupied) return false
+        val afterSegments = afterOccupied - segmentReservation
+        return nativeReservation <= afterSegments && appleReservation <= afterSegments - nativeReservation
     }
 
     private fun addOccupied(value: Long, amount: Long): Long =
@@ -895,6 +928,9 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun markPlayed(key: PlaybackCacheKey): Long = synchronized(lock) {
         val used = nextSegmentUse()
+        lastMark = key to used
+        pending[key]?.lastUsed = used
+        active?.first?.takeIf { it.rendition.key == key }?.lastUsed = used
         nativeByKey[key]?.lastUsed = used
         byKey[key]?.let { record ->
             record.entry = record.entry.copy(lastUsed = used)
@@ -904,7 +940,158 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         used
     }
 
+    fun enqueue(rendition: PlaybackRendition) = synchronized(lock) {
+        val key = rendition.key
+        if (key.source != Source.Apple) return@synchronized
+        val source = rendition.resolvedApple ?: return@synchronized
+        if (source.key != key || source.track.media.adamId != key.trackId ||
+            source.track.variant.groupId != rendition.appleGroup || source.track.variant.codecs != rendition.appleCodecs ||
+            source.track.variant.audioQuality != rendition.actualQuality || rendition.appleProfile == null) return@synchronized
+        if (source.decrypt.originTrack(source.track) == null && !rendition.appleReplayOnly) return@synchronized
+        val latest = lastMark?.takeIf { it.first == key }?.second ?: serial
+        val running = active?.takeIf { it.first.rendition.key == key && !it.second.isCancelled }
+        val queued = pending[key]
+        if (queued != null && sameRendition(queued.rendition, rendition)) return@synchronized
+        if (running != null) {
+            if (sameRendition(running.first.rendition, rendition)) return@synchronized
+            running.second.cancel()
+        }
+        pending.remove(key)
+        val existing = find(key, rendition.requestedQuality, rendition.appleProfile)
+        if (existing?.actualQuality == rendition.actualQuality && existing.appleGroup == rendition.appleGroup) return@synchronized
+        pending[key] = Work(rendition, latest)
+        wake.trySend(Unit)
+    }
 
+    /** Apple packaging is session-owned; native playback retains its shared range-cache worker. */
+    suspend fun runPending() = coroutineScope {
+        for (signal in wake) {
+            while (true) {
+                val next = synchronized(lock) {
+                    val first = pending.entries.maxByOrNull { it.value.lastUsed } ?: return@synchronized null
+                    val work = first.value
+                    pending.remove(first.key)
+                    launch(start = CoroutineStart.LAZY) { complete(work) }.also { active = work to it }
+                } ?: break
+                next.start()
+                try { next.join() }
+                finally { synchronized(lock) { if (active?.second == next) active = null } }
+            }
+        }
+    }
+
+    fun cancelPending() = synchronized(lock) {
+        pending.clear()
+        active?.second?.cancel()
+    }
+
+    private suspend fun complete(work: Work) {
+        val rendition = work.rendition
+        val key = rendition.key
+        val profile = rendition.appleProfile
+        val explicit = profile?.let { rendition.requestedQuality.takeIf { q -> q != it.quality } }
+        val entry = PlaybackCacheEntry(key, "", 0L, work.lastUsed, 0L, "", null,
+            rendition.requestedQuality, rendition.actualQuality, rendition.appleGroup, rendition.appleMode,
+            profile?.network, profile?.spatial, explicit, profile?.quality)
+        val request = FullAudioRequest(rendition.track, key.server, key.storefront, rendition.actualQuality,
+            prefs.playbackCacheLimit.bytes, appleGroup = rendition.appleGroup, appleCodecs = rendition.appleCodecs,
+            strict = true, expectedDurationMs = rendition.durationMs, resolvedApple = rendition.resolvedApple,
+            appleSegmentPriority = AppleSegmentPriority.Background, appleKey = key,
+            appleReplayOnly = rendition.appleReplayOnly)
+        val started = SystemClock.elapsedRealtime()
+        val resolved = checkNotNull(rendition.resolvedApple)
+        Log.i(TAG, "apple-cache-start id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
+            "request=${rendition.requestId?.appleLogToken()} group=${rendition.appleGroup?.appleLogToken()} " +
+            "segments=${resolved.track.media.segments.size} rangeCap=$APPLE_RANGE_REQUESTS_MAX " +
+            "nonPlaybackRangeCap=$APPLE_RANGE_REQUESTS_BACKGROUND_MAX bufferBytes=$APPLE_ALAC_SEGMENT_BUFFER_BYTES reused=resolved")
+        val saved = write(entry) { part, reserve -> transfer.transfer(request, part, reserve) {} }
+        if (saved != null && saved.key == key && resolved.key == key &&
+            resolved.track.media.adamId == key.trackId && rendition.appleGroup == resolved.track.variant.groupId &&
+            rendition.appleCodecs == resolved.track.variant.codecs && saved.appleGroup == resolved.track.variant.groupId &&
+            saved.actualQuality == rendition.actualQuality) {
+            resolved.completedCache = saved
+        }
+        if (saved != null) {
+            Log.i(TAG, "apple-cache-complete id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
+                "request=${rendition.requestId?.appleLogToken()} group=${rendition.appleGroup?.appleLogToken()} " +
+                "bytes=${saved.sizeBytes} durationMs=${saved.durationMs} elapsedMs=${SystemClock.elapsedRealtime() - started} " +
+                "file=${saved.fileId}")
+        }
+    }
+
+    private suspend fun write(entry: PlaybackCacheEntry, transfer: suspend (File, (Long) -> Unit) -> AudioFileInfo): PlaybackCacheEntry? = writes.withLock {
+        startup.join()
+        val id = UUID.randomUUID().toString()
+        val partial = File(directory, "$id.part")
+        val completed = file(id)
+        var published = false
+        try {
+            withContext(io) {
+                if (!directory.isDirectory && !directory.mkdirs()) throw IOException(BackendText.cacheDirectoryCreateFailed)
+                val job = currentCoroutineContext()[Job]!!
+                val info = transfer(partial) { size ->
+                    job.ensureActive()
+                    synchronized(lock) { reserve(partial, size) }
+                }
+                job.ensureActive()
+                synchronized(lock) {
+                    val key = entry.key
+                    val latest = maxOf(entry.lastUsed, byKey[key]?.entry?.lastUsed ?: 0L,
+                        active?.first?.takeIf { it.rendition.key == key }?.lastUsed ?: 0L,
+                        lastMark?.takeIf { it.first == key }?.second ?: 0L)
+                    val saved = entry.copy(fileId = id, sizeBytes = info.sizeBytes, lastUsed = latest,
+                        durationMs = info.durationMs ?: 0L, mime = info.mime.orEmpty(), sampleRate = info.sampleRate,
+                        actualQuality = info.quality)
+                    if (!valid(saved) || !partial.isFile || partial.length() != saved.sizeBytes) {
+                        throw IOException(BackendText.cacheValidationFailed)
+                    }
+                    reserve(partial, saved.sizeBytes)
+                    job.ensureActive()
+                    Files.move(partial.toPath(), completed.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    persist(saved)
+                    byKey[key]?.let(::retireQuietly)
+                    val record = Record(saved)
+                    byKey[key] = record
+                    byId[id] = record
+                    occupied = addOccupied(occupied, saved.sizeBytes)
+                    appleReserved = 0L
+                    published = true
+                    changed()
+                    saved
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "未缓存 Apple/${entry.key.trackId.appleLogToken()}：${error.javaClass.simpleName}")
+            null
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "未缓存 Apple/${entry.key.trackId.appleLogToken()}：内存不足")
+            null
+        } finally {
+            withContext(NonCancellable + io) {
+                synchronized(lock) {
+                    appleReserved = 0L
+                    if (!delete(partial)) rememberOrphan(partial)
+                    if (!published && !delete(completed)) rememberOrphan(completed)
+                    maintain()
+                }
+            }
+        }
+    }
+
+    private fun reserve(partial: File, bytes: Long) {
+        val limit = prefs.playbackCacheLimit.bytes
+        if (bytes <= 0L || bytes > limit) throw IOException(BackendText.cacheSizeExceeded)
+        if (bytes <= appleReserved && withinLimit(limit, segmentReserved)) return
+        val target = maxOf(bytes, appleReserved)
+        val needed = target - partial.length().coerceAtMost(target)
+        if ((!withinLimit(limit, segmentReserved, appleReservation = target) || needed > directory.usableSpace) &&
+            !trimStorageLocked(limit, segmentReserved, nativeReserved, needed, AppleSegmentPriority.Background, target)) {
+            throw IOException(BackendText.cacheSpaceInsufficient)
+        }
+        appleReserved = target
+    }
 
     private fun maintain() {
         val files = orphans.iterator()
@@ -1041,6 +1228,9 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             entry.requestedQuality == (entry.appleExplicitQuality ?: entry.appleProfileQuality)
     }
 
+    private fun sameRendition(a: PlaybackRendition, b: PlaybackRendition) =
+        a.requestedQuality == b.requestedQuality && a.actualQuality == b.actualQuality && a.appleProfile == b.appleProfile &&
+            a.appleGroup == b.appleGroup && a.appleCodecs == b.appleCodecs && a.appleReplayOnly == b.appleReplayOnly
 
     companion object {
         private const val TAG = "FantasticPlaybackCache"

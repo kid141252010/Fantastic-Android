@@ -364,6 +364,8 @@ private fun DetailBody(
     onQualityOpen: (Track) -> Unit,
     navigate: (DetailTarget) -> Unit,
 ) {
+    val downloadSelection by app.downloads.selection.collectAsStateWithLifecycle()
+    val sourceDownloadAllowed = remember(downloadSelection, target.source) { app.downloads.canDownload(target.source) }
     val repository = remember(app, target, detailState) {
         detailState.repository ?: DetailRepository(app, target).also { detailState.repository = it }
     }
@@ -625,7 +627,7 @@ private fun DetailBody(
                     ?.takeUnless { artistPage || loaded.song != null }?.let { section ->
                     { playCollection(section, firstPlayable, true) }
                 }
-                val downloadAllowed = target.source != Source.Apple || app.appleRuntime.state.value.accountKey != null
+                val downloadAllowed = sourceDownloadAllowed
                 val onDownload: (() -> Unit)? = when {
                     interactive && downloadAllowed && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
                          entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
@@ -1238,7 +1240,7 @@ private fun NeteaseSongControls(
     playbackError: String?,
 ) {
     val downloads by app.downloads.entries.collectAsStateWithLifecycle()
-    val download = downloads.firstOrNull { it.key == track.mediaId }
+    val download = app.downloads.preferred(downloads, track)
     var qualities by remember(track.id) { mutableStateOf<List<NeteaseQuality>?>(null) }
     var selected by remember(track.id) { mutableStateOf<String?>(null) }
     var qualityError by remember(track.id) { mutableStateOf<String?>(null) }

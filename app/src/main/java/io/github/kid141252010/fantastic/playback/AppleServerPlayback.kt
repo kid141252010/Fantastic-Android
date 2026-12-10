@@ -10,16 +10,22 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -34,25 +40,42 @@ import org.json.JSONObject
 
 /** App-owned server templates. No account credentials, templates or license replies reach disk. */
 internal class AppleServerPlayback(private val app: FantasticApp) {
-    private data class TemplateKey(val config: FantasticServerConfig, val song: String, val uri: String)
-    private data class Template(val handle: Long, val expiresAt: Long)
+    internal data class TemplateKey(val config: FantasticServerConfig, val song: String, val uri: String)
+    internal class Template(val handle: Long, val expiresAt: Long) {
+        var users = 1 // The loading flight owns the first reference until all its waiters leave.
+        var retired = false
+    }
+    private class TemplateFlight {
+        lateinit var result: Deferred<Template>
+        var waiters = 0
+        var template: Template? = null
+    }
     private data class Reply(val body: ByteArray, val maxAgeSeconds: Int?)
     private val http = app.api.client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
     private val templates = LinkedHashMap<TemplateKey, Template>(8, 0.75f, true)
+    private val flights = mutableMapOf<TemplateKey, TemplateFlight>()
+    private val retiredHandles = ArrayDeque<Long>()
     private val lock = Any()
     private val replayLock = Any()
-    private val loading = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val templateAdmission = Semaphore(MAX_TEMPLATES)
+    private val sampleAdmission = Semaphore(1)
     val replayCache = AppleReplayCache<AppleResolvedTrack>()
 
     init {
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        scope.launch {
             app.prefs.serverState.collect {
                 synchronized(replayLock) {
                     val current = app.prefs.serverState.value
                     replayCache.updateSession(AppleReplaySession(current.generation, 0L, current.baseUrl))
                 }
-                synchronized(lock) { discardStaleTemplates() }
+                val staleLoads = synchronized(lock) {
+                    discardStaleTemplates()
+                    flights.filterKeys { it.config != app.prefs.serverState.value }.values.map { it.result }
+                }
+                staleLoads.forEach { it.cancel(CancellationException("apple_template_source_changed")) }
+                drainRetiredHandles()
             }
         }
     }
@@ -100,67 +123,213 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
         catch (error: IllegalArgumentException) { throw IOException(BackendText.licenseRejected, error) }
     }
 
-    suspend fun decrypt(config: FantasticServerConfig, bytes: ByteArray, samples: List<AppleEncryptedSample>,
-        adamId: String, uri: String): ByteArray {
-        val key = TemplateKey(config, adamId, uri)
-        // Single-flight loading and handle use share one owner. Configuration invalidation cannot free an active JNI handle.
-        return loading.withLock {
-            requireCurrent(config)
-            val cached = synchronized(lock) {
-                discardStaleTemplates()
-                templates[key]
+    /** A lease can outlive eviction, but neither a lease nor an active JNI call can outlive its handle. */
+    internal inner class TemplateLease internal constructor(private val key: TemplateKey, private val template: Template) : AutoCloseable {
+        private var closed = false
+
+        suspend fun decrypt(bytes: ByteArray, samples: List<AppleEncryptedSample>): ByteArray {
+            synchronized(lock) {
+                check(!closed)
+                requireCurrent(key.config)
+                template.users++
             }
-            if (cached == null) {
-                val reply = if (adamId == "0" && uri == PREFETCH_URI) {
-                    Reply(withContext(Dispatchers.IO) { app.assets.open("apple/prefetch-template.json").use { it.readBytes() } }, null)
-                } else {
-                    require(uri.startsWith("skd://") && uri != PREFETCH_URI)
-                    val url = endpoint(config, "/key").newBuilder().addQueryParameter("adamId", adamId)
-                        .addQueryParameter("uri", uri).build()
-                    request(config, Request.Builder().url(url).build())
-                }
-                try {
+            try {
+                return sampleAdmission.withPermit {
                     withContext(Dispatchers.Default) {
-                        synchronized(lock) {
-                            requireCurrent(config)
-                            val handle = try { Temari.open(reply.body) }
-                            catch (error: LinkageError) { throw IOException(BackendText.audioFormatInvalid, error) }
-                            if (handle == 0L) throw IOException(BackendText.appleSegmentFormatInvalid)
-                            val ttl = reply.maxAgeSeconds?.toLong()?.times(1_000L) ?: 3_600_000L
-                            templates[key] = Template(handle, SystemClock.elapsedRealtime() + ttl)
-                            while (templates.size > MAX_TEMPLATES) {
-                                val oldest = templates.entries.iterator()
-                                val entry = oldest.next()
-                                oldest.remove()
-                                Temari.close(entry.value.handle)
-                            }
+                        val context = currentCoroutineContext()
+                        for (sample in samples) {
+                            context.ensureActive()
+                            requireCurrent(key.config)
+                            if (sample.start < 0 || sample.end > bytes.size || sample.end <= sample.start)
+                                throw IOException(BackendText.appleSegmentFormatInvalid)
+                            // The existing JNI ABI accepts a single sample array, not an offset into the fragment.
+                            val input = bytes.copyOfRange(sample.start, sample.end)
+                            val plain = try { Temari.decrypt(template.handle, input) }
+                            catch (error: LinkageError) { throw IOException(BackendText.appleTemplateRuntimeUnavailable, error) }
+                            finally { input.fill(0) }
+                            try {
+                                if (plain == null || plain.size != sample.size) {
+                                    synchronized(lock) {
+                                        if (templates[key] === template) templates.remove(key)
+                                        retire(template)
+                                    }
+                                    throw IOException(BackendText.appleSegmentFormatInvalid)
+                                }
+                                plain.copyInto(bytes, sample.start)
+                            } finally { plain?.fill(0) }
                         }
+                        context.ensureActive()
+                        requireCurrent(key.config)
+                        bytes
                     }
-                } finally { reply.body.fill(0) }
+                }
+            } finally {
+                synchronized(lock) { release(template) }
+                drainRetiredHandles()
             }
+        }
+
+        override fun close() {
+            synchronized(lock) {
+                if (closed) return
+                closed = true
+                release(template)
+            }
+            drainRetiredHandles()
+        }
+    }
+
+    suspend fun acquireTemplate(config: FantasticServerConfig, adamId: String, uri: String): TemplateLease {
+        requireCurrent(config)
+        require(adamId.isNotEmpty() && adamId.all { it in '0'..'9' } && uri.startsWith("skd://") && uri.length <= 65_536)
+        require((adamId == "0") == (uri == PREFETCH_URI))
+        val key = TemplateKey(config, adamId, uri)
+        val flight: TemplateFlight?
+        val cached: TemplateLease?
+        synchronized(lock) {
+            discardStaleTemplates()
+            cached = templates[key]?.let {
+                it.users++
+                TemplateLease(key, it)
+            }
+            flight = if (cached != null) null else (flights[key]?.takeIf { it.template?.retired != true } ?: TemplateFlight().also { next ->
+                next.result = scope.async(start = CoroutineStart.LAZY) { loadTemplate(key, next) }
+                flights[key] = next
+            }).also { it.waiters++ }
+        }
+        drainRetiredHandles()
+        if (cached != null) return cached
+        checkNotNull(flight)
+        try {
+            val template = flight.result.await()
+            currentCoroutineContext().ensureActive()
+            synchronized(lock) {
+                requireCurrent(config)
+                template.users++
+                return TemplateLease(key, template)
+            }
+        } finally {
+            val last = synchronized(lock) {
+                flight.waiters--
+                if (flight.waiters == 0) {
+                    if (flights[key] === flight) flights.remove(key)
+                    true
+                } else false
+            }
+            if (last) {
+                // A cancelled last waiter owns cancellation through native-open completion and handle retirement.
+                withContext(NonCancellable) { flight.result.cancelAndJoin() }
+                synchronized(lock) { flight.template?.let(::release) }
+            }
+            drainRetiredHandles()
+        }
+    }
+
+    suspend fun decrypt(config: FantasticServerConfig, bytes: ByteArray, samples: List<AppleEncryptedSample>,
+        adamId: String, uri: String): ByteArray = acquireTemplate(config, adamId, uri).use { it.decrypt(bytes, samples) }
+
+    private suspend fun loadTemplate(key: TemplateKey, flight: TemplateFlight): Template = templateAdmission.withPermit {
+        requireCurrent(key.config)
+        val reply = if (key.song == "0" && key.uri == PREFETCH_URI) {
+            Reply(withContext(Dispatchers.IO) { app.assets.open("apple/prefetch-template.json").use { it.readBytes() } }, null)
+        } else {
+            val url = endpoint(key.config, "/key").newBuilder().addQueryParameter("adamId", key.song)
+                .addQueryParameter("uri", key.uri).build()
+            request(key.config, Request.Builder().url(url).build())
+        }
+        var handle = 0L
+        var validated: ByteArray? = null
+        try {
+            validated = validateTemplate(reply.body, key)
             withContext(Dispatchers.Default) {
+                currentCoroutineContext().ensureActive()
+                requireCurrent(key.config)
+                handle = try { Temari.open(checkNotNull(validated)) }
+                catch (error: LinkageError) { throw IOException(BackendText.appleTemplateRuntimeUnavailable, error) }
+                if (handle == 0L) throw IOException(BackendText.appleTemplateFormatInvalid)
+                val ttl = reply.maxAgeSeconds?.toLong()?.times(1_000L) ?: 3_600_000L
+                val template = Template(handle, SystemClock.elapsedRealtime() + ttl)
                 val context = currentCoroutineContext()
                 synchronized(lock) {
-                    requireCurrent(config)
-                    val template = templates[key] ?: throw IOException(BackendText.appleCacheSourceMismatch)
-                    for (sample in samples) {
-                        context.ensureActive()
-                        requireCurrent(config)
-                        // The existing JNI ABI accepts a single sample array, not an offset into the fragment.
-                        val input = bytes.copyOfRange(sample.start, sample.end)
-                        val plain = try { Temari.decrypt(template.handle, input) } finally { input.fill(0) }
-                        try {
-                            if (plain == null || plain.size != sample.size) {
-                                templates.remove(key)?.let { Temari.close(it.handle) }
-                                throw IOException(BackendText.appleSegmentFormatInvalid)
-                            }
-                            plain.copyInto(bytes, sample.start)
-                        } finally { plain?.fill(0) }
+                    context.ensureActive()
+                    requireCurrent(key.config)
+                    if (flight.waiters == 0 || flights[key] !== flight) throw CancellationException("apple_template_load_cancelled")
+                    discardStaleTemplates()
+                    templates.put(key, template)?.let(::retire)
+                    flight.template = template
+                    handle = 0L // Ownership transferred to the index and flight reference.
+                    while (templates.size > MAX_TEMPLATES) {
+                        val oldest = templates.entries.iterator()
+                        val entry = oldest.next()
+                        oldest.remove()
+                        retire(entry.value)
                     }
-                    requireCurrent(config)
-                    bytes
                 }
+                template
             }
+        } finally {
+            reply.body.fill(0)
+            validated?.fill(0)
+            if (handle != 0L) Temari.close(handle)
+            drainRetiredHandles()
+        }
+    }
+
+    private fun validateTemplate(bytes: ByteArray, key: TemplateKey): ByteArray {
+        if (bytes.size.toLong() > MAX_REPLY_BYTES) throw IOException(BackendText.appleTemplateFormatInvalid)
+        val body = try { JSONObject(bytes.toString(Charsets.UTF_8)) }
+        catch (_: org.json.JSONException) { throw IOException(BackendText.appleTemplateFormatInvalid) }
+        if (body.has("code")) {
+            val code = body.opt("code") as? Number ?: throw IOException(BackendText.appleTemplateFormatInvalid)
+            val value = code.toLong()
+            if (value !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() || code.toDouble() != value.toDouble())
+                throw IOException(BackendText.appleTemplateFormatInvalid)
+            if (value != 0L) throw IOException(BackendText.appleTemplateRejected(value.toInt()))
+        }
+        for ((field, expected) in listOf("adamId" to key.song, "uri" to key.uri, "keyUri" to key.uri)) {
+            if (body.has(field) && body.opt(field)?.toString() != expected)
+                throw IOException(BackendText.appleTemplateIdentityMismatch)
+        }
+        // The server contract is a raw template, not a wrapper-specific data envelope. Canonicalize
+        // only native inputs so duplicate/escaped unrelated fields cannot confuse the flat JNI parser.
+        val result = JSONObject()
+        for ((field, minimum) in listOf("ctx" to 0x8000, "state" to 0x2000)) {
+            val encoded = body.opt(field) as? String ?: throw IOException(BackendText.appleTemplateFormatInvalid)
+            if (!TEMPLATE_BASE64.matches(encoded) || encoded.length % 4 != 0)
+                throw IOException(BackendText.appleTemplateFormatInvalid)
+            val decoded = try { Base64.decode(encoded, Base64.NO_WRAP) }
+            catch (_: IllegalArgumentException) { throw IOException(BackendText.appleTemplateFormatInvalid) }
+            try {
+                if (decoded.size < minimum || decoded.size.toLong() > MAX_REPLY_BYTES)
+                    throw IOException(BackendText.appleTemplateFormatInvalid)
+            } finally { decoded.fill(0) }
+            result.put(field, encoded)
+        }
+        for (field in arrayOf("rcx", "rax", "rdx", "r9", "rbp")) {
+            val value = (body.opt(field) as? String)?.trim() ?: throw IOException(BackendText.appleTemplateFormatInvalid)
+            if (!TEMPLATE_REGISTER.matches(value)) throw IOException(BackendText.appleTemplateFormatInvalid)
+            result.put(field, value)
+        }
+        return result.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    // All index/reference mutations are under lock; native work never holds that lock.
+    private fun retire(template: Template) {
+        if (template.retired) return
+        template.retired = true
+        if (template.users == 0) retiredHandles.addLast(template.handle)
+    }
+
+    private fun release(template: Template) {
+        check(template.users > 0)
+        template.users--
+        if (template.retired && template.users == 0) retiredHandles.addLast(template.handle)
+    }
+
+    private fun drainRetiredHandles() {
+        while (true) {
+            val handle = synchronized(lock) { if (retiredHandles.isEmpty()) null else retiredHandles.removeFirst() } ?: return
+            Temari.close(handle)
         }
     }
 
@@ -172,7 +341,7 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
             val entry = iterator.next()
             if (entry.key.config != current || entry.value.expiresAt <= now) {
                 iterator.remove()
-                Temari.close(entry.value.handle)
+                retire(entry.value)
             }
         }
     }
@@ -197,21 +366,22 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val reply = response.use {
-                            if (!it.isSuccessful) throw IOException("${BackendText.wrapperRequestFailed} (HTTP ${it.code})")
+                            if (!it.isSuccessful) throw IOException(BackendText.appleDecryptFailed(it.code))
                             val body = it.body ?: throw IOException(BackendText.audioResponseEmpty)
                             if (body.contentLength() > MAX_REPLY_BYTES) throw IOException(BackendText.downloadFileTooLarge)
                             val source = body.source()
                             if (source.request(MAX_REPLY_BYTES + 1L)) throw IOException(BackendText.downloadFileTooLarge)
                             Reply(source.readByteArray(), it.cacheControl.maxAgeSeconds.takeIf { seconds -> seconds >= 0 })
                         }
-                        if (continuation.isActive) continuation.resume(reply)
+                        if (continuation.isActive) continuation.resume(reply) { _, value, _ -> value.body.fill(0) }
+                        else reply.body.fill(0)
                     } catch (error: IOException) {
                         if (continuation.isActive) continuation.resumeWithException(error)
                     }
                 }
             })
         }
-        requireCurrent(config)
+        try { requireCurrent(config) } catch (error: IOException) { result.body.fill(0); throw error }
         return result
     }
 
@@ -228,5 +398,7 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
         const val PREFETCH_URI = "skd://itunes.apple.com/P000000000/s1/e1"
         const val MAX_TEMPLATES = 8
         const val MAX_REPLY_BYTES = 16_777_216L
+        val TEMPLATE_BASE64 = Regex("[A-Za-z0-9+/]*={0,2}")
+        val TEMPLATE_REGISTER = Regex("(?:0x)?[0-9a-fA-F]{1,16}")
     }
 }
