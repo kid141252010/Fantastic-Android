@@ -41,14 +41,15 @@ internal object HiroAmpTokens {
     private val JWT = Regex("""eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
     private val DEFAULT_HEADERS = listOf("x-apple-store-front", "x-apple-client-application", "x-request-timestamp", "x-apple-amd-m", "x-dsid")
 
-    fun acquire(client: HiroStoreClient, session: HiroStoreSession): HiroTokenState {
+    fun acquire(client: HiroStoreClient, session: HiroStoreSession, probe: (String) -> Unit = {}): HiroTokenState {
         val now = System.currentTimeMillis()
         try {
             val bag = client.loadBag()
-            val developer = try { exchangeApiToken(client, session, bag) }
+            val developer = try { exchangeApiToken(client, session, bag).also { probe("amp api_token ok source=exchange") } }
             catch (failure: HiroError) {
                 if (failure.diagnostic in setOf("apple_login_cancelled", "apple_store_session_rejected")) throw failure
-                scrapeDeveloperToken(client.http)
+                probe("amp api_token fallback diagnostic=${failure.diagnostic.filter { it.isLetterOrDigit() || it == '_' }.take(60)} http=${failure.httpStatus}")
+                scrapeDeveloperToken(client.http).also { probe("amp api_token ok source=scrape") }
             }
             val endpoint = (bag["createMusicToken"] as? String) ?: MUSIC_TOKEN
             HiroUrls.requireApple(endpoint)
@@ -60,14 +61,20 @@ internal object HiroAmpTokens {
                     "X-Apple-Requesting-Bundle-Id" to "com.apple.android.music", "X-Apple-Requesting-Bundle-Version" to BUNDLE_VERSION,
                 ), sign = false)
             } finally { body.fill(0) }
+            probe("amp music_token response status=${response.status}")
             if (response.status != 200) throw HiroError("apple_amp_token_failed", response.status)
             val document = HiroPlist.decode(response.body)
             val media = (document["token"] as? String)?.takeIf { it.isNotEmpty() }
                 ?: document.entries.firstNotNullOfOrNull { (key, value) -> (value as? String)?.takeIf { key.endsWith("_token") && it.isNotEmpty() } }
                 ?: throw HiroError("apple_amp_token_failed")
+            probe("amp music_token ok")
             return HiroTokenState(developer, expiry(developer), media, now)
         } catch (failure: HiroError) {
-            if (failure.diagnostic in setOf("apple_login_cancelled", "apple_store_session_rejected")) throw failure
+            if (failure.diagnostic in setOf("apple_login_cancelled", "apple_store_session_rejected")) {
+                probe("amp fail passthrough diagnostic=${failure.diagnostic.filter { it.isLetterOrDigit() || it == '_' }.take(60)} http=${failure.httpStatus}")
+                throw failure
+            }
+            probe("amp fail diagnostic=${failure.diagnostic.filter { it.isLetterOrDigit() || it == '_' }.take(60)} http=${failure.httpStatus}")
             throw HiroError("apple_amp_token_failed", failure.httpStatus)
         }
     }

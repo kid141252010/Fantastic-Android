@@ -124,16 +124,22 @@ class AppleRuntimeService : Service() {
                     runtime.operation({ checkGeneration(g) }) {
                         val stored = runtime.login(username, password, { requestVerification(g) }, { stage, value -> loginStage(stage, value, g) }, { line -> loginProbe(line, g) })
                         // Preserve the verifiable store session even when AMP is temporarily unavailable.
+                        loginProbe("save begin authenticated=0", g)
                         synchronized(lock) { checkGeneration(g); recovery.saveIfRevision(stored, captured.second, false) }
-                        val complete = runtime.acquireTokens { stage, value -> loginStage(stage, value, g) }
+                        loginProbe("save ok authenticated=0", g)
+                        val complete = runtime.acquireTokens({ stage, value -> loginStage(stage, value, g) }, { line -> loginProbe(line, g) })
+                        loginProbe("save begin authenticated=1", g)
                         synchronized(lock) {
                             checkGeneration(g); recovery.saveIfRevision(complete, captured.second, true); publishSignedIn(complete, g)
                         }
+                        loginProbe("publish signed_in ok", g)
                         current().publicJson()
                     }
                 }
             } catch (failure: Exception) {
                 val diagnostic = if (cancelledGeneration.get() == g) "apple_login_cancelled" else loginFailure(failure)
+                loginProbe("login_fail diagnostic=$diagnostic cause=${failure.javaClass.simpleName}" +
+                    " raw=${(failure as? HiroError)?.diagnostic ?: "none"} http=${(failure as? HiroError)?.httpStatus ?: 0}", g)
                 synchronized(lock) { if (generation.get() == g) {
                     if (failure is HiroError && failure.diagnostic == "apple_store_session_rejected") recovery.clear(failure.httpStatus)
                     fail(diagnostic)

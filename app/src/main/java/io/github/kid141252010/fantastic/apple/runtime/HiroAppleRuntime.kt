@@ -64,7 +64,9 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         fence()
         session = authenticated
         stage("hiro_store_login", 2)
-        return AppleHiroPersistedSession.authenticated(device, authenticated)
+        val envelope = AppleHiroPersistedSession.authenticated(device, authenticated)
+        probe("store_session envelope ok")
+        return envelope
     }
     fun restore(stored: AppleHiroPersistedSession): AppleSessionValidation {
         close()
@@ -84,11 +86,11 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
             AppleSessionValidation.Deferred
         }
     }
-    fun acquireTokens(stage: (String, Int) -> Unit = { _, _ -> }): AppleHiroPersistedSession {
+    fun acquireTokens(stage: (String, Int) -> Unit = { _, _ -> }, probe: (String) -> Unit = {}): AppleHiroPersistedSession {
         val store = client ?: throw HiroError("apple_auth_account_missing")
         val account = session ?: throw HiroError("apple_auth_account_missing")
         stage("hiro_amp", 1)
-        tokens = HiroAmpTokens.acquire(store, account)
+        tokens = HiroAmpTokens.acquire(store, account, if (BuildConfig.DEBUG) probe else { _ -> })
         fence()
         stage("hiro_amp", 2)
         return persisted().validated(System.currentTimeMillis())
