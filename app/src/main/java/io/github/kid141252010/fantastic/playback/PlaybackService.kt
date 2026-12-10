@@ -59,82 +59,119 @@ class PlaybackService : MediaSessionService() {
         val app = application as FantasticApp
         val cache = app.playbackCache
         val requests = NativeAudioRequests()
-        val providerAudioResolver: suspend (NativeAudioRequests.Request) -> ProviderAudioAddress? = resolver@ { request ->
-            val song = request.song
-            val provider = song.source.musicProvider ?: return@resolver null
-            val account = app.providerAccounts.session(provider)
-            if (account == null) {
-                if (song.providerAccountId != null) throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
-                return@resolver null
-            }
-            if (account.accountId != song.providerAccountId || account.sessionId != song.providerSessionId) {
-                throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
-            }
-            if (account.membership == MembershipState.Inactive && account.membershipCheckedAtMs > 0) {
-                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                    "route", "fantastic-confirmed-nonmember")
-                return@resolver null
-            }
-            val client = app.providerClient(provider)
-            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality, "membership", "request")
-            // Recheck direct access; a confirmed non-member already selected the server route.
-            val membership = try {
-                client.refreshMembership(account.accountId).membership.also {
-                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                        "membership", "result-${it.name}")
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: ProviderAudioException) {
-                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                    error.stage.name, "failure-${error.failure.name}", error.httpStatus, error.businessCode)
-                throw error
-            } catch (error: ProviderLoginException) {
-                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                    "membership", "failure-${error.failure.name}", error.httpStatus, error.businessCode)
-                throw error.asAudioFailure(ProviderAudioStage.Membership)
-            } catch (_: Exception) {
-                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                    "membership", "failure-protocol")
-                throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Protocol)
-            }
-            if (app.providerAccounts.session(provider)?.sessionId != account.sessionId) {
-                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                    "account", "failure-session-changed")
-                throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
-            }
-            when (membership) {
-                MembershipState.Active -> {
-                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                        "route", "direct-${provider.storageKey}")
-                    try {
-                        client.resolveAudio(request.track, song.quality, account.accountId)
-                    } catch (error: IOException) {
-                        val fallback = song.source.losslessFallback(song.quality)
-                        if (fallback == null || !error.audioQualityUnavailable()) throw error
-                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                            "quality", "fallback-$fallback")
-                        client.resolveAudio(request.track, fallback, account.accountId)
-                    }
-                }
-                MembershipState.Inactive -> {
-                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                        "route", "fantastic-confirmed-nonmember")
-                    null
-                }
-                MembershipState.Unknown -> {
-                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
-                        "membership", "failure-unknown")
-                    throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
-                }
-            }
-        }
         val providerSessionCurrent: (NativeSong) -> Boolean = { song ->
             val account = song.source.musicProvider?.let(app.providerAccounts::session)
             account?.accountId == song.providerAccountId && account?.sessionId == song.providerSessionId
         }
+        val providerAudioResolver: suspend (NativeAudioRequests.Request) -> ProviderAudioAddress? = resolver@ { request ->
+            val song = request.song
+            val provider = song.source.musicProvider ?: return@resolver null
+            val generation = app.providerAccounts.generation(provider)
+            val isCurrent = {
+                providerSessionCurrent(song) && app.providerAccounts.generation(provider) == generation
+            }
+            if (!isCurrent()) {
+                request.grant.invalidate()
+                throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
+            }
+            val account = app.providerAccounts.session(provider)
+            var grantedMembership = account?.membership
+            fun rememberMembership(expected: MembershipState) {
+                if (!isCurrent()) {
+                    throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
+                }
+                val current = app.providerAccounts.session(provider)
+                if (current == null || current.membership != expected || current.membershipCheckedAtMs <= 0) {
+                    throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
+                }
+                grantedMembership = current.membership
+            }
+            val force = synchronized(request) {
+                request.forceResolve.also { request.forceResolve = false }
+            }
+            request.grant.resolve(
+                force = force,
+                isCurrent = isCurrent,
+                reusable = {
+                    val current = app.providerAccounts.session(provider)
+                    if (song.providerAccountId == null) current == null else {
+                        current != null && current.membership == grantedMembership &&
+                            current.membershipCheckedAtMs > 0 && when (current.membership) {
+                                MembershipState.Active -> current.membershipExpiresAtMs?.let { it > System.currentTimeMillis() } != false
+                                MembershipState.Inactive -> true
+                                MembershipState.Unknown -> false
+                            }
+                    }
+                },
+                loader = loader@ {
+                    if (account == null) return@loader null
+                    if (account.membership == MembershipState.Inactive && account.membershipCheckedAtMs > 0) {
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            "route", "fantastic-confirmed-nonmember")
+                        rememberMembership(MembershipState.Inactive)
+                        return@loader null
+                    }
+                    val client = app.providerClient(provider)
+                    PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality, "membership", "request")
+                    // Recheck direct access; a confirmed non-member already selected the server route.
+                    val membership = try {
+                        client.refreshMembership(account.accountId).membership.also {
+                            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                                "membership", "result-${it.name}")
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: ProviderAudioException) {
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            error.stage.name, "failure-${error.failure.name}", error.httpStatus, error.businessCode)
+                        throw error
+                    } catch (error: ProviderLoginException) {
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            "membership", "failure-${error.failure.name}", error.httpStatus, error.businessCode)
+                        throw error.asAudioFailure(ProviderAudioStage.Membership)
+                    } catch (_: Exception) {
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            "membership", "failure-protocol")
+                        throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Protocol)
+                    }
+                    if (!isCurrent()) {
+                        PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                            "account", "failure-session-changed")
+                        throw ProviderAudioException(provider, ProviderAudioStage.Account, ProviderAudioFailure.AccountChanged)
+                    }
+                    when (membership) {
+                        MembershipState.Active -> {
+                            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                                "route", "direct-${provider.storageKey}")
+                            val address = try {
+                                client.resolveAudio(request.track, song.quality, account.accountId)
+                            } catch (error: IOException) {
+                                val fallback = song.source.losslessFallback(song.quality)
+                                if (fallback == null || !error.audioQualityUnavailable()) throw error
+                                PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                                    "quality", "fallback-$fallback")
+                                client.resolveAudio(request.track, fallback, account.accountId)
+                            }
+                            rememberMembership(MembershipState.Active)
+                            address
+                        }
+                        MembershipState.Inactive -> {
+                            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                                "route", "fantastic-confirmed-nonmember")
+                            rememberMembership(MembershipState.Inactive)
+                            null
+                        }
+                        MembershipState.Unknown -> {
+                            PlaybackDebugDiagnostics.audio(provider.storageKey, song.id, song.quality,
+                                "membership", "failure-unknown")
+                            throw ProviderAudioException(provider, ProviderAudioStage.Membership, ProviderAudioFailure.Membership)
+                        }
+                    }
+                },
+            )
+        }
         val audioSources = DefaultDataSource.Factory(this) {
-            NativeAudioDataSource(app.audioHttp, app.netease, requests, providerAudioResolver, providerSessionCurrent)
+            NativeAudioDataSource(app.audioHttp, app.netease, requests, providerAudioResolver, providerSessionCurrent, cache)
         }
         val mediaSources = DefaultMediaSourceFactory(DataSource.Factory {
             CachedAudioDataSource(cache, audioSources.createDataSource())
@@ -278,11 +315,72 @@ internal class NativeAudioRequests {
         val audio = AtomicReference<NeteaseAudio?>()
         val actualProviderQuality = AtomicReference<String?>()
         val route = AtomicReference<NativeAudioRoute?>()
+        val grant = NativeAudioGrant()
+        @Volatile var forceResolve = false
+        @Volatile var sharedSource: NativeSharedAudioSource? = null
+            private set
+        private var active = false
+        private var prefetch = false
+        private var closed = false
+
+        fun replaceSource(source: NativeSharedAudioSource?) = synchronized(this) {
+            if (closed) { source?.close(); return@synchronized }
+            val previous = sharedSource
+            sharedSource = source
+            if (previous !== source) previous?.close()
+            source?.select(active, prefetch)
+        }
+
+        fun select(selected: Boolean, greedy: Boolean = false) = synchronized(this) {
+            if (closed) return@synchronized
+            val nextPrefetch = selected && (prefetch || greedy)
+            if (active == selected && prefetch == nextPrefetch) return@synchronized
+            active = selected
+            prefetch = nextPrefetch
+            sharedSource?.select(active, prefetch)
+        }
+
+        fun close() = synchronized(this) {
+            if (closed) return@synchronized
+            closed = true
+            grant.invalidate()
+            sharedSource?.close()
+            sharedSource = null
+        }
     }
 
     private val requests = ConcurrentHashMap<String, Request>()
-    fun add(key: String, request: Request) { requests[key] = request }
+    private val selectionLock = Any()
+    private var active: Request? = null
+
+    fun add(key: String, request: Request) = synchronized(selectionLock) {
+        requests.put(key, request)?.takeUnless { it === request }?.let { previous ->
+            if (active === previous) active = null
+            previous.close()
+        }
+    }
+
     fun get(key: String): Request? = requests[key]
-    fun remove(key: String) { requests.remove(key) }
-    fun clear() { requests.clear() }
+
+    fun activate(key: String?, prefetch: Boolean = false) = synchronized(selectionLock) {
+        val next = key?.let(requests::get)
+        if (active !== next) {
+            active?.select(false)
+            active = next
+        }
+        next?.select(true, prefetch)
+    }
+
+    fun remove(key: String) = synchronized(selectionLock) {
+        requests.remove(key)?.let { previous ->
+            if (active === previous) active = null
+            previous.close()
+        }
+    }
+
+    fun clear() = synchronized(selectionLock) {
+        active = null
+        for (request in requests.values) request.close()
+        requests.clear()
+    }
 }

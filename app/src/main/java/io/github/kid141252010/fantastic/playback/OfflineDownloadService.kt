@@ -38,7 +38,6 @@ class OfflineDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         this.startId = startId
-        (application as FantasticApp).appleRuntime.retainLease("download")
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, BackendText.downloadNotificationChannel, NotificationManager.IMPORTANCE_LOW))
         try {
             ServiceCompat.startForeground(this, NOTIFICATION, notification(null), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -81,7 +80,6 @@ class OfflineDownloadService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        (application as FantasticApp).appleRuntime.releaseLease("download")
         super.onDestroy()
     }
 

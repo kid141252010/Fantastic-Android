@@ -31,6 +31,7 @@ internal const val KEY_COUNTRY = "fantastic.country"
 internal const val KEY_ARTIST_COUNTRY = "fantastic.artistCountry"
 internal const val KEY_ALBUM_COUNTRY = "fantastic.albumCountry"
 internal const val KEY_PROVIDER_ACCOUNT_ID = "fantastic.providerAccountId"
+internal const val KEY_OFFLINE_DOWNLOAD_FILE_ID = "fantastic.offlineDownloadFileId"
 
 internal val Track.mediaId get() = "${source.mediaPrefix}:$id"
 
@@ -39,6 +40,7 @@ internal fun Track.toQueueItem(
     shuffleStart: Boolean? = null,
     occurrence: Int? = null,
     queueInsertion: QueueInsertion? = null,
+    offlineDownloadFileId: String? = null,
 ): MediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(MediaMetadata.Builder()
     .setTitle(title).setArtist(artist).setAlbumTitle(album)
     .setArtworkUri(artwork(600)?.let(Uri::parse))
@@ -63,6 +65,7 @@ internal fun Track.toQueueItem(
         if (shuffleStart != null) putBoolean(KEY_SHUFFLE_START, shuffleStart)
         if (occurrence != null) putInt(KEY_OCCURRENCE, occurrence)
         queueInsertion?.let { putString(KEY_QUEUE_INSERTION, it.mediaValue) }
+        offlineDownloadFileId?.let { putString(KEY_OFFLINE_DOWNLOAD_FILE_ID, it) }
     }).build()).build()
 
 internal fun MediaItem.toTrack(): Track? {
@@ -124,7 +127,7 @@ internal fun Source.losslessFallback(quality: String): String? = when (this) {
 
 @UnstableApi
 internal fun QueuedSong.nativeItem(baseUrl: String, quality: String, local: Uri?, requestId: String?): MediaItem {
-    val base = track.toQueueItem(quality)
+    val base = track.toQueueItem(quality, offlineDownloadFileId = offlineDownloadFileId)
     val metadata = base.mediaMetadata.buildUpon()
         .setArtworkUri(if (local == null) track.artwork(600)?.let(Uri::parse) else null)
         .setExtras(Bundle(base.mediaMetadata.extras).apply {

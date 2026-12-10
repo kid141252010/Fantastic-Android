@@ -271,4 +271,8 @@
     <string name="backend_catalog_json_invalid">Apple Music catalog response is not valid JSON</string>
     <string name="backend_queue_invalid">Invalid playback queue</string>
     <string name="backend_library_depth_invalid">Library JSON is nested too deeply</string>
+    <string name="backend_apple_template_format_invalid">The server decryption template has an invalid format</string>
+    <string name="backend_apple_template_identity_mismatch">The server decryption template does not match the requested song</string>
+    <string name="backend_apple_template_runtime_unavailable">The local decryption component is unavailable</string>
+    <string name="backend_apple_template_rejected">The server rejected the decryption parameter request (code %1$d)</string>
 </resources>

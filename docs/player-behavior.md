@@ -40,17 +40,25 @@
 - Apple 歌词每份输出样本立即重锚，允许显示时间向后修正；仅 Apple INTERNAL discontinuity 不递增 lyric seek token，仍刷新 controller 状态，切曲和 occurrence 变化保持原 token 规则。其它音源仍是 500ms 采样、30ms deadband 和普通回调单调显示。定向 JVM 回归为 `LyricPlaybackClockTest`、`PlayerConnectionClockTest`，无 Robolectric 或设备依赖。
 - 播放延迟／歌词时钟修复已随 1.6.1 合入。输出时钟是 Android／Media3 的最佳可用估计，不能补偿系统未知的蓝牙或 DSP 延迟；首响、缓冲恢复与视觉同步仍待设备验收。
 
-## Apple 完整 ALAC 预缓存与复用
+## Apple 完整 ALAC／AAC 缓存与复用
 
-- 仅当前实际输出的原生 ALAC 变体，在 sink 输出时钟首次真实推进后加入既有整曲缓存 worker；首响不等整曲下载。解析结果和 decrypt 仅在进程内传递，不再 prepare 第二次，不将 URL、密钥、模板或 cookie 写入索引和 MediaSession。入队身份使用全局队列 uid，不使用 Apple 连续 run 的局部 index。
-- 从第 0 片到末片按顺序封装原始压缩 packet 为完整 M4A，不先生成整曲 PCM、不重编码、不额外请求另一份 ALAC。共用 Apple 有界分片窗口，后台待消费与当前消费分片合计最多 8 MiB 声明 range，超大单片独占；并发宽度及 Range 条件见下节。设备端已解密分片另外进入进程共享重听缓存，不受单个窗口关闭影响。
-- 单文件 `.part` 直接写入 ftyp/64 位 mdat，追加样本表 moov 并同步关闭后，沿用 `.part → .audio` 原子移动及 AtomicFile 索引。逐次 reserve 计入该文件实际累计大小，没有未计预算的 ALAC payload spool。已知时长大于 10 秒且输出少于期望超过 5 秒的预览不得发布为整曲。
-- 沿用现有 200MB/500MB/1GB/5GB 容量与每曲一个当前变体、完整 profile 匹配、pin/lease 和 LRU 策略。只运行一个整曲 worker；最近播放的 pending 优先，同时间保留插入顺序。已启动任务切歌后继续，停止、清队列和服务释放仍取消；完成缓存只刷新 upcoming，不抢占当前声音或时钟。
-- 再次选歌、重播和恢复队列可优先读取匹配的完整 ALAC 缓存，包括原有完整条目；暂停恢复不打开文件或强制播放。Media3 1.5.1 `Mp4Extractor` 管理 MP4 样本表，用指定音轨的真实 seek point 定位，压缩 packet 交给现有 JNI 解码与 `AudioSink` 输出。在线和缓存共用输出侧 media clock、请求／seek generation 隔离和曲尾排空。
-- 容器、文件读取或缓存 ALAC 解码失败时，仅当前请求保存实际位置和暂停意图，失效该 UUID 后跳过缓存恢复一次在线来源。硬件/AudioTrack 错误不认作缓存损坏；取消及旧请求错误不触发恢复。AAC、Widevine、空间音频及手动下载沿用既有选路，不因缓存任务降音质或改变网络偏好。
-- `FantasticPlaybackCache` 的 `apple-cache-start/complete` 记录安全曲目 ID、uid、request、group、真实文件 UUID、字节、时长和耗时；`FantasticPlayback` 的 `path=cache-alac` 只证明已 acquire 本地文件，首输出记录实际 rate/bits/channels。日志本身不证明出声或零网络请求。
-- 依据：[Apple 无损说明（2026-11-12）](https://support.apple.com/en-us/118295) 确认 Android 流播/下载音质分别选择及无损的流量/存储成本；[Media3 1.5.1 Mp4Extractor](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java) 与 [TrackOutput](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/TrackOutput.java) 提供本地 packet/seek 契约。3 槽、8 MiB、4 片和完整性容差均为项目实现值，不是 Apple 公布的缓存参数；不承诺整曲完成时限。
-- 本轮 `adb devices -l` 无设备。首次生成耗时、首尾实际无损输出、同音质二次试听无 prepare/CDN/模板请求、断网重启、本地 90s/180s 歌词定位与暂停恢复、生成中快速定位/切歌、空间不足/断网失败、随机混源 uid 和音质/profile 隔离均未运行真实设备验收；构建或包体核验不能代替这些证据。
+- 当前实际输出的原生变体才进入既有整曲缓存 worker：ALAC 等待 sink 输出时钟推进，AAC 等待 Media3 的音频输出推进。首响不等整曲下载。传递当前解析结果及固定来源，不再次 prepare，不将 URL、密钥、模板或 cookie 写入索引和 MediaSession。入队使用全局队列 uid，不使用 Apple 连续 run 的局部 index。
+- 从第 0 片到末片按顺序封装原始压缩 sample 为完整 M4A，不先生成整曲 PCM、不重编码、不另请求另一份音质。共用 Apple 有界分片窗口；已解密片段同时可被进程重听缓存复用，不受单个 reader 关闭影响。
+- 仅真实在线资源绑定临时磁盘分片桥接。只有无凭证重听元数据时，不为启动整曲缓存强制联网：分片已齐可本地封装，否则等实际播放缺片恢复并核对在线来源后再继续。不得创建空资源身份或混拼不同布局。
+- 单文件 `.part` 写入 ftyp／64 位 mdat，追加样本表 moov 并同步关闭后，沿用 `.part → .audio` 原子移动及 AtomicFile 索引。reserve 计入实际累计大小，没有未计预算的 payload spool。已知时长大于 10 秒且输出少于期望超过 5 秒的预览不得发布为整曲。
+- 沿用 200MB／500MB／1GB／5GB 容量、每曲一个当前变体、完整 profile 匹配、pin／lease 和 LRU。仅一个整曲 worker，最近播放优先。已启动任务切歌后继续；停止、清队列和服务释放取消。完成缓存不抢占当前声音或重置歌词时钟。
+- 再次选歌、重播和恢复队列优先读取匹配的完整文件。ALAC 用原 file reader、JNI 和 AudioSink；AAC 用本地缓存 DataSource 与 Media3。各自持有完整文件 lease，不借用下载 pin。暂停恢复不强制播放，保留请求／seek generation、实际位置和曲尾排空。
+- 容器、文件读取或缓存解码失败时，仅失效当前条目，并保留实际位置及暂停意图回到原来源。硬件／AudioTrack 错误不认作缓存损坏；取消及旧请求不触发恢复。Widevine、空间音频及下载授权保持各自选路，不因缓存任务改音质或网络偏好。
+- `FantasticPlaybackCache` 的 `apple-cache-start/complete` 记录安全曲目 ID、uid、request、group、文件 UUID、字节、时长和耗时。读取本地文件或输出时钟推进的日志不等于实际扬声器出声，也不单独证明零网络。
+- 容器与定位沿用 Media3 1.5.1 [Mp4Extractor](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java) 和 [TrackOutput](https://github.com/androidx/media/blob/1.5.1/libraries/extractor/src/main/java/androidx/media3/extractor/TrackOutput.java) 契约。不承诺整曲完成时限；用户端的生成、重播、断网恢复、来源／音质隔离和可听输出仍须分别验收。
+
+## Fantastic 服务器参数与下载来源
+
+- 有本机账号时继续优先账号授权；未登录时使用配置的 Fantastic 服务器。一次播放或下载固定来源，失败不暗中换源。服务器提供清单和样本模板，本地 Temari 逐 sample 处理；不新增设备身份字段或外部派生模块。
+- 同歌曲／key URI 的模板加载共享一次请求；缓存保留最多 8 份及服务端有效期。模板索引使用短锁，网络与解密不占索引锁。过期、淘汰和切服先退休，活动使用者结束后释放 native handle；旧配置回包不能进入新来源。
+- 显式服务器下载使用该服务器自己的清单与模板，不要求本机账号或启动本机认证 runtime。账号下载仍单独取得下载授权。两种下载保持原并发、进度、取消、重试和 Verified checkpoint，授权不互相替代。
+- 下载记录沿用原文件与索引，按账号或规范化服务器及地区匹配。同歌不同来源不覆盖；重试不改绑新来源。来源不明确的旧记录保留手动访问，不自动认领为当前账号。当前来源失效会停止网络工作，但不会仅因切换来源删除完整文件。
+- HTTP 状态、业务码、模板格式、歌曲身份和本机组件错误分别报告；不把响应正文、寄存器、模板或凭据写入诊断。源码和编译结果不表示服务器授权、解密、设备播放或下载已经实测通过。
 
 ## 设备端 Apple 分片重听缓存
 

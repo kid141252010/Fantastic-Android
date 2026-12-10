@@ -10,7 +10,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
-internal data class QueuedSong(val uid: Int, val track: Track, val quality: String? = null)
+internal data class QueuedSong(
+    val uid: Int,
+    val track: Track,
+    val quality: String? = null,
+    val offlineDownloadFileId: String? = null,
+)
 
 @Serializable
 internal data class PlaybackSnapshot(
@@ -34,10 +39,11 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         val modes = PlaybackSnapshot(shuffle = saved.shuffle,
             repeat = saved.repeat.takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF)
         // Personal recommendation snapshots are session-only, never restored from disk.
-        if (saved.songs.any { it.track.providerAccountId != null }) return modes
-        if (prefs.getString("server", null) != settings.baseUrl) return modes
-        if (prefs.getString("storefront", null) != settings.storefront &&
-            saved.songs.any { it.track.source == Source.Apple && it.track.country.normalizedAppleCountry() == null }) return modes
+        if (saved.songs.any { it.offlineDownloadFileId == null && it.track.providerAccountId != null }) return modes
+        if (prefs.getString("server", null) != settings.baseUrl && saved.songs.any { it.offlineDownloadFileId == null }) return modes
+        if (prefs.getString("storefront", null) != settings.storefront && saved.songs.any {
+                it.offlineDownloadFileId == null && it.track.source == Source.Apple && it.track.country.normalizedAppleCountry() == null
+            }) return modes
         val ids = saved.songs.map { it.uid }.toSet()
         val selected = prefs.getInt("positionUid", -1).takeIf { it in ids } ?: saved.current
         if (saved.songs.size != ids.size || saved.order.size != ids.size || saved.order.toSet() != ids || selected == null || selected !in ids) {
@@ -59,7 +65,7 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         prefs.getLong("position", 0).coerceAtLeast(0) else 0
 
     fun save(snapshot: PlaybackSnapshot, position: Long) {
-        if (snapshot.songs.any { it.track.providerAccountId != null }) {
+        if (snapshot.songs.any { it.offlineDownloadFileId == null && it.track.providerAccountId != null }) {
             prefs.edit().remove("queue").remove("positionUid").remove("position").apply()
             return
         }

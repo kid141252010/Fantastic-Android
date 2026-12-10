@@ -4,9 +4,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.apple.hiro.HiroSampleMetadata
 import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceSession
 import io.github.kid141252010.fantastic.data.AppleDeviceHttp
-import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.FantasticServerConfig
-import java.io.IOException
 
 internal data class ApplePlaybackManifest(val url: String, val directMedia: Boolean = false)
 
@@ -17,6 +15,7 @@ internal sealed class ApplePlaybackAuthorization(protected val app: FantasticApp
     abstract fun requireCurrent()
     abstract fun cacheKey(storefront: String, id: String): PlaybackCacheKey?
     abstract suspend fun manifest(adamId: String, download: Boolean): ApplePlaybackManifest
+    open suspend fun prepareTemplate(adamId: String, uri: String): AppleServerPlayback.TemplateLease? = null
     abstract suspend fun decrypt(bytes: ByteArray, samples: List<AppleEncryptedSample>, adamId: String,
         uri: String, authorizationAdamId: String, download: Boolean): ByteArray
     abstract suspend fun license(adamId: String, uri: String, challenge: ByteArray): ByteArray
@@ -44,14 +43,13 @@ internal sealed class ApplePlaybackAuthorization(protected val app: FantasticApp
         override fun requireCurrent() = app.appleServerPlayback.requireCurrent(config)
         override fun cacheKey(storefront: String, id: String) = PlaybackCacheKey.from(config.baseUrl, storefront,
             io.github.kid141252010.fantastic.data.Source.Apple, id)
-        override suspend fun manifest(adamId: String, download: Boolean): ApplePlaybackManifest {
-            // Server streaming grants must never stand in for device offline-download permission.
-            if (download) throw IOException(BackendText.appleDeviceRuntimeUnavailable)
-            return app.appleServerPlayback.manifest(config, adamId)
-        }
+        override suspend fun manifest(adamId: String, download: Boolean): ApplePlaybackManifest =
+            app.appleServerPlayback.manifest(config, adamId)
+        override suspend fun prepareTemplate(adamId: String, uri: String): AppleServerPlayback.TemplateLease =
+            app.appleServerPlayback.acquireTemplate(config, adamId, uri)
         override suspend fun decrypt(bytes: ByteArray, samples: List<AppleEncryptedSample>, adamId: String,
             uri: String, authorizationAdamId: String, download: Boolean): ByteArray {
-            if (download) throw IOException(BackendText.appleDeviceRuntimeUnavailable)
+            requireCurrent()
             return app.appleServerPlayback.decrypt(config, bytes, samples, adamId, uri)
         }
         override suspend fun license(adamId: String, uri: String, challenge: ByteArray): ByteArray =

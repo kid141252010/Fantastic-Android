@@ -71,7 +71,7 @@ import io.github.kid141252010.fantastic.data.isSongInAlbum
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.playback.validSongId
-import io.github.kid141252010.fantastic.playback.preferredOfflineDownload
+import io.github.kid141252010.fantastic.playback.OfflineDownload
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
@@ -98,15 +98,17 @@ internal fun MediaActionContent(
     resolveTracks: (suspend () -> List<Track>)? = null,
     saveParentAlbum: (suspend () -> Unit)? = null,
     onOpenRelated: ((CatalogHit) -> Unit)? = null,
+    downloadRecord: OfflineDownload? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as FantasticApp
-    val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
+    val downloads by app.downloads.entries.collectAsStateWithLifecycle()
+    val downloadSelection by app.downloads.selection.collectAsStateWithLifecycle()
     val playerState by app.player.state.collectAsStateWithLifecycle()
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
     val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
-    val downloadAllowed = hit.source != Source.Apple || appleRuntime.accountKey != null
+    val downloadAllowed = remember(downloadSelection, hit.source) { app.downloads.canDownload(hit.source) }
     val localSources = rememberLocalLibrarySources(app)
     val localActions = hit.source in localSources
     val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
@@ -118,6 +120,10 @@ internal fun MediaActionContent(
     var resolving by remember(requestIdentity) { mutableStateOf(false) }
     var actionError by remember(requestIdentity) { mutableStateOf<String?>(null) }
     val playable = tracks.isNotEmpty() || resolveTracks != null
+    val singleTrack = if (hit.kind == "song") tracks.singleOrNull() else null
+    fun selectedDownloadRecord(): OfflineDownload? = downloadRecord?.let { selected ->
+        app.downloads.recordById(selected.fileId)?.takeIf { it.track.mediaId == singleTrack?.mediaId }
+    }
     fun runAction(dismiss: Boolean = true, action: suspend () -> Unit) {
         if (resolving || !requestIdentityCurrent()) return
         resolving = true
@@ -140,6 +146,13 @@ internal fun MediaActionContent(
         if (!requestIdentityCurrent()) return@runAction
         if (songs.isEmpty()) error(AppText.get(R.string.library_no_available_songs))
         action(songs)
+    }
+    fun insertSongs(insertion: QueueInsertion) {
+        if (downloadRecord == null) withSongs { app.player.insertQueueItems(it, insertion) }
+        else selectedDownloadRecord()?.takeIf { it.status == DownloadStatus.Ready }?.let { record ->
+            app.player.insertDownloadedQueueItems(listOf(record), insertion)
+            onDismiss()
+        }
     }
     fun saveWholeAlbum(toggleFavorite: Boolean = false) {
         val capturedAlbum = if (hit.source == Source.Apple) hit.copy(
@@ -322,9 +335,8 @@ internal fun MediaActionContent(
             }))
     }
     if (playable && hit.kind != "music-video") {
-        val single = if (hit.kind == "song") tracks.singleOrNull() else null
-        val download = single?.let { track ->
-            preferredOfflineDownload(downloads, track, appleRuntime.accountKey)
+        val download = singleTrack?.let { track ->
+            if (downloadRecord == null) app.downloads.preferred(downloads, track) else selectedDownloadRecord()
         }
         when (download?.status) {
             DownloadStatus.Ready -> SheetAction(stringResource(R.string.library_action_remove_download), Icons.Outlined.Delete, onClick = {
@@ -334,21 +346,23 @@ internal fun MediaActionContent(
                 app.downloads.cancel(download.key); onDismiss()
             })
             DownloadStatus.Failed, DownloadStatus.Cancelled -> SheetAction(stringResource(R.string.library_action_redownload), Icons.Outlined.Download,
-                detail = if (downloadAllowed) null else stringResource(R.string.backend_apple_device_runtime_unavailable),
-                onClick = if (!downloadAllowed) null else ({ app.downloads.retry(download.key); onDismiss() }))
+                detail = if (app.downloads.canRetry(download)) null else stringResource(R.string.backend_apple_cache_source_mismatch),
+                onClick = if (!app.downloads.canRetry(download)) null else ({ app.downloads.retry(download.key); onDismiss() }))
             null -> {
-                if (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0)
+                if (downloadRecord == null && (collectionDownloads == null || resolveTracks != null || collectionDownloads.pendingCount > 0))
                     SheetAction(stringResource(R.string.library_action_download), Icons.Outlined.Download,
-                        detail = if (downloadAllowed) null else stringResource(R.string.backend_apple_device_runtime_unavailable),
+                        detail = if (downloadAllowed) null else stringResource(R.string.backend_apple_playback_source_invalid),
                         onClick = if (resolving || !downloadAllowed) null else ({ withSongs { app.downloads.enqueue(it) } }))
             }
         }
         if (!nowPlaying && playerState.canEditQueue) {
             SheetDivider()
             SheetAction(stringResource(R.string.library_action_play_next), Icons.AutoMirrored.Outlined.PlaylistPlay,
-                onClick = if (resolving) null else ({ withSongs { app.player.insertQueueItems(it, QueueInsertion.PlayNext) } }))
+                onClick = if (resolving || downloadRecord != null && download?.status != DownloadStatus.Ready) null
+                    else ({ insertSongs(QueueInsertion.PlayNext) }))
             if (playerState.canAddToQueueSection) SheetAction(stringResource(R.string.library_action_add_to_queue), Icons.AutoMirrored.Outlined.PlaylistAdd,
-                onClick = if (resolving) null else ({ withSongs { app.player.insertQueueItems(it, QueueInsertion.AddToQueue) } }))
+                onClick = if (resolving || downloadRecord != null && download?.status != DownloadStatus.Ready) null
+                    else ({ insertSongs(QueueInsertion.AddToQueue) }))
         }
     }
     SheetDivider()
@@ -391,9 +405,16 @@ internal fun MediaActionContent(
     }
     if (onPlay != null || onView != null || onQuality != null || localActions && hit.kind == "artist") {
         SheetDivider()
-        if (onPlay != null) SheetAction(stringResource(R.string.library_action_play), Icons.Outlined.PlayArrow, onClick = onPlay)
+        if (onPlay != null) SheetAction(stringResource(R.string.library_action_play), Icons.Outlined.PlayArrow,
+            onClick = if (downloadRecord == null) onPlay
+                else if (selectedDownloadRecord()?.status != DownloadStatus.Ready) null
+                else ({ selectedDownloadRecord()?.takeIf { it.status == DownloadStatus.Ready }?.let { record ->
+                    app.player.playDownloadedQueue(listOf(record), 0)
+                    onDismiss()
+                } }))
         if (onView != null) SheetAction(stringResource(R.string.library_action_view_details), Icons.Outlined.Info, onClick = onView)
-        if (onQuality != null) SheetAction(stringResource(R.string.library_action_playback_quality), Icons.Outlined.GraphicEq, onClick = onQuality)
+        if (onQuality != null) SheetAction(stringResource(R.string.library_action_playback_quality), Icons.Outlined.GraphicEq,
+            onClick = onQuality.takeIf { downloadRecord == null })
         if (localActions && hit.kind == "artist") SheetAction(stringResource(if (saved == null) R.string.library_action_add_artist_local else R.string.library_action_remove_artist_local),
             Icons.Outlined.LibraryMusic, onClick = { if (saved == null) library.add(hit) else library.remove(hit); onDismiss() })
     }
