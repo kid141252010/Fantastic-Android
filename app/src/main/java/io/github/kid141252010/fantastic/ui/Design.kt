@@ -57,8 +57,8 @@ internal fun CircularIconButton(
  * 动效曲线与时长用 Material 3 的 emphasized 规范。
  */
 object Dimens {
-    /** 普通页面左右边距，迷你播放条、标签栏也对齐到这里 */
-    val Page = 20.dp
+    /** 普通页面左右边距，迷你播放条、标签栏也对齐到这里；对齐 Glasmio iOS 页边距（决策 D9） */
+    val Page = 16.dp
     /** 全屏播放页左右边距：封面、歌词、进度条、按钮统一对齐 */
     val Player = 32.dp
     val MiniPlayerHeight = 48.dp

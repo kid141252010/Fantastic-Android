@@ -53,9 +53,9 @@ internal enum class FontWeightRole { Body, Title }
 
 internal val LocalFontWeights = staticCompositionLocalOf { FontWeights() }
 internal val LocalFontSnapshot = staticCompositionLocalOf { FontSnapshot.System }
-private val LocalAccentColors = staticCompositionLocalOf { Light }
+internal val LocalAccentColors = staticCompositionLocalOf { Light }
 
-private fun TextStyle.withLocalAmFont(context: Context, snapshot: FontSnapshot, customWeight: Int = 0): TextStyle {
+internal fun TextStyle.withLocalAmFont(context: Context, snapshot: FontSnapshot, customWeight: Int = 0): TextStyle {
     val weight = if (customWeight == 0) fontWeight?.weight ?: 400 else customWeight
     val face = LocalAmFonts.typeface(context, fontSize.value, weight, snapshot, exactWeight = customWeight != 0)
         ?: return if (customWeight == 0) this else copy(fontWeight = FontWeight(weight))

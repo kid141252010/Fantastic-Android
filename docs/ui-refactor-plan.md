@@ -293,3 +293,20 @@
 | 许可（MeiloX GPLv3 / CoreGlyphs / Apple 字体） | 中 | clean-room；图标单独决策；保留 NOTICE |
 | 构建环境（沙箱无 SDK 37.1，CI 旧） | 中 | 先改 CI 或装 SDK |
 | 范围蔓延（17k 行 UI） | 高 | 三批交付，每批可回滚 |
+
+---
+
+## 附：Phase 1 实施记录（2026-12-10，分支 feat/ui-glasmio-foundation）
+
+已落地：
+- 依赖：`io.github.neoruaa.glasmio:glasmio-core/ui/scaffold/preference:0.1.6`（Apache-2.0；**未引 icons**，D5=B；无 icons 传递依赖，已核 POM）。
+- 主题：新增 `ui/theme/GlasmioFantasticTheme.kt`，包装 `GlasmioTheme`——Glasmio iOS 语义色板（accent 固定 `AppleRed`）、iOS 语义字号逐槽位套 SF Pro 与用户字重（`LocalFontWeights`）、连续曲率形状映射到 Material shapes；`MainActivity` 已切换。
+- token：`Dimens.Page` 20→16dp（D9）；其余 Dimens/Motion 未动。
+
+兼容层与后续替换点：
+- `FantasticTheme`（`ui/theme/Theme.kt`）保留未删，作为回退路径；Phase 6 清理。
+- `Glass()` / `LocalHaze`（`ui/Design.kt`）仍走 Haze 1.1.1；**Phase 2** 换 `GlassSurface` + `GlasmioBackdropHost`（需要 AppShell 分层，属 Phase 2 范围），Phase 6 移除 Haze 依赖。
+- `ui/components/` 薄封装层随批次 A 页面迁移建立（避免无调用方的空壳抽象）。
+- 图标仍为 Material Rounded（D5=B）。
+
+验收状态：`:app:assembleDebug` 通过；**视觉/功能未做设备验收**（按 AGENTS 由用户执行）。

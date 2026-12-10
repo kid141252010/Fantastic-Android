@@ -152,6 +152,14 @@ dependencies {
     // Phrase-boundary hints for native lyric wrapping; Unicode legality remains in Android ICU.
     implementation("com.google.budoux:budoux:0.10.5")
 
+    // Glasmio design foundation (Apache-2.0). Icons module intentionally excluded:
+    // SF Symbols geometry is not covered by Apache-2.0 (plan decision D5=B).
+    val glasmio = "0.1.6"
+    implementation("io.github.neoruaa.glasmio:glasmio-core:$glasmio")
+    implementation("io.github.neoruaa.glasmio:glasmio-ui:$glasmio")
+    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:$glasmio")
+    implementation("io.github.neoruaa.glasmio:glasmio-preference:$glasmio")
+
     testImplementation("junit:junit:4.13.2")
     testRuntimeOnly("net.sf.kxml:kxml2:2.3.0")
 }
