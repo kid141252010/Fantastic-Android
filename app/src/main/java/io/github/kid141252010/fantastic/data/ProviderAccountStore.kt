@@ -88,6 +88,24 @@ internal class ProviderAccountStore(context: Context) {
         session.summary()
     }
 
+    fun updateCredentials(
+        expected: ProviderAccountSession,
+        expectedGeneration: Long,
+        update: (Map<String, String>) -> Map<String, String>,
+    ): ProviderAccountSession = synchronized(lock) {
+        val current = sessions[expected.provider]?.takeIf {
+            it.accountId == expected.accountId && it.sessionId == expected.sessionId &&
+                generation(expected.provider) == expectedGeneration
+        } ?: throw IOException("Account changed; discard credential update")
+        val credentials = update(current.credentials)
+        if (credentials == current.credentials) return@synchronized current
+        val updated = current.copy(credentials = credentials)
+        persist(sessions + (expected.provider to updated))
+        sessions[expected.provider] = updated
+        publish()
+        updated
+    }
+
     fun updateMembership(
         expected: ProviderAccountSession, membership: MembershipState, expiresAtMs: Long? = null,
     ): ProviderAccountSummary = synchronized(lock) {

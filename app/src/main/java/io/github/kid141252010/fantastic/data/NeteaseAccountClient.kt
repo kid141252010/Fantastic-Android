@@ -200,7 +200,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 OnlineSyncScopeType.Favorites -> favorite
             }
             if (!loadSongs) continue
-            val detail = libraryPlaylist(account, id)
+            val detail = libraryPlaylist(account, id, Mode.Eapi)
             if (playlist.nonnegativeLong("trackCount") != detail.nonnegativeLong("trackCount")) incompleteLibrary()
             val ids = playlistIds(detail)
             if (favorite && (ids.size != favoriteIds.size || ids.toHashSet() != favorites)) incompleteLibrary()
@@ -249,7 +249,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             stage = OnlineLibraryStage.ResolveTarget
             val listed = userPlaylists(bound).singleOrNull { it.text("id") == id } ?: incompleteLibrary()
             requirePlaylistOwner(listed, account.accountId)
-            val detail = libraryPlaylist(bound, id)
+            val detail = libraryPlaylist(bound, id, Mode.Weapi)
             requirePlaylistOwner(detail, account.accountId)
             if (listed.requiredName("name") != name || detail.requiredName("name") != name) protocolError()
             ensureOnlineAccount(account)
@@ -268,26 +268,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     ): OnlineWriteReceipt = withContext(Dispatchers.IO) {
         var stage = OnlineLibraryStage.ResolveTarget
         try {
-            require(target.kind != OnlineWriteTargetKind.Library)
             require(tracks.size <= MAX_ONLINE_WRITE_TRACKS)
-            val ids = tracks.map { track ->
-                require(track.source == source && (track.providerAccountId == null || track.providerAccountId == account.accountId))
-                validId(track.id)
-            }.distinct()
+            val ids = writeTrackIds(account, tracks)
             val bound = onlineAccount(account)
-            val playlists = userPlaylists(bound)
-            val favorites = target.kind == OnlineWriteTargetKind.Favorites
-            val targetId = when (target.kind) {
-                OnlineWriteTargetKind.Favorites -> {
-                    require(target.playlistId.isEmpty())
-                    validId(favoritePlaylist(playlists, account.accountId).text("id"))
-                }
-                OnlineWriteTargetKind.Playlist -> validId(target.playlistId)
-                OnlineWriteTargetKind.Library -> throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
-            }
-            val listed = playlists.singleOrNull { it.text("id") == targetId }
-                ?: throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
-            requirePlaylistOwner(listed, account.accountId)
+            val (targetId, favorites) = resolveWriteTarget(bound, target)
             val existing = readVerifiedTargetIds(bound, targetId, favorites).toHashSet()
             val missing = ids.filterNot { it in existing }
             if (missing.isEmpty()) {
@@ -308,13 +292,15 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                     for (batch in missing.chunked(LIBRARY_WRITE_BATCH)) accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
                         put("op", "add"); put("pid", targetId)
                         put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
-                    }, Mode.Eapi)
+                    }, Mode.Weapi)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 // No resend or alternative encryption/profile: preserve the original failure.
-                diagnostics = writeDiagnostics(account, stage, error)
+                if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.Storage) throw error
+                diagnostics = savedOnlineWriteDiagnostics(writeDiagnostics(account, stage, error) +
+                    if (favorites) emptyList() else writeDiagnostics(account, OnlineLibraryStage.WebWriteContract, error))
             }
             stage = OnlineLibraryStage.VerifyTracks
             val present = try {
@@ -336,9 +322,50 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
+    override suspend fun verifyTracks(
+        account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
+    ): OnlineWriteReceipt = withContext(Dispatchers.IO) {
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
+            val ids = writeTrackIds(account, tracks)
+            val bound = onlineAccount(account)
+            val (targetId, favorites) = resolveWriteTarget(bound, target)
+            stage = OnlineLibraryStage.VerifyTracks
+            val present = readVerifiedTargetIds(bound, targetId, favorites).toHashSet()
+            ensureOnlineAccount(account)
+            val unconfirmed = ids.filterNot { it in present }
+            OnlineWriteReceipt(ids.filter { it in present }, unconfirmed)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
+        }
+    }
+
+    private fun writeTrackIds(account: OnlineAccountKey, tracks: List<Track>): List<String> = tracks.map { track ->
+        require(track.source == source && (track.providerAccountId == null || track.providerAccountId == account.accountId))
+        validId(track.id)
+    }.distinct()
+
+    private suspend fun resolveWriteTarget(account: Account, target: OnlineWriteTarget): Pair<String, Boolean> {
+        if (target.kind == OnlineWriteTargetKind.Library) {
+            throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
+        }
+        val playlists = userPlaylists(account)
+        val favorites = target.kind == OnlineWriteTargetKind.Favorites
+        val id = if (favorites) {
+            require(target.playlistId.isEmpty())
+            validId(favoritePlaylist(playlists, account.session.accountId).text("id"))
+        } else validId(target.playlistId)
+        val listed = playlists.singleOrNull { it.text("id") == id }
+            ?: throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
+        requirePlaylistOwner(listed, account.session.accountId)
+        return id to favorites
+    }
+
     private suspend fun readVerifiedTargetIds(account: Account, playlistId: String, favorites: Boolean): List<String> {
         ensureAccount(account)
-        val playlist = libraryPlaylist(account, playlistId)
+        val playlist = libraryPlaylist(account, playlistId, if (favorites) Mode.Eapi else Mode.Weapi)
         requirePlaylistOwner(playlist, account.session.accountId)
         val ids = playlistIds(playlist)
         if (favorites) {
@@ -357,7 +384,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 ProviderLoginFailure.Network -> OnlineLibraryFailureReason.Transport
                 ProviderLoginFailure.Http -> OnlineLibraryFailureReason.Http
                 ProviderLoginFailure.Protocol -> OnlineLibraryFailureReason.Malformed
-                ProviderLoginFailure.Rejected, ProviderLoginFailure.VerificationRequired ->
+                ProviderLoginFailure.VerificationRequired -> OnlineLibraryFailureReason.VerificationRequired
+                ProviderLoginFailure.Rejected ->
                     if (error.businessCode != null) OnlineLibraryFailureReason.Business else OnlineLibraryFailureReason.Authentication
                 ProviderLoginFailure.Expired -> OnlineLibraryFailureReason.Authentication
                 ProviderLoginFailure.InvalidInput -> OnlineLibraryFailureReason.InvalidInput
@@ -368,9 +396,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val numericCode = when {
             error is OnlineLibraryException -> error.numericCode
             error is ProviderLoginException && reason == OnlineLibraryFailureReason.Http -> error.httpStatus?.toLong()
-            error is ProviderLoginException && reason == OnlineLibraryFailureReason.Business -> error.businessCode?.toLong()
+            error is ProviderLoginException && (reason == OnlineLibraryFailureReason.Business ||
+                reason == OnlineLibraryFailureReason.VerificationRequired) -> error.businessCode?.toLong()
             else -> null
-        }?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business }
+        }?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business ||
+            reason == OnlineLibraryFailureReason.VerificationRequired }
         return OnlineLibraryException(stage, reason, numericCode, (error as? OnlineLibraryException)?.createdPlaylistId)
     }
 
@@ -442,10 +472,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         return ids
     }
 
-    private suspend fun libraryPlaylist(account: Account, id: String): JsonObject {
+    private suspend fun libraryPlaylist(account: Account, id: String, mode: Mode): JsonObject {
         val playlist = accountRequest(account, "/api/v6/playlist/detail", buildJsonObject {
             put("id", validId(id)); put("n", MAX_PLAYLIST_TRACKS); put("s", 8)
-        }, Mode.Eapi).objectField("playlist")
+        }, mode).objectField("playlist")
         if (validId(playlist.text("id")) != id) protocolError()
         playlistIds(playlist)
         return playlist
@@ -545,7 +575,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 for (origin in listOf(WEB, EAPI)) {
                     val header = cookiesByOrigin.getValue(origin.toString())
                     if (header.length > MAX_COOKIE_BYTES || header.any { it == '\r' || it == '\n' }) loginInvalid("web_identity")
-                    val names = HashSet<String>()
+                    val selected = LinkedHashMap<String, Cookie>()
                     for (entry in header.split(';')) {
                         val pair = entry.trim()
                         if (pair.isEmpty()) continue
@@ -553,16 +583,23 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                         if (separator <= 0) loginInvalid("web_identity")
                         val name = pair.substring(0, separator).trim()
                         if (name !in WEB_SESSION_COOKIE_NAMES) continue
-                        if (!names.add(name)) loginInvalid("web_identity")
                         val cookie = Cookie.parse(origin, "$pair; Path=/; Secure; HttpOnly") ?: loginInvalid("web_identity")
-                        // A Cookie header contains no domain metadata. Keep each origin host-only;
-                        // never broaden an exported browser cookie to a provider-wide domain.
+                        // Exported headers have no scope metadata: retain each origin host-only.
                         if (!cookie.hostOnly || cookie.domain != origin.host || cookie.path != "/") loginInvalid("web_identity")
-                        cookies.merge(listOf(StoredCookie(origin, cookie)))
+                        val first = selected[name]
+                        if (first != null) {
+                            // Web CSRF reads the first matching name in the original header order.
+                            // Other conflicting session values cannot be silently discarded.
+                            if (name != "__csrf" && first.value != cookie.value) loginInvalid("web_identity")
+                            continue
+                        }
+                        selected[name] = cookie
                     }
+                    cookies.merge(selected.values.map { StoredCookie(origin, it) })
                 }
                 requireAuthenticationCookie(cookies)
                 val identity = validateIdentity(cookies)
+                requireAuthenticationCookie(cookies)
                 val context = currentCoroutineContext()
                 synchronized(loginStateLock) {
                     context.ensureActive()
@@ -656,7 +693,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                             .objectField("data").arrayField("dailySongs").map { it.objectValue().track(account.session.accountId) }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled
-                } catch (_: Exception) { emptyList() }
+                } catch (error: Exception) {
+                    if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.Storage) throw error
+                    emptyList()
+                }
             }
             val playlists = try {
                 providerRequest(chain = 3, source = 3) {
@@ -678,7 +718,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                         }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
-            } catch (_: Exception) { emptyList() }
+            } catch (error: Exception) {
+                if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.Storage) throw error
+                emptyList()
+            }
             val songs = songsRequest.await()
             ensureCurrent(account.session)
             ProviderRecommendations(songs, playlists)
@@ -852,7 +895,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val encoded = session.credentials[COOKIE_KEY] ?: throw IOException("NetEase credentials are missing")
         val cookies = decodeCookies(encoded)
         requireAuthenticationCookie(cookies)
-        return Account(session, cookies, generation).also(::ensureAccount)
+        return Account(session, generation).also(::ensureAccount)
     }
 
     private suspend fun mobileMembership(account: Account): Membership {
@@ -864,15 +907,16 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private suspend fun authenticatedAccount(expectedId: String? = null): Account {
         val account = storedAccount(expectedId)
-        val identity = validateIdentity(account.cookies, account)
+        val identity = identity(accountRequest(account, "/api/w/nuser/account/get", JsonObject(emptyMap()), Mode.Weapi))
         if (identity.id != account.session.accountId) throw IOException("NetEase session belongs to another account")
         ensureCurrent(account.session)
         return account
     }
 
-    private suspend fun validateIdentity(cookies: CookieBundle, bound: Account? = null): Identity {
-        val response = if (bound == null) request("/api/w/nuser/account/get", JsonObject(emptyMap()), cookies, Mode.Weapi).successful()
-            else accountRequest(bound, "/api/w/nuser/account/get", JsonObject(emptyMap()), Mode.Weapi)
+    private suspend fun validateIdentity(cookies: CookieBundle): Identity =
+        identity(request("/api/w/nuser/account/get", JsonObject(emptyMap()), cookies, Mode.Weapi).successful())
+
+    private fun identity(response: JsonObject): Identity {
         val accountId = validId(response.objectField("account").text("id"))
         val profile = response.objectField("profile")
         if (validId(profile.text("userId")) != accountId) protocolError()
@@ -895,15 +939,39 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         currentCoroutineContext().ensureActive()
         ensureAccount(account)
         return try {
-            request(path, data, account.cookies, mode).also { ensureAccount(account) }.successful()
+            val current = store.session(provider) ?: throw IOException("NetEase login is required")
+            ensureAccount(account)
+            val cookies = decodeCookies(current.credentials[COOKIE_KEY] ?: protocolError())
+            requireAuthenticationCookie(cookies)
+            request(path, data, cookies, mode, account).also { ensureAccount(account) }.successful()
         } finally {
             ensureAccount(account)
         }
     }
 
+    private fun mergeResponseCookies(cookies: CookieBundle, incoming: List<StoredCookie>, account: Account?) {
+        if (incoming.isEmpty()) return
+        if (account == null) {
+            // Initial identity validation is not bound to a saved session yet.
+            cookies.merge(incoming)
+            return
+        }
+        ensureAccount(account)
+        try {
+            store.updateCredentials(account.session, account.generation) { credentials ->
+                val latest = decodeCookies(credentials[COOKIE_KEY] ?: protocolError())
+                latest.merge(incoming)
+                credentials + (COOKIE_KEY to latest.encode())
+            }
+        } catch (error: Exception) {
+            ensureAccount(account)
+            throw OnlineLibraryException(OnlineLibraryStage.Storage, OnlineLibraryFailureReason.Storage)
+        }
+    }
+
     private fun requireAuthenticationCookie(cookies: CookieBundle) {
-        val webToken = cookies.value("MUSIC_U", WEB)
-        val apiToken = cookies.value("MUSIC_U", EAPI)
+        val webToken = cookies.authenticationToken(WEB)
+        val apiToken = cookies.authenticationToken(EAPI)
         if (webToken.isNullOrBlank() || apiToken.isNullOrBlank() || webToken != apiToken) {
             throw ProviderLoginException(provider, "request", ProviderLoginFailure.Rejected)
         }
@@ -981,7 +1049,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private suspend fun request(
-        path: String, input: JsonObject, cookies: CookieBundle, mode: Mode,
+        path: String, input: JsonObject, cookies: CookieBundle, mode: Mode, account: Account? = null,
     ): JsonObject {
         // Fixed endpoints are constants; album detail permits only its numeric ID route below.
         require(path in API_PATHS || ALBUM_PATH_PATTERN.matches(path) && path.substringAfterLast('/').toLongOrNull() != null) {
@@ -1024,17 +1092,20 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .url(url)
             .header("User-Agent", if (mode == Mode.Weapi) WEB_USER_AGENT else EAPI_USER_AGENT)
             .header("Referer", WEB.toString())
+            .apply { if (mode == Mode.Weapi) header("Origin", "https://music.163.com") }
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store")
             .apply { cookieHeader.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
             .post(form.build())
             .build()
-        val result = awaitResponse(request, encrypted = mode == Mode.Eapi)
-        cookies.merge(result.cookies)
-        return result.body
+        return awaitResponse(request, encrypted = mode == Mode.Eapi) { incoming ->
+            mergeResponseCookies(cookies, incoming, account)
+        }
     }
 
-    private suspend fun awaitResponse(request: Request, encrypted: Boolean = false): ApiResponse = suspendCancellableCoroutine { continuation ->
+    private suspend fun awaitResponse(
+        request: Request, encrypted: Boolean = false, receiveCookies: (List<StoredCookie>) -> Unit,
+    ): JsonObject = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -1047,13 +1118,18 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val result = response.use {
+                        if (continuation.isActive) {
+                            receiveCookies(Cookie.parseAll(request.url, it.headers).map { cookie -> StoredCookie(request.url, cookie) })
+                        }
                         if (!it.isSuccessful) {
                             val code = try {
                                 val error = json.parseToJsonElement(it.peekBody(4096).string()) as? JsonObject
                                 (error?.get("code") as? JsonPrimitive)?.intOrNull
                             } catch (_: Exception) { null }
                             throw ProviderLoginException(
-                                provider, "request", ProviderLoginFailure.Http, httpStatus = it.code, businessCode = code,
+                                provider, "request",
+                                if (code != null && code in VERIFICATION_CODES) ProviderLoginFailure.VerificationRequired else ProviderLoginFailure.Http,
+                                httpStatus = it.code, businessCode = code,
                             )
                         }
                         val body = it.body ?: throw IOException("NetEase response is empty")
@@ -1063,14 +1139,14 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                         val bytes = source.readByteArray()
                         if (bytes.isEmpty()) throw IOException("NetEase response is empty")
                         val parsed = responseObject(bytes, encrypted)
-                        val received = Cookie.parseAll(request.url, it.headers).map { cookie -> StoredCookie(request.url, cookie) }
-                        ApiResponse(parsed, received)
+                        parsed
                     }
                     if (continuation.isActive) continuation.resume(result)
                 } catch (error: IOException) {
                     // No response bodies, cookies, QR keys or signed addresses in errors/logs.
                     if (continuation.isActive) continuation.resumeWithException(
-                        if (error is ProviderLoginException) error else ProviderLoginException(provider, "request", ProviderLoginFailure.Protocol),
+                        if (error is ProviderLoginException || error is OnlineLibraryException) error
+                        else ProviderLoginException(provider, "request", ProviderLoginFailure.Protocol),
                     )
                 }
             }
@@ -1129,6 +1205,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             values.entries.removeAll { it.value.cookie.expiresAt <= now }
             for (entry in incoming) {
                 val cookie = entry.cookie
+                if (cookie.name !in WEB_SESSION_COOKIE_NAMES || entry.origin.scheme != "https" || entry.origin.port != 443 ||
+                    entry.origin.host !in API_HOSTS || !cookie.matches(entry.origin)) continue
                 if (cookie.domain != "163.com" && cookie.domain != "music.163.com" && cookie.domain !in API_HOSTS) continue
                 val key = Triple(cookie.domain, cookie.path, cookie.name)
                 if (cookie.expiresAt <= now) values.remove(key) else values[key] = entry
@@ -1143,8 +1221,14 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
         fun value(name: String, url: HttpUrl): String? = applicable(url).firstOrNull { it.name == name }?.value
 
-        fun requestValues(url: HttpUrl): Map<String, String> = buildMap {
-            for (cookie in applicable(url)) if (cookie.name !in this) put(cookie.name, cookie.value)
+        fun authenticationToken(url: HttpUrl): String? {
+            var token: String? = null
+            for (cookie in applicable(url)) {
+                if (cookie.name != "MUSIC_U") continue
+                if (token != null && token != cookie.value) return null
+                token = cookie.value
+            }
+            return token
         }
 
         fun header(
@@ -1152,10 +1236,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             overrides: Map<String, String> = emptyMap(),
             excluded: Set<String> = emptySet(),
         ): String = buildString {
-            for ((name, value) in requestValues(url)) {
+            for (cookie in applicable(url)) {
+                val name = cookie.name
                 if (name in overrides || name in excluded) continue
                 if (isNotEmpty()) append("; ")
-                append(name).append('=').append(value)
+                append(name).append('=').append(cookie.value)
             }
             for ((name, value) in overrides) {
                 if (isNotEmpty()) append("; ")
@@ -1184,14 +1269,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     }
 
     private data class PendingWebLogin(val id: String, val initialGeneration: Long)
-    private data class Account(val session: ProviderAccountSession, val cookies: CookieBundle, val generation: Long)
+    private data class Account(val session: ProviderAccountSession, val generation: Long)
     private data class Identity(val id: String, val name: String)
     private data class Membership(val state: MembershipState, val expiresAtMs: Long?)
     private data class StoredCookie(val origin: HttpUrl, val cookie: Cookie)
-    private data class ApiResponse(
-        val body: JsonObject,
-        val cookies: List<StoredCookie>,
-    )
     private enum class Mode(val path: String) { Weapi("weapi"), Eapi("eapi") }
 
     private fun JsonObject.code(): Int = (this["code"] as? JsonPrimitive)?.intOrNull ?: protocolError()

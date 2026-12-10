@@ -157,10 +157,7 @@ internal class AppleOnlineLibraryAdapter(
         }.toString(), post = true)
         val created = response.data.singleOrNull()?.takeIf { it.type == "library-playlists" }
             ?: throw IOException("apple_library_playlist_not_confirmed")
-        val verified = request(http, account, "/v1/me/library/playlists/${safeId(created.id)}").data.singleOrNull()
-            ?.takeIf { it.id == created.id && it.type == "library-playlists" }
-            ?: throw IOException("apple_library_playlist_not_confirmed")
-        verified.toOnlineResource(true) ?: throw IOException("apple_library_playlist_invalid")
+        created.toOnlineResource(true) ?: throw IOException("apple_library_playlist_invalid")
     }
 
     override suspend fun addTracks(
@@ -171,20 +168,7 @@ internal class AppleOnlineLibraryAdapter(
         require(tracks.isNotEmpty() && tracks.size <= 1000)
         require(tracks.all { it.source == source && validCatalogId(source, "song", it.id) })
         val ids = tracks.map { it.id }.distinct()
-        if (target.kind == OnlineWriteTargetKind.Playlist) {
-            val playlist = request(http, account, "/v1/me/library/playlists/${safeId(target.playlistId)}").data.singleOrNull()
-            require(playlist?.id == target.playlistId && playlist.type == "library-playlists" && playlist.attributes.booleanValue("canEdit")) {
-                "apple_library_playlist_not_editable"
-            }
-        } else require(target.playlistId.isEmpty())
-        suspend fun existing(): Set<String> {
-            val path = if (target.kind == OnlineWriteTargetKind.Playlist)
-                "/v1/me/library/playlists/${safeId(target.playlistId)}/tracks" else "/v1/me/library/songs"
-            return pages(http, account, path, mapOf("include" to "catalog", "extend" to "inFavorites"))
-                .asSequence().filter { target.kind != OnlineWriteTargetKind.Favorites || it.attributes.booleanValue("inFavorites") }
-                .mapNotNull { it.catalogId() }.toSet()
-        }
-        val before = existing()
+        val before = targetMembers(http, account, target)
         val missing = ids.filterNot { it in before }
         for (batch in missing.chunked(100)) {
             if (target.kind == OnlineWriteTargetKind.Playlist) {
@@ -196,8 +180,36 @@ internal class AppleOnlineLibraryAdapter(
                 request(http, account, path, mapOf("ids[songs]" to batch.joinToString(",")), post = true)
             }
         }
-        val confirmed = if (missing.isEmpty()) before else existing()
+        val confirmed = if (missing.isEmpty()) before else targetMembers(http, account, target)
         OnlineWriteReceipt(ids.filter { it in confirmed }, ids.filterNot { it in confirmed })
+    }
+
+    override suspend fun verifyTracks(
+        account: OnlineAccountKey,
+        target: OnlineWriteTarget,
+        tracks: List<Track>,
+    ): OnlineWriteReceipt = bound(account) { http ->
+        require(tracks.size <= 100_000 && tracks.all {
+            it.source == source && validCatalogId(source, "song", it.id) &&
+                (it.providerAccountId == null || it.providerAccountId == account.accountId)
+        })
+        val members = targetMembers(http, account, target)
+        val ids = tracks.map { it.id }.distinct()
+        OnlineWriteReceipt(ids.filter { it in members }, ids.filterNot { it in members })
+    }
+
+    private suspend fun targetMembers(http: AppleDeviceHttp, account: OnlineAccountKey, target: OnlineWriteTarget): Set<String> {
+        if (target.kind == OnlineWriteTargetKind.Playlist) {
+            val playlist = request(http, account, "/v1/me/library/playlists/${safeId(target.playlistId)}").data.singleOrNull()
+            if (playlist?.id != target.playlistId || playlist.type != "library-playlists" || !playlist.attributes.booleanValue("canEdit")) {
+                throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
+            }
+        } else require(target.playlistId.isEmpty())
+        val path = if (target.kind == OnlineWriteTargetKind.Playlist)
+            "/v1/me/library/playlists/${safeId(target.playlistId)}/tracks" else "/v1/me/library/songs"
+        return pages(http, account, path, mapOf("include" to "catalog", "extend" to "inFavorites"))
+            .asSequence().filter { target.kind != OnlineWriteTargetKind.Favorites || it.attributes.booleanValue("inFavorites") }
+            .mapNotNull { it.catalogId() }.toSet()
     }
 
     private fun safeId(id: String): String {

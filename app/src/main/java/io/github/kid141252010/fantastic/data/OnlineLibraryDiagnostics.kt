@@ -23,6 +23,7 @@ internal enum class OnlineLibraryStage(val code: String) {
     ResolveTracks("write_resolve_tracks"),
     WriteTracks("write_tracks"),
     VerifyTracks("write_verify"),
+    WebWriteContract("write_web_weapi"),
     Refresh("write_refresh"),
     Merge("write_merge"),
     Recovery("write_recovery"),
@@ -31,6 +32,12 @@ internal enum class OnlineLibraryStage(val code: String) {
 internal enum class OnlineLibraryFailureReason(val code: String) {
     AccountChanged("account_changed"),
     Authentication("authentication"),
+    SessionMissing("session_missing"),
+    SessionInvalid("session_invalid"),
+    IdentityMissing("identity_missing"),
+    IdentityMalformed("identity_malformed"),
+    IdentityMismatch("identity_mismatch"),
+    VerificationRequired("verification_required"),
     Transport("transport"),
     Http("http"),
     Business("business"),
@@ -54,7 +61,8 @@ internal class OnlineLibraryException(
     val numericCode: Long? = null,
     val createdPlaylistId: String? = null,
 ) : IOException("${stage.code}:${reason.code}${numericCode?.takeIf {
-    reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business
+    reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business ||
+        reason == OnlineLibraryFailureReason.VerificationRequired
 }?.let { ":$it" }.orEmpty()}") {
     val diagnostic: String get() = message!!
 }
@@ -69,7 +77,8 @@ internal fun savedOnlineLibraryDiagnostic(value: String?): String? {
     val fields = value.split(':')
     if (fields.size !in 2..3 || OnlineLibraryStage.entries.none { it.code == fields[0] } ||
         OnlineLibraryFailureReason.entries.none { it.code == fields[1] }) return null
-    if (fields.size == 3 && (fields[1] !in listOf("http", "business") || fields[2].toLongOrNull() == null)) return null
+    if (fields.size == 3 && (fields[1] !in listOf("http", "business", "verification_required") ||
+        fields[2].toLongOrNull() == null)) return null
     return value
 }
 

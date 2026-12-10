@@ -84,16 +84,34 @@ internal fun onlineMigrationErrorText(error: Exception, stage: OnlineLibraryStag
         OnlineLibraryFailureReason.BackupInvalid -> R.string.online_library_write_backup_invalid
         OnlineLibraryFailureReason.InvalidInput -> R.string.online_library_write_invalid_input
         OnlineLibraryFailureReason.AccountChanged -> R.string.online_library_screen_account_changed
+        OnlineLibraryFailureReason.SessionMissing -> R.string.online_library_session_missing
+        OnlineLibraryFailureReason.SessionInvalid -> R.string.online_library_session_invalid
+        OnlineLibraryFailureReason.IdentityMissing -> R.string.online_library_identity_missing
+        OnlineLibraryFailureReason.IdentityMalformed -> R.string.online_library_identity_malformed
+        OnlineLibraryFailureReason.IdentityMismatch -> R.string.online_library_identity_mismatch
+        OnlineLibraryFailureReason.VerificationRequired -> R.string.online_library_verification_required
         else -> null
     }
     return if (hint == null) AppText.get(R.string.online_library_screen_migration_error, diagnostic)
     else AppText.get(hint) + "\n" + AppText.get(R.string.online_library_screen_diagnostic, diagnostic)
 }
 
-private fun onlineMigrationDiagnosticLines(values: List<String>): List<String> =
-    savedOnlineWriteDiagnostics(values).groupBy { it.substringBefore(':') }.map { (stage, diagnostics) ->
-        stage + ":" + diagnostics.joinToString(" · ") { it.substringAfter(':') }
+internal fun onlineLibraryDiagnosticText(diagnostic: String): String {
+    val hint = when (diagnostic.split(':').getOrNull(1)) {
+        "session_missing" -> R.string.online_library_session_missing
+        "session_invalid" -> R.string.online_library_session_invalid
+        "identity_missing" -> R.string.online_library_identity_missing
+        "identity_malformed" -> R.string.online_library_identity_malformed
+        "identity_mismatch" -> R.string.online_library_identity_mismatch
+        "verification_required" -> R.string.online_library_verification_required
+        else -> null
     }
+    val detail = AppText.get(R.string.online_library_screen_diagnostic, diagnostic)
+    return hint?.let { AppText.get(it) + "\n" + detail } ?: detail
+}
+
+private fun onlineMigrationDiagnosticLines(values: List<String>): List<String> =
+    savedOnlineWriteDiagnostics(values).map(::onlineLibraryDiagnosticText)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +140,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
     var writeIntent by remember(account) { mutableStateOf<LibraryWriteIntent?>(null) }
     var writePolicy by remember(account) { mutableStateOf<OnlineSyncPolicy?>(null) }
     var abandon by remember(account) { mutableStateOf(false) }
+    var resume by remember(account) { mutableStateOf(false) }
     var candidates by remember(account) { mutableStateOf<List<OnlineLibraryResource>?>(null) }
     var resolve by remember(account) { mutableStateOf<OnlineLibraryResource?>(null) }
     var report by remember(account) { mutableStateOf<OnlineMigrationWriteReport?>(null) }
@@ -218,7 +237,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                 Text(pending.playlistName)
                 Text(AppText.get(R.string.online_library_write_pending))
                 onlineMigrationDiagnosticLines(pending.diagnostics).forEach { diagnostic ->
-                    Text(AppText.get(R.string.online_library_screen_diagnostic, diagnostic), color = MaterialTheme.colorScheme.error)
+                    Text(diagnostic, color = MaterialTheme.colorScheme.error)
                 }
                 if (pending.targetKind == OnlineWriteTargetKind.Playlist.name && pending.playlistId == null) {
                     Text(AppText.get(R.string.online_library_screen_migration_no_retry_create))
@@ -234,13 +253,16 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                             candidates = result.resources.filter { it.kind == OnlineResourceKind.Playlist }
                         }
                     }) { Text(AppText.get(R.string.online_library_screen_migration_discover_playlists)) }
-                } else TextButton(enabled = ready, onClick = {
-                    val expected = account
-                    command {
-                        report = app.libraryMigration.resume(app.onlineLibraryAdapter(expected.source), expected)
-                        app.onlineLibrarySync.refresh(expected.source)
+                } else {
+                    Text(AppText.get(R.string.online_library_recheck_detail))
+                    TextButton(enabled = ready, onClick = {
+                        val expected = account
+                        command { report = app.libraryMigration.recheck(app.onlineLibraryAdapter(expected.source), expected) }
+                    }) { Text(AppText.get(R.string.online_library_recheck)) }
+                    TextButton(enabled = ready, onClick = { resume = true }) {
+                        Text(AppText.get(R.string.online_library_screen_migration_resume))
                     }
-                }) { Text(AppText.get(R.string.online_library_screen_migration_resume)) }
+                }
                 TextButton(enabled = ready, onClick = { abandon = true }) { Text(AppText.get(R.string.online_library_migration_abandon)) }
             }
         }
@@ -298,7 +320,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                                 val diagnostic = savedOnlineLibraryDiagnostic(sync.errorClass)
                                     ?: OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete).diagnostic
                                 error = AppText.get(R.string.online_library_write_merge_incomplete,
-                                    AppText.get(R.string.online_library_screen_diagnostic, diagnostic))
+                                    onlineLibraryDiagnosticText(diagnostic))
                                 return@command
                             }
                             if (adapter.currentAccount() != expected) {
@@ -312,10 +334,10 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                         }
                     } else {
                         val diagnostics = onlineMigrationDiagnosticLines(result.diagnostics).ifEmpty {
-                            listOf(OnlineLibraryException(OnlineLibraryStage.Merge, OnlineLibraryFailureReason.Incomplete).diagnostic)
+                            listOf(onlineLibraryDiagnosticText(OnlineLibraryException(OnlineLibraryStage.Merge, OnlineLibraryFailureReason.Incomplete).diagnostic))
                         }
                         error = AppText.get(R.string.online_library_write_merge_incomplete,
-                            AppText.get(R.string.online_library_screen_diagnostic, diagnostics.joinToString("\n")))
+                            diagnostics.joinToString("\n"))
                     }
                 }
             }
@@ -337,9 +359,34 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             resolve = null
             command {
                 report = app.libraryMigration.resolvePlaylist(app.onlineLibraryAdapter(expected.source), expected, chosen.remoteId)
+                // Resolving only reads the selected target; continuing a write requires another confirmation.
+            }
+        }) { Text(AppText.get(R.string.online_library_recheck)) } })
+    if (resume && account != null && pending != null) AlertDialog(onDismissRequest = { resume = false },
+        title = { Text(AppText.get(R.string.online_library_screen_migration_resume)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(AppText.get(R.string.online_library_screen_signed_in_as, account.accountId))
+                Text(AppText.get(when (OnlineWriteTargetKind.valueOf(pending.targetKind)) {
+                    OnlineWriteTargetKind.Library -> R.string.online_library_screen_migration_library
+                    OnlineWriteTargetKind.Favorites -> R.string.online_library_screen_migration_favorites
+                    OnlineWriteTargetKind.Playlist -> R.string.online_library_screen_migration_choose_playlist
+                }))
+                if (pending.playlistId != null) Text(pending.playlistName + " · " + pending.playlistId)
+                Text(AppText.get(R.string.online_library_resume_confirm, pending.items.count {
+                    it.status != OnlineMigrationItemStatus.Skipped
+                }))
+            }
+        },
+        dismissButton = { TextButton(onClick = { resume = false }) { Text(AppText.get(R.string.library_cancel)) } },
+        confirmButton = { TextButton(enabled = ready, onClick = {
+            val expected = account
+            resume = false
+            command {
+                report = app.libraryMigration.resume(app.onlineLibraryAdapter(expected.source), expected)
                 app.onlineLibrarySync.refresh(expected.source)
             }
-        }) { Text(AppText.get(R.string.online_library_screen_migration_write)) } })
+        }) { Text(AppText.get(R.string.online_library_screen_migration_resume)) } })
     if (abandon && account != null) AlertDialog(onDismissRequest = { abandon = false },
         title = { Text(AppText.get(R.string.online_library_migration_abandon)) }, text = { Text(AppText.get(R.string.online_library_migration_abandon_detail)) },
         dismissButton = { TextButton(onClick = { abandon = false }) { Text(AppText.get(R.string.library_cancel)) } },
@@ -353,8 +400,9 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
 
 @Composable
 internal fun OnlineWriteDialog(app: FantasticApp, account: OnlineAccountKey, tracks: List<Track>,
+    initialTarget: OnlineWriteTargetKind? = null,
     onDismiss: () -> Unit, onReport: (OnlineMigrationWriteReport) -> Unit) {
-    var target by remember { mutableStateOf(if (account.source == Source.Apple) OnlineWriteTargetKind.Library else OnlineWriteTargetKind.Favorites) }
+    var target by remember { mutableStateOf(initialTarget ?: if (account.source == Source.Apple) OnlineWriteTargetKind.Library else OnlineWriteTargetKind.Favorites) }
     var name by remember { mutableStateOf("Fantastic " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(Date())) }
     var selected by remember(tracks) { mutableStateOf<Set<String>>(tracks.mapTo(hashSetOf()) { it.id }) }
     var busy by remember { mutableStateOf(false) }
@@ -412,7 +460,7 @@ internal fun OnlineWriteReportDialog(report: OnlineMigrationWriteReport, onDismi
     AlertDialog(onDismissRequest = onDismiss, title = { Text(AppText.get(R.string.online_library_screen_migration_done)) }, text = {
         LazyColumn(Modifier.heightIn(max = 400.dp)) {
             items(onlineMigrationDiagnosticLines(report.diagnostics), key = { "diagnostic:$it" }) { diagnostic ->
-                Text(AppText.get(R.string.online_library_screen_diagnostic, diagnostic), color = MaterialTheme.colorScheme.error)
+                Text(diagnostic, color = MaterialTheme.colorScheme.error)
             }
             items(report.items, key = { "${it.source}:${it.id}" }) { item ->
                 val reason = when (item.reason) {

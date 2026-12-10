@@ -252,6 +252,8 @@ internal interface ProviderOnlineLibraryAdapter {
     fun validatePlaylistName(name: String)
     suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource
     suspend fun addTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
+    /** Reads the complete target under this account; never creates a target or adds missing tracks. */
+    suspend fun verifyTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
 }
 
 @Serializable

@@ -638,8 +638,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return musicu(module, method, param, session, expectedAccount = account).also { librarySession(account) }
     }
 
+    private data class PlaylistOwner(val accountId: String? = null, val encryptedUin: String? = null)
+
     private data class LibraryPlaylist(
-        val tid: Long, val dirId: Long, val owner: String, val title: String,
+        val tid: Long, val dirId: Long, val owner: PlaylistOwner, val title: String,
         val artwork: String? = null, val favorite: Boolean = false,
         val ownedByCurrentAccount: Boolean = false,
     ) {
@@ -671,8 +673,14 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             ?: throw protocolError()
         val dir = value.number("dirid") ?: value.number("dirId") ?: throw protocolError()
         if (dir < 0) throw protocolError()
-        val owner = value.text("uin").takeIf { positiveId(it) != null } ?: throw protocolError()
-        if (owned && owner != account.accountId) throw protocolError()
+        val rawOwner = value.text("uin")
+        val owner = if (owned) {
+            if (positiveId(rawOwner) == null) throw protocolError()
+            if (rawOwner != account.accountId) identityMismatch()
+            PlaylistOwner(accountId = rawOwner)
+        } else {
+            PlaylistOwner(encryptedUin = requireEncryptedIdentity(rawOwner))
+        }
         if (value.containsKey("invalid") && value.libraryFlag("invalid")) incompleteLibrary()
         return LibraryPlaylist(
             tid, dir, owner, value.libraryText("title", "dissname", "name", "dirName"),
@@ -716,7 +724,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         data: JsonObject,
         account: OnlineAccountKey,
         favorite: Boolean,
-        expectedOwned: LibraryPlaylist? = null,
+        expected: LibraryPlaylist? = null,
     ): LibraryPlaylist {
         val info = data["dirinfo"] as? JsonObject ?: throw protocolError()
         val creator = info["creator"] as? JsonObject ?: throw protocolError()
@@ -724,27 +732,101 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             ?: throw protocolError()
         val dir = info.number("dirid") ?: info.number("dirId") ?: throw protocolError()
         val creatorId = creator.text("musicid")
-        val owner = if (creatorId == "0" && !favorite && expectedOwned != null &&
-            expectedOwned.ownedByCurrentAccount && expectedOwned.owner == account.accountId &&
-            expectedOwned.tid == tid && expectedOwned.dirId == dir && info.number("dir_show") == 2L &&
+        val ownerId = if (creatorId == "0" && !favorite && expected != null &&
+            expected.ownedByCurrentAccount && expected.owner.accountId == account.accountId &&
+            expected.tid == tid && expected.dirId == dir && info.number("dir_show") == 2L &&
             info.number("owndir") == 1L) {
-            expectedOwned.owner
+            account.accountId
         } else creatorId.takeIf { positiveId(it) != null } ?: throw protocolError()
-        if (dir < 0 || (favorite && (owner != account.accountId || dir != 201L)) ||
-            (expectedOwned != null && owner != expectedOwned.owner)) throw protocolError()
-        return LibraryPlaylist(tid, dir, owner, info.libraryText("title", "dissname", "name", "dirName"),
-            artworkUrl(info.text("picurl").ifEmpty { info.text("cover") })?.takeIf { it.length <= 2000 }, favorite)
+        val encrypted = creator.text("encrypt_uin").takeIf(String::isNotEmpty)?.let(::requireEncryptedIdentity)
+        if (dir < 0) throw protocolError()
+        if (favorite && (ownerId != account.accountId || dir != 201L)) identityMismatch()
+        val playlist = LibraryPlaylist(tid, dir, PlaylistOwner(ownerId, encrypted),
+            info.libraryText("title", "dissname", "name", "dirName"),
+            artworkUrl(info.text("picurl").ifEmpty { info.text("cover") })?.takeIf { it.length <= 2000 }, favorite,
+            ownedByCurrentAccount = expected?.ownedByCurrentAccount == true || favorite)
+        if (expected != null) requirePlaylistIdentity(expected, playlist)
+        return playlist
+    }
+
+    private fun requireEncryptedIdentity(value: String): String {
+        if (value.isEmpty()) throw RequestFailure(OnlineLibraryFailureReason.IdentityMissing, "QQ 尚未返回本人加密身份")
+        if (!encryptedUin(value)) throw RequestFailure(
+            OnlineLibraryFailureReason.IdentityMalformed, "QQ 加密身份格式与支持的协议不符",
+        )
+        return value
+    }
+
+    private fun identityMismatch(): Nothing = throw RequestFailure(
+        OnlineLibraryFailureReason.IdentityMismatch, "QQ 账号与资源归属不一致，已停止操作",
+    )
+
+    private fun mergePlaylistOwners(first: PlaylistOwner, second: PlaylistOwner): PlaylistOwner {
+        if (first.accountId != null && second.accountId != null && first.accountId != second.accountId) identityMismatch()
+        if (first.encryptedUin != null && second.encryptedUin != null && first.encryptedUin != second.encryptedUin) identityMismatch()
+        return PlaylistOwner(first.accountId ?: second.accountId, first.encryptedUin ?: second.encryptedUin)
+    }
+
+    private fun requirePlaylistIdentity(expected: LibraryPlaylist, actual: LibraryPlaylist) {
+        // A collected card may carry directory zero; only its creator owns that directory namespace.
+        if (expected.tid != actual.tid ||
+            ((expected.ownedByCurrentAccount || expected.dirId != 0L) && expected.dirId != actual.dirId)) incompleteLibrary()
+        if (expected.owner.accountId != null && expected.owner.accountId != actual.owner.accountId) identityMismatch()
+        expected.owner.encryptedUin?.let { encrypted ->
+            val actualEncrypted = actual.owner.encryptedUin
+            if (actualEncrypted == null) {
+                if (expected.owner.accountId == null) throw RequestFailure(
+                    OnlineLibraryFailureReason.IdentityMissing, "QQ 歌单详情缺少创建者加密身份",
+                )
+            } else if (encrypted != actualEncrypted) identityMismatch()
+        }
+    }
+
+    private suspend fun homepageIdentity(account: OnlineAccountKey): String {
+        val session = librarySession(account)
+        val url = PROFILE_HOME.toHttpUrl().newBuilder()
+            .addQueryParameter("cid", "205360838").addQueryParameter("ct", "24")
+            .addQueryParameter("userid", "0").addQueryParameter("hostUin", "0")
+            .addQueryParameter("loginUin", account.accountId).addQueryParameter("reqfrom", "1")
+            .addQueryParameter("reqtype", "0").addQueryParameter("needNewCode", "0")
+            .addQueryParameter("format", "json")
+            .addQueryParameter("g_tk", token(session.credentials.getValue("musickey"), 5381).toString())
+            .build()
+        val response = exchange(Request.Builder().url(url).header("User-Agent", USER_AGENT)
+            .header("Referer", "https://y.qq.com/").header("Origin", "https://y.qq.com")
+            .header("Accept", "application/json").header("Cookie", accountCookies(session)).build(), http, MAX_JSON_BYTES)
+        librarySession(account)
+        requireSuccess(response)
+        val root = try {
+            json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject ?: throw protocolError()
+        } catch (_: IllegalArgumentException) { throw protocolError() }
+        checkBusinessCode(root)
+        val data = root["data"] as? JsonObject ?: throw protocolError()
+        val creator = data["creator"] as? JsonObject ?: throw protocolError()
+        if (!creator.libraryFlag("ishost")) identityMismatch()
+        val owner = creator.number("uin") ?: throw protocolError()
+        if (owner != 0L && owner.toString() != account.accountId) identityMismatch()
+        return requireEncryptedIdentity(creator.text("encrypt_uin"))
     }
 
     private suspend fun favoriteIdentity(account: OnlineAccountKey): Pair<LibraryPlaylist, String> {
-        val saved = librarySession(account).credentials["encrypt_uin"].orEmpty()
+        val session = librarySession(account)
+        val saved = session.credentials["encrypt_uin"].orEmpty().takeIf(::encryptedUin).orEmpty()
         val page = playlistPage(account, 0, 201, 0, 1, saved)
         val playlist = playlistInfo(page, account, favorite = true)
-        val info = page["dirinfo"] as JsonObject
-        val creator = info["creator"] as JsonObject
-        val euin = creator.text("encrypt_uin").takeIf(::encryptedUin) ?: saved.takeIf(::encryptedUin)
-            ?: throw RequestFailure(OnlineLibraryFailureReason.Authentication, "QQ 登录会话缺少加密账号标识，请重新登录后同步资料库")
-        return playlist to euin
+        // The numeric owner above binds even a profile response whose public uin is zero.
+        val euin = playlist.owner.encryptedUin ?: saved.takeIf(String::isNotEmpty) ?: homepageIdentity(account)
+        librarySession(account)
+        try {
+            store.updateCredentials(session, account.generation) { current ->
+                if (current["encrypt_uin"] == euin) current else current + ("encrypt_uin" to euin)
+            }
+        } catch (_: IOException) {
+            librarySession(account)
+            throw RequestFailure(OnlineLibraryFailureReason.Storage, "QQ 加密身份保存失败，已停止操作")
+        }
+        librarySession(account)
+        return playlist.copy(owner = playlist.owner.copy(encryptedUin = euin)) to euin
     }
 
     /** Offsets are counted before any filtering so repeated songs retain their physical positions. */
@@ -754,12 +836,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val songs = ArrayList<JsonObject>()
         var total: Int? = null
         do {
-            val ownFavorites = playlist.owner == account.accountId && playlist.dirId == 201L
+            val ownFavorites = playlist.owner.accountId == account.accountId && playlist.dirId == 201L
             val page = playlistPage(account, if (ownFavorites) 0 else playlist.tid,
                 if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
-            val actual = playlistInfo(page, account, ownFavorites,
-                expectedOwned = playlist.takeIf { it.ownedByCurrentAccount && !ownFavorites })
-            if (actual.tid != playlist.tid || actual.owner != playlist.owner || actual.dirId != playlist.dirId) incompleteLibrary()
+            playlistInfo(page, account, ownFavorites, expected = playlist)
             val count = page.libraryTotal("total_song_num")
             if (total != null && total != count) incompleteLibrary()
             total = count
@@ -903,9 +983,16 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val playlists = linkedMapOf<Long, LibraryPlaylist>()
         for (playlist in owned + collected + liked) {
             val old = playlists[playlist.tid]
-            if (old != null && (old.owner != playlist.owner || old.dirId != playlist.dirId)) incompleteLibrary()
-            playlists[playlist.tid] = playlist.copy(favorite = playlist.favorite || old?.favorite == true,
-                ownedByCurrentAccount = playlist.ownedByCurrentAccount || old?.ownedByCurrentAccount == true)
+            if (old == null) {
+                playlists[playlist.tid] = playlist
+                continue
+            }
+            if (old.dirId != 0L && playlist.dirId != 0L && old.dirId != playlist.dirId) incompleteLibrary()
+            val canonical = if (old.ownedByCurrentAccount) old else playlist
+            playlists[playlist.tid] = canonical.copy(owner = mergePlaylistOwners(old.owner, playlist.owner),
+                dirId = if (canonical.ownedByCurrentAccount) canonical.dirId else old.dirId.takeIf { it != 0L } ?: playlist.dirId,
+                favorite = playlist.favorite || old.favorite,
+                ownedByCurrentAccount = playlist.ownedByCurrentAccount || old.ownedByCurrentAccount)
         }
         if (scope.type == OnlineSyncScopeType.Playlists && scope.ids.any { id -> playlists.values.none { it.id == id } }) {
             incompleteLibrary()
@@ -916,7 +1003,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val songs = libraryPlaylistSongs(account, playlist, euin)
             val added = ArrayList<OnlinePlaylistOccurrence>()
             for ((position, raw) in songs.withIndex()) {
-                val isLiked = playlist.dirId == 201L && playlist.owner == account.accountId
+                val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
                 val song = addSong(raw, favorite = isLiked, member = isLiked)
                 if (keepSong(song)) added += OnlinePlaylistOccurrence(playlist.id, "${playlist.id}:$position", song.remoteId, position)
             }
@@ -990,6 +1077,50 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
     }
 
+    private suspend fun writeTarget(
+        account: OnlineAccountKey, target: OnlineWriteTarget,
+    ): Pair<LibraryPlaylist, String> = when (target.kind) {
+        OnlineWriteTargetKind.Favorites -> {
+            require(target.playlistId.isEmpty())
+            favoriteIdentity(account)
+        }
+        OnlineWriteTargetKind.Playlist -> {
+            val owned = ownedPlaylists(account).singleOrNull { it.id == target.playlistId }
+                ?: throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
+            if (owned.dirId == 201L) throw OnlineLibraryException(
+                OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected,
+            )
+            owned to ""
+        }
+        OnlineWriteTargetKind.Library -> throw OnlineLibraryException(
+            OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected,
+        )
+    }
+
+    override suspend fun verifyTracks(
+        account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
+    ): OnlineWriteReceipt {
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
+            librarySession(account)
+            require(tracks.size <= LIBRARY_LIMIT)
+            require(tracks.all { it.source == source && songMid(it.id) &&
+                (it.providerAccountId == null || it.providerAccountId == account.accountId) })
+            val (playlist, euin) = writeTarget(account, target)
+            stage = OnlineLibraryStage.VerifyTracks
+            val present = libraryPlaylistSongs(account, playlist, euin).mapTo(hashSetOf()) {
+                it.text("mid").takeIf(::songMid) ?: throw protocolError()
+            }
+            librarySession(account)
+            val ids = tracks.map { it.id }.distinct()
+            return OnlineWriteReceipt(ids.filter { it in present }, ids.filterNot { it in present })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
+        }
+    }
+
     override suspend fun addTracks(
         account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>,
     ): OnlineWriteReceipt {
@@ -1002,16 +1133,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 (it.providerAccountId == null || it.providerAccountId == account.accountId) })
             val ids = tracks.map { it.id }.distinct()
             if (ids.isEmpty()) return OnlineWriteReceipt(emptyList())
-            val (playlist, euin) = when (target.kind) {
-                OnlineWriteTargetKind.Favorites -> favoriteIdentity(account)
-                OnlineWriteTargetKind.Playlist -> {
-                    val owned = ownedPlaylists(account).singleOrNull { it.id == target.playlistId }
-                        ?: throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
-                    if (owned.dirId == 201L) throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
-                    owned to ""
-                }
-                OnlineWriteTargetKind.Library -> throw OnlineLibraryException(stage, OnlineLibraryFailureReason.TargetRejected)
-            }
+            val (playlist, euin) = writeTarget(account, target)
             // Resume reads the real target before resolving or sending only its missing members.
             val existing = libraryPlaylistSongs(account, playlist, euin).map {
                 it.text("mid").takeIf(::songMid) ?: throw protocolError()
@@ -1346,10 +1468,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
         // Native requests carry account authentication in comm.
         if (session != null && context != GatewayContext.Mobile) {
-            val cookies = "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
-            request.header("Cookie", if (loginType == "1") {
-                "$cookies; wxopenid=${session.credentials.getValue("wxopenid")}; wxrefresh_token=${session.credentials.getValue("wxrefresh_token")}"
-            } else cookies)
+            request.header("Cookie", accountCookies(session))
         }
         if (expectedAccount != null) librarySession(expectedAccount)
         val response = exchange(request.build(), challenge?.http ?: http, MAX_JSON_BYTES, challenge)
@@ -1369,9 +1488,18 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return data
     }
 
+    private fun accountCookies(session: ProviderAccountSession): String {
+        val key = session.credentials.getValue("musickey")
+        val loginType = session.credentials.getValue("login_type")
+        val cookies = "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
+        return if (loginType == "1") {
+            "$cookies; wxopenid=${session.credentials.getValue("wxopenid")}; wxrefresh_token=${session.credentials.getValue("wxrefresh_token")}"
+        } else cookies
+    }
+
     private fun requireSession(accountId: String? = null): ProviderAccountSession {
         val session = store.session(provider)
-            ?: throw RequestFailure(OnlineLibraryFailureReason.Authentication, "请先登录 QQ 音乐账号")
+            ?: throw RequestFailure(OnlineLibraryFailureReason.SessionMissing, "请先登录 QQ 音乐账号")
         if (accountId != null && session.accountId != accountId) {
             throw RequestFailure(OnlineLibraryFailureReason.AccountChanged, "QQ 音乐账号已切换，请刷新后重试")
         }
@@ -1382,7 +1510,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             (loginType == "1" && (session.credentials["wxopenid"]?.let(::cookieValue) != true ||
                 session.credentials["wxrefresh_token"]?.let(::cookieValue) != true))
         ) {
-            throw RequestFailure(OnlineLibraryFailureReason.Authentication, "本机 QQ 音乐登录凭据不完整，请重新扫码登录")
+            throw RequestFailure(OnlineLibraryFailureReason.SessionInvalid, "本机 QQ 音乐登录凭据不完整，请重新扫码登录")
         }
         return session
     }
@@ -1583,7 +1711,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         ?.toLongOrNull()?.takeIf { it > 0 }
     private fun songMid(value: String): Boolean = value.length == 14 && value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
     private fun encryptedUin(value: String): Boolean = value.length in 1..256 && value.all {
-        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '=' || it == '_' || it == '-'
+        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '=' || it == '_' || it == '-' || it == '*'
     }
     private fun ticket(value: String, limit: Int): Boolean = value.length in 1..limit && value.all { it in '!'..'~' }
     private fun cookieValue(value: String): Boolean = value.length in 1..4096 && value.all {
@@ -1692,6 +1820,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         const val AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize"
         const val MUSIC_REDIRECT = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
         const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+        const val PROFILE_HOME = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"
         const val MOBILE_VERSION = 21000508
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
         const val QR_LIFETIME_MS = 5 * 60 * 1000L
@@ -1728,7 +1857,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
         val LOGIN_HOSTS = setOf("xui.ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com", "graph.qq.com")
-        val REQUEST_HOSTS = LOGIN_HOSTS + setOf("u.y.qq.com", "u6.y.qq.com")
+        val REQUEST_HOSTS = LOGIN_HOSTS + setOf("u.y.qq.com", "u6.y.qq.com", "c.y.qq.com")
         val ARTWORK_HOSTS = setOf("y.gtimg.cn", "qpic.y.qq.com", "y.qq.com")
         val SMS_NAVIGATION_HOSTS = setOf("y.qq.com")
         val SMS_RESOURCE_HOSTS = SMS_NAVIGATION_HOSTS + setOf(
