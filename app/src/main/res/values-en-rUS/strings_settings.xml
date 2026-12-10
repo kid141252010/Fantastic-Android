@@ -279,7 +279,7 @@
     <string name="settings_apple_runtime_error_fps">Unable to verify the Apple content key.</string>
     <string name="settings_apple_runtime_error_cbc">Apple encrypted-fragment validation or decryption failed.</string>
     <string name="settings_apple_runtime_license">Hiro / Kotone license and source</string>
-    <string name="settings_apple_runtime_license_notice">Combined program: AGPL-3.0-only. Hiro: WorldObservationLog. Kotone: Copyright (c) 2026 WorldObservationLog, MIT. Android Kotlin adaptation: 2026-12-09. No warranty; copying, modification and redistribution are allowed under the respective licenses. The complete AGPLv3 license follows.</string>
+    <string name="settings_apple_runtime_license_notice">This project and the combined program: AGPL-3.0-only. Hiro: WorldObservationLog. Kotone: Copyright (c) 2026 WorldObservationLog, MIT. Android Kotlin adaptation: 2026-12-09. No warranty; copying, modification and redistribution are allowed under the respective licenses. The complete AGPLv3 license follows.</string>
     <string name="settings_apple_runtime_license_source">View corresponding source</string>
     <string name="settings_apple_runtime_license_close">Close</string>
     <string name="settings_apple_runtime_error_native_code">Apple error code / response type: %1$s (raw response not retained).</string>
