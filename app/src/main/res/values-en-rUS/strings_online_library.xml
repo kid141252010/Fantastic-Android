@@ -74,7 +74,7 @@
     <string name="online_library_screen_migration_writing">Writing and verifying…</string>
     <string name="online_library_screen_migration_count">Preparing %1$d songs for write-back</string>
     <string name="online_library_screen_migration_pending">Pending recovery</string>
-    <string name="online_library_screen_migration_resume">Retry known operation</string>
+    <string name="online_library_screen_migration_resume">Continue writing missing songs</string>
     <string name="online_library_screen_migration_discover_playlists">Discover playlists</string>
     <string name="online_library_screen_migration_choose_playlist">Choose a discovered playlist</string>
     <string name="online_library_screen_migration_no_retry_create">Creation is uncertain; it will not retry by name.</string>
@@ -82,7 +82,7 @@
     <string name="online_library_screen_migration_report_skipped">Skipped: %1$s (%2$s)</string>
     <string name="online_library_screen_migration_report_failed">Failed: %1$s (%2$s)</string>
     <string name="online_library_screen_migration_report_unconfirmed">Unconfirmed: %1$s (%2$s)</string>
-    <string name="online_library_screen_migration_done">Write-back result</string>
+    <string name="online_library_screen_migration_done">Target verification and write-back results</string>
     <string name="online_library_screen_migration_error">Operation failed: %1$s</string>
     <string name="online_library_screen_migration_empty">There are no local songs available for write-back.</string>
     <string name="online_library_song_cloud">Online library</string>
@@ -102,9 +102,9 @@
     <string name="online_library_storage_error">Library cache or recovery records cannot be read. Original files are preserved and changes are disabled.</string>
     <string name="online_library_migration_abandon">End this recovery record</string>
     <string name="online_library_migration_abandon_detail">Stop further local write-back only. Completed provider actions are not undone; no cloud songs or playlists are deleted.</string>
-    <string name="online_library_resolve_confirm">Resume the pending write into playlist “%1$s” (ID: %2$s), account: %3$s. Only missing songs will be added.</string>
+    <string name="online_library_resolve_confirm">Read-only check of playlist “%1$s” (ID: %2$s), account: %3$s. Its target ID is saved only after ownership and complete membership are verified. No playlist or songs will be added; continuing a write requires separate confirmation.</string>
     <string name="online_library_screen_migration_replace_requires_sync">Sign in and complete a full sync for this account first. Failed or incomplete syncs never remove local content.</string>
-    <string name="online_library_write_pending">This account has a pending write-back. Resume or end it in “Migration and write-back” first.</string>
+    <string name="online_library_write_pending">This account has a write-back to review. Use a read-only check, explicitly continue writing, or end the record in “Migration and write-back” first.</string>
     <string name="online_library_write_no_pending">This account has no write-back to recover. Refresh this page.</string>
     <string name="online_library_write_local_not_ready">The local library is not ready or could not be saved. Write-back stopped and your data was kept.</string>
     <string name="online_library_write_sync_required">Configure and enable online sync for this provider before merging. Independent write-back is unaffected.</string>
@@ -112,4 +112,13 @@
     <string name="online_library_write_merge_incomplete">Song write-back results were kept, but the merge did not complete. %1$s</string>
     <string name="online_library_write_invalid_input">Invalid write-back parameters. Check the playlist name length and control characters.</string>
     <string name="online_library_write_membership_unconfirmed">Target membership has not been confirmed</string>
+    <string name="online_library_recheck">Recheck without writing</string>
+    <string name="online_library_recheck_detail">Read the original target ownership and complete membership to recheck every recovery item, including previously confirmed songs. No songs, playlists, sync, or merge will be started.</string>
+    <string name="online_library_resume_confirm">Read this target again and add only songs still missing and not blocked, from the %1$d songs in this operation. This writes to the provider without creating a playlist. To only view results, cancel and choose “Recheck without writing”.</string>
+    <string name="online_library_session_missing">No local sign-in session is available for this provider. Sign in first.</string>
+    <string name="online_library_session_invalid">The local sign-in session is incomplete. Sign in again; library data and recovery records are preserved.</string>
+    <string name="online_library_identity_missing">The provider has not supplied the required identity. The operation stopped and existing data was kept. This is not a sign-in rejection; try a read-only check later.</string>
+    <string name="online_library_identity_malformed">The returned identity format is not supported yet. The operation stopped. Share the fixed diagnostic; repeated sign-ins are not needed.</string>
+    <string name="online_library_identity_mismatch">The returned ownership does not match the current account. The operation stopped without switching accounts or targets.</string>
+    <string name="online_library_verification_required">The provider requires security verification. Complete its normal verification in the official client, then check the target without writing. If songs are still missing, explicitly confirm continuing. This app will not verify or resend automatically.</string>
 </resources>

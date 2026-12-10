@@ -74,7 +74,7 @@
     <string name="online_library_screen_migration_writing">正在写回并核对…</string>
     <string name="online_library_screen_migration_count">本次准备写回 %1$d 首歌曲</string>
     <string name="online_library_screen_migration_pending">待恢复操作</string>
-    <string name="online_library_screen_migration_resume">重试已知操作</string>
+    <string name="online_library_screen_migration_resume">继续写入缺失歌曲</string>
     <string name="online_library_screen_migration_discover_playlists">发现歌单</string>
     <string name="online_library_screen_migration_choose_playlist">选择已发现的歌单</string>
     <string name="online_library_screen_migration_no_retry_create">创建结果未知；不会按名称自动重试。</string>
@@ -82,7 +82,7 @@
     <string name="online_library_screen_migration_report_skipped">已跳过：%1$s（%2$s）</string>
     <string name="online_library_screen_migration_report_failed">失败：%1$s（%2$s）</string>
     <string name="online_library_screen_migration_report_unconfirmed">待核对：%1$s（%2$s）</string>
-    <string name="online_library_screen_migration_done">写回结果</string>
+    <string name="online_library_screen_migration_done">目标核对与写回结果</string>
     <string name="online_library_screen_migration_error">操作失败：%1$s</string>
     <string name="online_library_screen_migration_empty">本地资料库没有可写回的歌曲。</string>
     <string name="online_library_song_cloud">在线资料库</string>
@@ -102,9 +102,9 @@
     <string name="online_library_storage_error">资料库缓存或恢复记录不可读，已保留原文件并停止修改。</string>
     <string name="online_library_migration_abandon">结束此恢复记录</string>
     <string name="online_library_migration_abandon_detail">只停止本机继续写回，不撤销已完成的平台操作，也不会删除云端歌曲或歌单。</string>
-    <string name="online_library_resolve_confirm">将未完成的写回恢复到歌单“%1$s”（ID：%2$s），账号：%3$s。只会补入尚不存在的歌曲。</string>
+    <string name="online_library_resolve_confirm">只读核对歌单“%1$s”（ID：%2$s），账号：%3$s。归属与完整成员核对成功后保存此目标，不创建歌单或补写歌曲；继续写入需要另行确认。</string>
     <string name="online_library_screen_migration_replace_requires_sync">请先登录此平台并完成一次完整同步。同步失败或不完整时不会移除本地内容。</string>
-    <string name="online_library_write_pending">此账号有待恢复写回，请先在“迁移与写回”中继续或结束记录。</string>
+    <string name="online_library_write_pending">此账号有待核对写回，请先在“迁移与写回”中只读核对、明确继续写入或结束记录。</string>
     <string name="online_library_write_no_pending">此账号没有可恢复的写回记录，请刷新页面。</string>
     <string name="online_library_write_local_not_ready">本地资料库尚未就绪或保存失败，已停止写回并保留数据。</string>
     <string name="online_library_write_sync_required">合并前请先配置并启用此平台的在线同步；单独写回不受影响。</string>
@@ -112,4 +112,13 @@
     <string name="online_library_write_merge_incomplete">歌曲写回结果已保留，但合并未完成。%1$s</string>
     <string name="online_library_write_invalid_input">写回参数无效，请检查歌单名称长度及控制字符。</string>
     <string name="online_library_write_membership_unconfirmed">目标成员尚未确认</string>
+    <string name="online_library_recheck">只读重新核对</string>
+    <string name="online_library_recheck_detail">只读取原目标归属和完整成员，重新核对所有待恢复歌曲，包括上次已确认的歌曲。不补写、不创建歌单、不触发同步或合并。</string>
+    <string name="online_library_resume_confirm">将重新读取此目标，并仅补入本次 %1$d 首歌曲中仍然缺失且未被屏蔽的歌曲。此操作会写入平台，不会新建歌单；只想查看结果请取消并使用“只读重新核对”。</string>
+    <string name="online_library_session_missing">本机没有此平台的登录会话，请先登录。</string>
+    <string name="online_library_session_invalid">本机登录会话不完整，请重新登录；原资料库和恢复记录仍保留。</string>
+    <string name="online_library_identity_missing">平台尚未提供所需身份，已停止操作并保留原数据。这不等于登录被拒绝，可稍后只读重试。</string>
+    <string name="online_library_identity_malformed">平台返回的身份格式暂不支持，已停止操作。请反馈固定诊断，无需反复登录。</string>
+    <string name="online_library_identity_mismatch">平台返回的归属与当前账号不符，已停止操作；不会改用其他账号或目标。</string>
+    <string name="online_library_verification_required">平台要求安全验证。请自行在官方客户端完成正常验证，之后先只读核对；仍有缺失时需明确确认继续写入。本应用不会自动验证或重发。</string>
 </resources>

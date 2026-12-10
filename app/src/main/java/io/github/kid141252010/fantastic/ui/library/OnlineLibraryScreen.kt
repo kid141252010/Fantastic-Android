@@ -189,7 +189,8 @@ private fun OnlineScopeEditor(app: FantasticApp, source: Source, account: Online
                             discovery = result.resources
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (failure: Exception) {
-                            error = AppText.get(R.string.online_library_screen_discovery_failed, onlineLibraryDiagnostic(failure))
+                            error = AppText.get(R.string.online_library_screen_discovery_failed,
+                                onlineLibraryDiagnosticText(onlineLibraryDiagnostic(failure)))
                         }
                         finally { loading = false }
                     }
@@ -294,7 +295,7 @@ private fun BlockedItemsDialog(app: FantasticApp, account: OnlineAccountKey, onD
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
-                                            error = failure.javaClass.simpleName
+                                            error = onlineMigrationErrorText(failure, OnlineLibraryStage.Commit)
                                         } finally {
                                             busy = false
                                         }
@@ -325,5 +326,5 @@ private fun syncStatus(snapshot: OnlineLibraryAccountSnapshot?): String {
         OnlineSyncStatus.AccountChanged -> R.string.online_library_screen_account_changed
     }, snapshot?.resources?.size ?: 0)
     val diagnostic = savedOnlineLibraryDiagnostic(snapshot?.sync?.errorClass) ?: return status
-    return status + "\n" + AppText.get(R.string.online_library_screen_diagnostic, diagnostic)
+    return status + "\n" + onlineLibraryDiagnosticText(diagnostic)
 }

@@ -289,6 +289,15 @@ internal class LibraryMigrationCoordinator(
         }
     }
 
+    suspend fun recheck(adapter: ProviderOnlineLibraryAdapter, account: OnlineAccountKey): OnlineMigrationWriteReport =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                ensureLoaded(); requireJournal(); requireAccount(adapter, account)
+                val operation = pendingForRecovery(account).copy(account = account)
+                report(recheckOperation(adapter, operation))
+            }
+        }
+
     suspend fun resume(adapter: ProviderOnlineLibraryAdapter, account: OnlineAccountKey): OnlineMigrationWriteReport =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -299,6 +308,10 @@ internal class LibraryMigrationCoordinator(
                     put(operation)
                 }
                 if (operation.targetKind == OnlineWriteTargetKind.Playlist.name && operation.playlistId == null) {
+                    return@withLock report(operation)
+                }
+                operation = recheckOperation(adapter, operation)
+                if (operation.diagnostics.isNotEmpty() || operation.stage == OnlineMigrationStage.Complete) {
                     return@withLock report(operation)
                 }
                 backupLocked(clear = false)
@@ -322,11 +335,16 @@ internal class LibraryMigrationCoordinator(
                 throw OnlineLibraryException(OnlineLibraryStage.Recovery, OnlineLibraryFailureReason.TargetRejected)
             }
             if (operation.account != account) operation = operation.copy(account = account)
-            backupLocked(clear = false)
             requireAccount(adapter, account)
-            val resolved = operation.copy(playlistId = playlistId, stage = OnlineMigrationStage.Writing)
-            put(resolved)
-            execute(adapter, resolved)
+            val resolved = operation.copy(playlistId = playlistId)
+            // Do not bind a user-selected ID until its ownership and complete membership are read.
+            val receipt = verifyOperation(adapter, resolved)
+            if (receipt.diagnostics.isNotEmpty()) {
+                throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+            }
+            val checked = verifiedOperation(resolved, receipt)
+            put(checked)
+            report(checked)
         }
     }
     suspend fun abandon(adapter: ProviderOnlineLibraryAdapter, account: OnlineAccountKey) = withContext(Dispatchers.IO) {
@@ -334,6 +352,61 @@ internal class LibraryMigrationCoordinator(
             ensureLoaded(); requireJournal(); requireAccount(adapter, account)
             put(pendingForRecovery(account).copy(stage = OnlineMigrationStage.Abandoned))
         }
+    }
+
+    private suspend fun verifyOperation(adapter: ProviderOnlineLibraryAdapter, operation: OnlineMigrationOperation): OnlineWriteReceipt {
+        requireAccount(adapter, operation.account)
+        val tracks = operation.items.indices.filter { operation.items[it].status != OnlineMigrationItemStatus.Skipped }
+            .map { operation.tracks[it] }
+        val receipt = adapter.verifyTracks(operation.account,
+            OnlineWriteTarget(OnlineWriteTargetKind.valueOf(operation.targetKind), operation.playlistId.orEmpty()), tracks)
+        requireAccount(adapter, operation.account)
+        val requested = tracks.mapTo(hashSetOf()) { it.id }
+        val confirmed = receipt.confirmedIds.toHashSet()
+        val unconfirmed = receipt.unconfirmedIds.toHashSet()
+        if (confirmed.any { it in unconfirmed } || confirmed + unconfirmed != requested) {
+            throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+        }
+        return receipt
+    }
+
+    private fun verifiedOperation(operation: OnlineMigrationOperation, receipt: OnlineWriteReceipt): OnlineMigrationOperation {
+        val confirmed = receipt.confirmedIds.toHashSet()
+        val items = operation.items.map { item ->
+            if (item.status == OnlineMigrationItemStatus.Skipped) item
+            else if (item.id in confirmed) item.copy(status = OnlineMigrationItemStatus.Confirmed, reason = "")
+            else item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "target_membership_not_confirmed")
+        }
+        val diagnostics = savedOnlineWriteDiagnostics(receipt.diagnostics)
+        val complete = diagnostics.isEmpty() && items.all {
+            it.status == OnlineMigrationItemStatus.Confirmed || it.status == OnlineMigrationItemStatus.Skipped
+        }
+        return operation.copy(items = items, diagnostics = diagnostics,
+            stage = if (complete) OnlineMigrationStage.Complete else OnlineMigrationStage.NeedsReview,
+            confirmedAtMs = if (complete && items.isNotEmpty() && items.all {
+                it.status == OnlineMigrationItemStatus.Confirmed
+            }) System.currentTimeMillis() else 0)
+    }
+
+    private suspend fun recheckOperation(adapter: ProviderOnlineLibraryAdapter, initial: OnlineMigrationOperation): OnlineMigrationOperation {
+        if (initial.targetKind == OnlineWriteTargetKind.Playlist.name && initial.playlistId == null) return initial
+        // Invalidate old confirmation before I/O, including cancellation or process death mid-read.
+        val reading = initial.copy(stage = OnlineMigrationStage.NeedsReview, confirmedAtMs = 0,
+            items = initial.items.map { item -> if (item.status == OnlineMigrationItemStatus.Skipped) item else
+                item.copy(status = OnlineMigrationItemStatus.Unconfirmed, reason = "target_membership_not_confirmed") })
+        put(reading)
+        val checked = try {
+            verifiedOperation(reading, verifyOperation(adapter, reading))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is OnlineLibraryException && error.reason == OnlineLibraryFailureReason.AccountChanged) throw error
+            requireAccount(adapter, reading.account)
+            reading.copy(diagnostics = savedOnlineWriteDiagnostics(
+                listOf(onlineLibraryDiagnostic(error, OnlineLibraryStage.VerifyTracks)) + reading.diagnostics))
+        }
+        put(checked)
+        return checked
     }
 
 
