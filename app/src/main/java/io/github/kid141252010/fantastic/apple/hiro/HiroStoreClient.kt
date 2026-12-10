@@ -5,7 +5,16 @@
  */
 package io.github.kid141252010.fantastic.apple.hiro
 
+import io.github.kid141252010.fantastic.BuildConfig
 import org.json.JSONObject
+
+/** Debug-only branch probe: numeric codes, enum kinds and booleans only; never credentials, tokens, cookies, URLs or bodies. */
+private fun storeLoginProbe(message: String) {
+    if (BuildConfig.DEBUG) android.util.Log.d("AppleLoginProbe", message)
+}
+
+private fun probeCode(value: String): String =
+    if (value.isEmpty()) "none" else if (value.matches(Regex("-?\\d+"))) value else "nonnum"
 
 internal const val HIRO_STORE_AGENT = "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
 
@@ -108,24 +117,31 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
         var verificationRequested = false
         var redirects = 0
         while (true) {
-            val body = HiroPlist.encode(linkedMapOf("attempt" to if (code.isEmpty() && !retried) "1" else "2",
+            val attempt = if (code.isEmpty() && !retried) "1" else "2"
+            val body = HiroPlist.encode(linkedMapOf("attempt" to attempt,
                 "appleId" to username, "password" to password + code, "rmp" to "0", "createSession" to "true", "why" to "signIn", "guid" to profile.guid))
             val headers = baseHeaders()
             jar.headerFor(url).takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
             headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signer.sign(body))
             val response = try { http.request(url, body, headers, "POST") } finally { body.fill(0) }
             jar.updateFromHeaders(url, response.headers)
+            storeLoginProbe("store_login response attempt=$attempt status=${response.status} redirects=$redirects")
             if (response.status == 302 || response.status == 307) {
-                if (++redirects > 3) throw HiroError("apple_store_login_failed")
+                if (++redirects > 3) { storeLoginProbe("store_login fail site=redirect_limit"); throw HiroError("apple_store_login_failed") }
                 url = HiroUrls.redirect(url, response.header("Location"))
                 continue
             }
-            if (response.status != 200) throw HiroError("apple_store_login_failed", response.status)
-            val result = try { HiroPlist.decode(response.body) } catch (_: HiroError) { throw HiroError("apple_store_login_failed") }
+            if (response.status != 200) { storeLoginProbe("store_login fail site=http_status status=${response.status}"); throw HiroError("apple_store_login_failed", response.status) }
+            val result = try { HiroPlist.decode(response.body) } catch (_: HiroError) { storeLoginProbe("store_login fail site=decode"); throw HiroError("apple_store_login_failed") }
             val action = result["action"].hiroMap()
             val allowed = result["m-allowed"] == true
             val acceptedAction = action?.get("kind") == "SetUserAndReset" || result["action"] == null || action?.isEmpty() == true
+            storeLoginProbe("store_login result attempt=$attempt allowed=$allowed acceptedAction=$acceptedAction" +
+                " actionKind=${action?.get("kind").hiroString().filter { it.isLetterOrDigit() }.take(40).ifEmpty { "none" }}" +
+                " hasDsid=${result["dsPersonId"].hiroString().isNotEmpty()} hasToken=${result["passwordToken"].hiroString().isNotEmpty()}" +
+                " failureType=${probeCode(result["failureType"].hiroString())} errorCode=${probeCode(result["errorCode"].hiroString())}")
             if (allowed && acceptedAction && result["dsPersonId"].hiroString().isNotEmpty() && result["passwordToken"].hiroString().isNotEmpty()) {
+                storeLoginProbe("store_login success attempt=$attempt")
                 jar.mergeBodyCookies(url, result["cookies"])
                 val sf = response.header("x-set-apple-store-front").ifEmpty { response.header("x-apple-store-front") }.ifEmpty { storefront }
                 return HiroStoreSession(profile.guid, HIRO_STORE_AGENT, profile.machineIdHeader(), sf, jar, persistableAccount(result))
@@ -134,13 +150,16 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
             val challenge = result["errorCode"].hiroString() == "-22947" ||
                 failure.isEmpty() && result["customerMessage"] == "MZFinance.BadLogin.Configurator_message"
             if (challenge) {
-                if (verificationRequested) throw HiroError("apple_store_login_failed")
+                storeLoginProbe("store_login challenge attempt=$attempt rechallenge=$verificationRequested")
+                if (verificationRequested) { storeLoginProbe("store_login fail site=rechallenge"); throw HiroError("apple_store_login_failed") }
                 verificationRequested = true
                 code = verification().filterNot { it.isWhitespace() }
-                if (code.length != 6 || code.any { it !in '0'..'9' }) throw HiroError("apple_auth_action_unsupported")
+                if (code.length != 6 || code.any { it !in '0'..'9' }) { storeLoginProbe("store_login fail site=code_format"); throw HiroError("apple_auth_action_unsupported") }
+                storeLoginProbe("store_login code_accepted")
                 continue
             }
-            if (failure == "-5000" && !retried && code.isEmpty()) { retried = true; continue }
+            if (failure == "-5000" && !retried && code.isEmpty()) { storeLoginProbe("store_login retry_5000"); retried = true; continue }
+            storeLoginProbe("store_login fail site=unaccepted attempt=$attempt")
             throw HiroError("apple_store_login_failed")
         }
     }
