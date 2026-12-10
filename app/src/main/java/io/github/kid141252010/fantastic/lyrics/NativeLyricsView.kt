@@ -55,6 +55,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     ) {
         var retiring = false
         val blur = LyricBlurTransition()
+        val sweepState = LyricInkView.SweepState()
     }
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
@@ -83,6 +84,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var selectedDuration = 750L
     private val emphasizedLyricIds = SparseBooleanArray()
     private val candidateLyricIds = SparseBooleanArray()
+    private val activeSweepRows = ArrayList<Row>()
     private var lastPreparedCueBegin = Long.MIN_VALUE
     private var nextGapId = 0
     private var instant = true
@@ -268,6 +270,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         song = value
         phraseMatches = null
         updateViewport()
+        activeSweepRows.clear()
         rows = makeRows(value)
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
@@ -429,6 +432,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // First load snaps; an in-song seek retargets from the rows' current visible positions.
             instant = !hasPlaybackAnchor || !isLaidOut || !isAttachedToWindow
             snapScaleChanges = snapScaleChanges || instant || !animate
+            activeSweepRows.clear()
+            for (row in rows) row.sweepState.reset()
             emphasizedLyricIds.clear()
             candidateLyricIds.clear()
             lastPreparedCueBegin = Long.MIN_VALUE
@@ -681,6 +686,16 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 } else groupFirst.id
                 tailId = groupLast.id
                 duration = groupLast.duration
+                if (value.timing == "Word") {
+                    for (i in 0 until candidateLyricIds.size()) {
+                        val id = candidateLyricIds.keyAt(i)
+                        if (emphasizedLyricIds[id]) continue
+                        val row = rows[id - 1]
+                        if (row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) && !activeSweepRows.contains(row)) {
+                            activeSweepRows.add(row)
+                        }
+                    }
+                }
                 emphasizedLyricIds.clear()
                 for (i in 0 until candidateLyricIds.size()) emphasizedLyricIds.put(candidateLyricIds.keyAt(i), true)
                 blurTargetsDirty = true
@@ -750,6 +765,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 seekFollowRequested = false
             }
         }
+        updateSweepRows()
         instant = false
         updateScrollBarVisibility()
         if (force) invalidate()
@@ -758,8 +774,30 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun presentationLayoutReady() = isLaidOut && !isComputingLayout && !isLayoutRequested &&
         pendingMovePosition == NO_POSITION && !pendingResize
 
+    private fun updateSweepRows() {
+        val time = currentTime + LyricMotion.wordLeadMs
+        for (i in activeSweepRows.lastIndex downTo 0) {
+            val row = activeSweepRows[i]
+            val state = row.sweepState
+            if (!state.active) {
+                activeSweepRows.removeAt(i)
+                continue
+            }
+            state.observe(time)
+            if (emphasizedLyricIds[row.id]) continue
+            val view = findViewHolderForItemId(row.id.toLong())?.itemView
+            if (view?.parent !== this) {
+                state.retire(time)
+                row.retiring = true
+                blurTargetsDirty = true
+                activeSweepRows.removeAt(i)
+            }
+        }
+    }
+
     private fun updateVisiblePresentation(snap: Boolean) {
         val now = SystemClock.uptimeMillis()
+        updateSweepRows()
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
             val row = displayed.getOrNull(getChildAdapterPosition(view)) ?: continue
@@ -1107,7 +1145,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
                 view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
-                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot)
+                    translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot,
+                    row.sweepState)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
                 return
             }
@@ -1133,7 +1172,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)
             }
             view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
-                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot)
+                translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot,
+                row.sweepState)
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {
