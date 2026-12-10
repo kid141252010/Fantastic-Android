@@ -231,7 +231,7 @@ internal data class OnlineLibraryDiskSnapshot(
         require(accounts.size <= MAX_ACCOUNTS)
     }
 
-    private companion object {
+    companion object {
         const val SCHEMA = 1
         const val MAX_ACCOUNTS = 12
     }
