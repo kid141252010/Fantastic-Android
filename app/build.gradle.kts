@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
@@ -11,9 +10,12 @@ val privateMemoryJniPath = providers.gradleProperty("privateAppleMemoryJniDir").
 
 android {
     namespace = "io.github.kid141252010.fantastic"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     ndkVersion = "26.3.11579264"
-    sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
+    // AGP 9 forbids Provider in SourceSet APIs; preBuild already depends on copyProjectLicense.
+    sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets.get().asFile)
     // Explicit anonymous shared-buffer transport only; no Apple protocol code lives in JNI.
     privateMemoryJniPath?.let { path ->
         val memoryJni = rootProject.file(path)
@@ -44,8 +46,8 @@ android {
 
     defaultConfig {
         applicationId = "io.github.kid141252010.fantastic"
-        minSdk = 26
-        targetSdk = 35
+        minSdk = 31
+        targetSdk = 37
         // Keep base and region/script-specific resources for every supported app language.
         resourceConfigurations += listOf("zh", "en", "en-rUS", "b+zh+Hans+CN", "b+zh+Hant+HK", "b+zh+Hant+TW")
         val releaseVersionCode = 214
@@ -78,9 +80,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
     }
     buildFeatures {
         compose = true
@@ -117,7 +116,7 @@ tasks.named("preBuild").configure {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
