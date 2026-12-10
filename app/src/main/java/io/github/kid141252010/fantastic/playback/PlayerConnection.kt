@@ -172,21 +172,36 @@ class PlayerConnection(private val context: Context) {
 
     fun playQueue(tracks: List<Track>, index: Int, quality: String? = null, shuffle: Boolean? = null) {
         if (index !in tracks.indices) return
-        whenReady { player ->
-            player.setMediaItems(tracks.mapIndexed { i, track ->
-                track.toQueueItem(quality.takeIf { i == index }, shuffle.takeIf { i == index })
-            }, index, 0L)
-            player.prepare()
-            player.play()
-        }
+        playItems(tracks.mapIndexed { i, track ->
+            track.toQueueItem(quality.takeIf { i == index }, shuffle.takeIf { i == index })
+        }, index)
+    }
+
+    internal fun playDownloadedQueue(records: List<OfflineDownload>, index: Int, shuffle: Boolean? = null) {
+        if (index !in records.indices) return
+        playItems(records.mapIndexed { i, record ->
+            record.track.toQueueItem(shuffleStart = shuffle.takeIf { i == index }, offlineDownloadFileId = record.fileId)
+        }, index)
+    }
+
+    private fun playItems(items: List<MediaItem>, index: Int) = whenReady { player ->
+        player.setMediaItems(items, index, 0L)
+        player.prepare()
+        player.play()
     }
 
     internal fun insertQueueItems(tracks: List<Track>, insertion: QueueInsertion) = whenReady { player ->
-        submitQueueItems(player, tracks, insertion)
+        submitQueueItems(player, tracks.map { it.toQueueItem(queueInsertion = insertion) }, insertion)
     }
 
-    private fun submitQueueItems(player: MediaController, tracks: List<Track>, insertion: QueueInsertion) {
-        if (tracks.isEmpty() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
+    internal fun insertDownloadedQueueItems(records: List<OfflineDownload>, insertion: QueueInsertion) = whenReady { player ->
+        submitQueueItems(player, records.map {
+            it.track.toQueueItem(queueInsertion = insertion, offlineDownloadFileId = it.fileId)
+        }, insertion)
+    }
+
+    private fun submitQueueItems(player: MediaController, items: List<MediaItem>, insertion: QueueInsertion) {
+        if (items.isEmpty() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
         val latest = _state.value
         if (insertion == QueueInsertion.AddToQueue && !latest.canAddToQueueSection) return
         val currentIndex = player.currentMediaItemIndex.takeIf {
@@ -197,7 +212,7 @@ class PlayerConnection(private val context: Context) {
             QueueInsertion.AddToQueue -> latest.upNext.lastOrNull { it.inQueueSection }?.index?.plus(1)
                 ?: (currentIndex?.plus(1) ?: 0)
         }
-        player.addMediaItems(index, tracks.map { it.toQueueItem(queueInsertion = insertion) })
+        player.addMediaItems(index, items)
         _queueFeedback.tryEmit(if (insertion == QueueInsertion.PlayNext)
             QueueActionFeedback.PlayNext else QueueActionFeedback.AddToQueue)
     }

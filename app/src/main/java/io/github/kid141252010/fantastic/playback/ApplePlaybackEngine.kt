@@ -21,6 +21,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -71,7 +72,8 @@ internal data class ApplePlaybackProfile(val network: String, val quality: Strin
 internal sealed interface ApplePlaybackInput {
     data class Device(val storefront: String, val accountKey: String) : ApplePlaybackInput
     data class Server(val storefront: String, val config: FantasticServerConfig) : ApplePlaybackInput
-    data class CachedAlac(val entry: PlaybackCacheEntry, val fallback: AppleResolvedSource? = null) : ApplePlaybackInput
+    data class Cached(val entry: PlaybackCacheEntry, val origin: ApplePlaybackInput,
+        val fallback: AppleResolvedSource? = null) : ApplePlaybackInput
     data class Downloaded(val audio: OfflineAudio) : ApplePlaybackInput
 }
 
@@ -113,6 +115,7 @@ internal class ApplePlaybackEngine(
     val state: StateFlow<PlayerState> = _state.asStateFlow()
     internal var completedLoops: Long = 0L
         private set
+    internal var onRendition: (PlaybackRendition) -> Unit = {}
 
     @Volatile private var closed = false
     @Volatile private var requestSerial = 0L
@@ -134,6 +137,11 @@ internal class ApplePlaybackEngine(
     private var activeAlacSource: AlacSource? = null
     private var activeInput: ApplePlaybackInput? = null
     private var activeResolvedSource: AppleResolvedSource? = null
+    private var activeCachedAudio: PlaybackCacheEntry? = null
+    private var emittedRenditionSerial = -1L
+    private var emittedReplayOnly = false
+    private var boundCacheOrigin: AppleResolvedTrack? = null
+    private var media3OutputSerial = -1L
     private var activeDownloadedAudio: OfflineAudio? = null
     private var activeDownloadPin: OfflineAudioPin? = null
     private var activeDownloadSerial = -1L
@@ -227,7 +235,7 @@ internal class ApplePlaybackEngine(
         requestedQuality = quality ?: selected.quality
         activeStorefront = when (input) {
             is ApplePlaybackInput.Downloaded -> input.audio.storefront
-            is ApplePlaybackInput.CachedAlac -> input.entry.key.storefront
+            is ApplePlaybackInput.Cached -> input.entry.key.storefront
             is ApplePlaybackInput.Device -> input.storefront.normalizedAppleCountry().orEmpty()
             is ApplePlaybackInput.Server -> input.storefront.normalizedAppleCountry().orEmpty()
         }
@@ -266,17 +274,12 @@ internal class ApplePlaybackEngine(
         )
         when (input) {
             is ApplePlaybackInput.Downloaded -> startDownloaded(input.audio, serial)
-            is ApplePlaybackInput.CachedAlac -> {
-                if (!input.entry.isCompleteAppleAlac || input.entry.key.trackId != selected.track.id) {
+            is ApplePlaybackInput.Cached -> {
+                if (!input.entry.isCompleteAppleAudio || input.entry.key.trackId != selected.track.id) {
                     publishError(BackendText.appleCacheSongMismatch)
                     return@onMain
                 }
-                activeSerial = serial
-                val source = AlacSource.Cached(input.entry, input.fallback)
-                activeAlacSource = source
-                _state.value = _state.value.copy(connected = true, durationMs = input.entry.durationMs)
-                releaseMediaPlayer()
-                startAlac(source, serial)
+                startCached(input, serial)
             }
             is ApplePlaybackInput.Device -> {
                 if (activeStorefront.isEmpty()) {
@@ -421,6 +424,7 @@ internal class ApplePlaybackEngine(
         if (activeSerial != requestSerial) return@onMain
         if (source != null) {
             activeAlacSource = source
+            activeCachedAudio = (source as? AlacSource.Cached)?.entry
             startAlac(source, requestSerial)
         } else {
             publishMedia3State(requestSerial)
@@ -515,6 +519,16 @@ internal class ApplePlaybackEngine(
         activeResolvedSource = source
         activeTrack = resolved
         activeSerial = serial
+        emittedRenditionSerial = -1L
+        bindOriginCache(source)
+        decrypt.onOriginRestored = {
+            scope.launch {
+                if (isCurrent(serial) && activeResolvedSource === source) {
+                    bindOriginCache(source)
+                    if (loggedOutputSerial == serial) emitRendition(source, serial)
+                }
+            }
+        }
         val duration = resolved.media.durationMs.takeIf { it > 0L } ?: song.track.durationMs
         _state.value = _state.value.copy(connected = true, buffering = _state.value.playWhenReady, durationMs = duration,
             quality = resolved.variant.audioQuality, qualityLabel = resolved.variant.audioQualityLabel(),
@@ -526,6 +540,108 @@ internal class ApplePlaybackEngine(
         } else {
             activeAlacSource = null
             startMedia3(resolved, decrypt, serial)
+        }
+    }
+
+    private fun bindOriginCache(source: AppleResolvedSource) {
+        val origin = source.decrypt.originTrack(source.track) ?: return
+        if (boundCacheOrigin === origin) return
+        boundCacheOrigin = origin
+        source.decrypt.bindSegmentCache(cache.openAppleSegments(source.key, origin))
+    }
+
+    private fun emitRendition(source: AppleResolvedSource, serial: Long) {
+        if (!isCurrent(serial) || activeResolvedSource !== source) return
+        val song = songs.getOrNull(occurrence) ?: return
+        val track = source.track
+        val replayOnly = source.decrypt.originTrack(track) == null
+        if (emittedRenditionSerial == serial && (!emittedReplayOnly || replayOnly)) return
+        if (replayOnly && (track.variant.widevine || track.media.segments.indices.any {
+                !source.decrypt.hasReplaySegment(track, it)
+            })) return
+        emittedRenditionSerial = serial
+        emittedReplayOnly = replayOnly
+        onRendition(PlaybackRendition(song.track, song.uid, requestedQuality ?: activeProfile.quality,
+            track.variant.audioQuality, _state.value.durationMs, null, serial.toString(),
+            appleGroup = track.variant.groupId, appleCodecs = track.variant.codecs, appleProfile = activeProfile,
+            appleMode = if (track.variant.isAlac && !track.variant.widevine) "alac" else "mse",
+            resolvedApple = source, appleReplayOnly = replayOnly, key = source.key))
+    }
+
+    private fun startCached(input: ApplePlaybackInput.Cached, serial: Long) {
+        activeSerial = serial
+        activeCachedAudio = input.entry
+        cache.pinCurrent(input.entry.fileId)
+        requestJob = scope.launch {
+            var preparedReader: AppleAlacFileReader? = null
+            try {
+                val lease = cache.acquire(input.entry.fileId) ?: throw AppleAlacCacheException(BackendText.alacCacheReadFailed)
+                when (val audio = AppleAlacFileReader.openAudio(lease.file, lease)) {
+                    is AppleAudioFile.Alac -> {
+                        preparedReader = audio.reader
+                        if (!isCurrent(serial)) throw CancellationException()
+                        if (!input.entry.isCompleteAppleAlac) throw AppleAlacCacheException(BackendText.alacCacheFormatInvalid)
+                        releaseMediaPlayer()
+                        startAlac(AlacSource.Cached(input.entry, input.fallback), serial, preparedReader)
+                        preparedReader = null
+                    }
+                    is AppleAudioFile.Media3 -> {
+                        if (!isCurrent(serial)) throw CancellationException()
+                        if (input.entry.isCompleteAppleAlac || !MimeTypes.isAudio(audio.format.sampleMimeType) ||
+                            input.entry.durationMs > 10_000L && audio.durationMs + 5_000L < input.entry.durationMs) {
+                            throw AppleAlacCacheException(BackendText.alacCacheFormatInvalid)
+                        }
+                        downloadedFormat = audio.format
+                        val item = MediaItem.Builder().setMediaId("apple:${input.entry.key.trackId}")
+                            .setUri(playbackCacheUri(input.entry.fileId)).setTag(serial).build()
+                        val media = ProgressiveMediaSource.Factory(DataSource.Factory {
+                            CachedAudioDataSource(cache, androidx.media3.datasource.FileDataSource())
+                        }).createMediaSource(item)
+                        val player = ensureMediaPlayer()
+                        timelineInstalled = false
+                        _state.value = _state.value.copy(connected = true, durationMs = audio.durationMs,
+                            isPlaying = false, buffering = _state.value.playWhenReady)
+                        player.playWhenReady = _state.value.playWhenReady
+                        player.setMediaSource(media, if (pendingSeekFor(serial) != null) 0L else pendingPositionMs)
+                        player.prepare()
+                        publishMedia3State(serial)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: IOException) {
+                if (isCurrent(serial)) recoverCached(input.entry, serial)
+            } finally {
+                preparedReader?.let { reader -> withContext(NonCancellable + Dispatchers.IO) { reader.close() } }
+            }
+        }
+    }
+
+    private fun recoverCached(entry: PlaybackCacheEntry, serial: Long) {
+        if (!isCurrent(serial)) return
+        val input = activeInput as? ApplePlaybackInput.Cached
+        val source = (activeAlacSource as? AlacSource.Cached)?.fallback ?: input?.fallback
+        val targetMs = position()
+        val playing = _state.value.playWhenReady
+        cache.invalidate(entry.fileId)
+        cache.pinCurrent(null)
+        activeCachedAudio = null
+        if (source != null) {
+            source.completedCache = null
+            val restoredSerial = ++requestSerial
+            cancelActive(releasePlayer = true,
+                keepDeviceLease = source.decrypt.authorization is ApplePlaybackAuthorization.Device)
+            activeInput = input?.origin ?: activeInput
+            pendingPositionMs = targetMs
+            _state.value = _state.value.copy(isPlaying = false, buffering = playing,
+                seekGeneration = _state.value.seekGeneration + 1, bufferedPositionMs = targetMs)
+            loggedOutputSerial = -1L
+            activateResolved(source.track, source.decrypt, source.key, restoredSerial)
+            startAuthorizationMonitor(restoredSerial, source.decrypt.authorization)
+        } else if (input != null) {
+            playQueue(songs, occurrence, targetMs, playing, requestedQuality, input.origin)
+        } else {
+            publishError(BackendText.appleCacheSourceMismatch)
         }
     }
 
@@ -688,12 +804,25 @@ internal class ApplePlaybackEngine(
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(mediaListener)
+        player.addAnalyticsListener(mediaAnalyticsListener)
         mediaPlayer = player
         return player
     }
 
     private fun ownsMediaItem(player: ExoPlayer, serial: Long): Boolean =
         player.currentMediaItem?.localConfiguration?.tag == serial
+
+    private val mediaAnalyticsListener = object : AnalyticsListener {
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) = onMain {
+            if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return@onMain
+            val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
+            val serial = item.localConfiguration?.tag as? Long ?: return@onMain
+            val player = mediaPlayer ?: return@onMain
+            if (!isCurrent(serial) || !ownsMediaItem(player, serial)) return@onMain
+            media3OutputSerial = serial
+            publishMedia3State(serial)
+        }
+    }
 
     private val mediaListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = onMain { publishMedia3State(activeSerial) }
@@ -710,6 +839,12 @@ internal class ApplePlaybackEngine(
             val serial = activeSerial
             val player = mediaPlayer ?: return@onMain
             if (!isCurrent(serial) || !ownsMediaItem(player, serial)) return@onMain
+            val cached = activeCachedAudio
+            if (cached != null && (error.errorCode in 2000..3999 ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)) {
+                recoverCached(cached, serial)
+                return@onMain
+            }
             if (retryAppleQuality(error)) return@onMain
             pendingPositionMs = position()
             val audio = activeDownloadedAudio
@@ -749,9 +884,9 @@ internal class ApplePlaybackEngine(
         }
         pendingPositionMs = player.currentPosition.coerceAtLeast(0L)
         val downloaded = activeDownloadedAudio != null
-        val mode = if (downloaded) "download-media3" else "mse"
+        val mode = when { activeCachedAudio != null -> "cache-media3"; downloaded -> "download-media3"; else -> "mse" }
         if (player.playbackState == Player.STATE_READY) logSeekOutput(serial, mode)
-        if (player.isPlaying) publishOutputStarted(serial, mode)
+        if (player.isPlaying && media3OutputSerial == serial) publishOutputStarted(serial, mode)
         val ended = player.playbackState == Player.STATE_ENDED
         _state.value = _state.value.copy(
             connected = true,
@@ -800,30 +935,7 @@ internal class ApplePlaybackEngine(
                     } catch (error: Exception) {
                         if (isCurrentAlac(serial, generation)) {
                             if (error is AppleAlacCacheException && source is AlacSource.Cached) {
-                                cache.invalidate(source.entry.fileId)
-                                cache.pinCurrent(null)
-                                Log.w("FantasticPlayback", "apple-cache-invalid id=${source.entry.key.trackId.appleLogToken()} " +
-                                    "occurrence=$currentUid request=$serial file=${source.entry.fileId} reason=${error.javaClass.simpleName}")
-                                val fallback = source.fallback
-                                if (fallback != null) {
-                                    val online = AlacSource.Online(fallback)
-                                    activeAlacSource = online
-                                    startAlac(online, serial)
-                                } else {
-                                    val targetMs = pendingPositionMs
-                                    val playing = _state.value.playWhenReady
-                                    val key = source.entry.key
-                                    val input = if (key.appleAccountKey != null) {
-                                        ApplePlaybackInput.Device(key.storefront, key.appleAccountKey)
-                                    } else {
-                                        val config = prefs.serverState.value
-                                        if (SourceStatus.normalizeBaseUrl(config.baseUrl) != key.server) {
-                                            throw IOException(BackendText.appleCacheSourceMismatch)
-                                        }
-                                        ApplePlaybackInput.Server(key.storefront, config)
-                                    }
-                                    playQueue(songs, occurrence, targetMs, playing, requestedQuality, input)
-                                }
+                                recoverCached(source.entry, serial)
                             } else if (!retryAppleQuality(error)) {
                                 val message = if (source is AlacSource.Downloaded)
                                     downloadFailureMessage(error, source.audio)
@@ -871,8 +983,10 @@ internal class ApplePlaybackEngine(
             val opened = when (source) {
                 is AlacSource.Online -> AppleAlacStreamReader(source.source, this)
                 is AlacSource.Cached -> {
-                    val lease = cache.acquire(source.entry.fileId) ?: throw AppleAlacCacheException(BackendText.alacCacheReadFailed)
-                    AppleAlacFileReader.open(lease.file, lease)
+                    preparedReader.getAndSet(null) ?: run {
+                        val lease = cache.acquire(source.entry.fileId) ?: throw AppleAlacCacheException(BackendText.alacCacheReadFailed)
+                        AppleAlacFileReader.open(lease.file, lease)
+                    }
                 }
                 is AlacSource.Downloaded -> preparedReader.getAndSet(null) ?: run {
                     val lease = source.pin.acquire() ?: throw IOException(BackendText.offlineFileUnavailable)
@@ -1213,16 +1327,17 @@ internal class ApplePlaybackEngine(
             PlaybackDebugDiagnostics.audio("Apple", song.track.id, requestedQuality ?: _state.value.quality ?: "",
                 "output", "started", businessCode = 3)
         }
-        if (mode == "download-media3") {
+        if (mode == "download-media3" || mode == "cache-media3") {
             val format = downloadedFormat ?: return
             val (label, details) = nativeAudioPresentation(format)
-            _state.value = _state.value.copy(connected = true, quality = "download", qualityLabel = label,
+            _state.value = _state.value.copy(connected = true, quality = activeCachedAudio?.actualQuality ?: "download", qualityLabel = label,
                 audioDetails = details, isPlaying = true, buffering = false, ended = false)
             logSeekOutput(serial, mode)
             if (loggedOutputSerial != serial) {
                 loggedOutputSerial = serial
-                Log.i("FantasticPlayback", "native-apple id=${song.track.id.appleLogToken()} mode=download-media3 " +
-                    "file=${activeDownloadedAudio?.fileId?.appleLogToken() ?: "-"}")
+                activeCachedAudio?.let { cache.markPlayed(it.key) }
+                Log.i("FantasticPlayback", "native-apple id=${song.track.id.appleLogToken()} mode=$mode " +
+                    "file=${(activeCachedAudio?.fileId ?: activeDownloadedAudio?.fileId)?.appleLogToken() ?: "-"}")
             }
             return
         }
@@ -1273,10 +1388,11 @@ internal class ApplePlaybackEngine(
         logSeekOutput(serial, mode)
         if (loggedOutputSerial != serial) {
             loggedOutputSerial = serial
-            if (cached != null) cache.markPlayed(cached.key)
+            (cached?.key ?: activeResolvedSource?.key)?.let(cache::markPlayed)
             Log.i("FantasticPlayback", "native-apple id=${song.track.id.appleLogToken()} group=${group.appleLogToken()} " +
                 "codecs=${codecs.appleLogToken()} mode=$mode rate=$rate bits=${run?.bits ?: variant?.bitDepth ?: 0} " +
                 "channels=${run?.channels ?: variant?.channels} file=${run?.cacheFileId ?: "-"}")
+            if (cached == null) activeResolvedSource?.let { emitRendition(it, serial) }
         }
     }
 
@@ -1366,6 +1482,11 @@ internal class ApplePlaybackEngine(
         activeSerial = -1L
         media3Segments?.close()
         media3Segments = null
+        activeCachedAudio = null
+        cache.pinCurrent(null)
+        activeResolvedSource?.decrypt?.onOriginRestored = null
+        boundCacheOrigin = null
+        media3OutputSerial = -1L
         activeResolvedSource?.decrypt?.detachSegmentCache()
         activeResolvedSource = null
         activeAlacSource = null
@@ -1378,6 +1499,7 @@ internal class ApplePlaybackEngine(
             runCatching { player.clearMediaItems() }
             if (releasePlayer) {
                 player.removeListener(mediaListener)
+                player.removeAnalyticsListener(mediaAnalyticsListener)
                 player.release()
                 mediaPlayer = null
             }
@@ -1396,6 +1518,7 @@ internal class ApplePlaybackEngine(
         runCatching { player.stop() }
         runCatching { player.clearMediaItems() }
         player.removeListener(mediaListener)
+        player.removeAnalyticsListener(mediaAnalyticsListener)
         player.release()
         mediaPlayer = null
     }

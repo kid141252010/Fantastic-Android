@@ -20,7 +20,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
-/** Explicit downloads require device permission; automatic cache work retains the playback authorization. */
+/** Explicit downloads retain their selected origin; automatic work retains the playback authorization. */
 @UnstableApi
 internal class AppleNativeExporter(
     private val context: Context,
@@ -31,15 +31,15 @@ internal class AppleNativeExporter(
         progress: (Int?) -> Unit): AudioFileInfo = withContext(Dispatchers.IO) {
         val app = context.applicationContext as FantasticApp
         val source = request.resolvedApple
-        val runtime = if (source?.decrypt?.authorization is ApplePlaybackAuthorization.Server) null else app.appleRuntime
+        val selected = source?.decrypt?.authorization ?: request.appleAuthorization
+            ?: throw IOException(BackendText.applePlaybackSourceInvalid)
+        if (request.appleReplayOnly && (source == null || source.track.variant.widevine))
+            throw IOException(BackendText.appleCacheSourceMismatch)
+        val runtime = if (selected is ApplePlaybackAuthorization.Device && !request.appleReplayOnly) app.appleRuntime else null
         val lease = "export:${UUID.randomUUID()}"
         runtime?.retainLease(lease)
         var drm: DrmSession? = null
-        var authorization: ApplePlaybackAuthorization? = null
         try {
-            val selected = source?.decrypt?.authorization
-                ?: ApplePlaybackAuthorization.Device(app, checkNotNull(runtime).playbackSession())
-            authorization = selected
             selected.requireCurrent()
             val key = selected.cacheKey(request.storefront, request.track.id)
                 ?: throw IOException(BackendText.applePlaybackSourceInvalid)
@@ -74,7 +74,8 @@ internal class AppleNativeExporter(
                             drm = openWidevine(track, selected)
                         }
                         supervisorScope {
-                            val window = AppleSegmentWindow(decrypt.segmentSource(track, request.appleSegmentPriority),
+                            val window = AppleSegmentWindow(decrypt.segmentSource(track, request.appleSegmentPriority,
+                                replayOnly = request.appleReplayOnly),
                                 this, request.appleSegmentPriority)
                             try {
                                 while (output.nextSegment < track.media.segments.size) {
@@ -98,7 +99,8 @@ internal class AppleNativeExporter(
                     }
                 } catch (error: IOException) {
                     // An automatic cache export is pinned to its original rendition; never publish another one under that identity.
-                    if (request.appleGroup != null || request.appleCodecs != null || !decrypt.canFallBack(track, error)) throw error
+                    if (source != null || request.appleReplayOnly || request.appleGroup != null || request.appleCodecs != null ||
+                        !decrypt.canFallBack(track, error)) throw error
                     drm?.close()
                     drm = null
                     val replacement = decrypt.fallBack(track, error, request.appleSegmentPriority)
@@ -110,7 +112,7 @@ internal class AppleNativeExporter(
         } catch (error: IOException) {
             // These public resolver failures identify an expired/refused resource, not a disk or mux failure.
             if (error is AppleMediaHttpFailure && error.status in listOf(401, 403, 404, 410)) {
-                (authorization as? ApplePlaybackAuthorization.Device)?.let {
+                (selected as? ApplePlaybackAuthorization.Device)?.let {
                     if (source == null) app.appleRuntime.forgetManifest(request.track.id, true, it.session)
                 }
             }

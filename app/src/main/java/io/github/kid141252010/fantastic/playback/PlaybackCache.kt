@@ -64,6 +64,7 @@ internal data class PlaybackRendition(
     val resolvedNetease: NeteaseAudio? = null,
     val neteaseRequestQuality: String? = null,
     val resolvedApple: AppleResolvedSource? = null,
+    val appleReplayOnly: Boolean = false,
     val key: PlaybackCacheKey,
 )
 
@@ -115,6 +116,9 @@ internal data class PlaybackCacheEntry(
 internal val PlaybackCacheEntry.isCompleteAppleAlac: Boolean
     get() = key.source == Source.Apple && actualQuality == "alac" && appleMode == "alac" &&
         appleGroup?.contains("alac", true) == true
+
+internal val PlaybackCacheEntry.isCompleteAppleAudio: Boolean
+    get() = key.source == Source.Apple && (isCompleteAppleAlac || appleMode == "mse")
 
 internal class PlaybackCacheLease(val file: File, private val release: () -> Unit) : AutoCloseable {
     private val closed = AtomicBoolean()
@@ -268,7 +272,6 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun find(key: PlaybackCacheKey, requestedQuality: String, appleProfile: ApplePlaybackProfile? = null): PlaybackCacheEntry? =
         synchronized(lock) {
-            if (key.source == Source.Apple) return@synchronized null
             val record = byKey[key] ?: return@synchronized null
             val entry = record.entry
             val matches = if (key.source == Source.Apple) {
@@ -290,7 +293,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun openAppleSegments(key: PlaybackCacheKey, track: AppleResolvedTrack): AppleSegmentCache {
         require(key.source == Source.Apple && key.trackId == track.media.adamId)
-        require(key.appleAccountKey == null) { BackendText.appleDeviceStreamingOnly }
+        require(track.media.resourceUrl != null && track.media.sourceText != null)
         val namespace = AppleSegmentNamespace(
             id = UUID.randomUUID().toString(),
             key = key,
@@ -299,7 +302,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             codecs = track.variant.codecs,
             sampleRate = track.variant.sampleRate,
             bitDepth = track.variant.bitDepth,
-            resourceUrl = track.media.resourceUrl.toString(),
+            resourceUrl = checkNotNull(track.media.resourceUrl).toString(),
             segments = track.media.segments.map { segment ->
                 AppleSegmentRequestIdentity(segment.range.start, segment.range.end, segment.keyKind, segment.keyUri)
             },
@@ -625,7 +628,13 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     fun enqueue(rendition: PlaybackRendition) = synchronized(lock) {
         val key = rendition.key
-        if (key.source == Source.Apple) return@synchronized
+        if (key.source == Source.Apple) {
+            val source = rendition.resolvedApple ?: return@synchronized
+            if (source.key != key || source.track.media.adamId != key.trackId ||
+                source.track.variant.groupId != rendition.appleGroup || source.track.variant.codecs != rendition.appleCodecs ||
+                source.track.variant.audioQuality != rendition.actualQuality || rendition.appleProfile == null) return@synchronized
+            if (source.decrypt.originTrack(source.track) == null && !rendition.appleReplayOnly) return@synchronized
+        }
         val latest = lastMark?.takeIf { it.first == key }?.second ?: serial
         val running = active?.takeIf { it.first.rendition.key == key && !it.second.isCancelled }
         val queued = pending[key]
@@ -675,7 +684,8 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             prefs.playbackCacheLimit.bytes, appleGroup = rendition.appleGroup, appleCodecs = rendition.appleCodecs,
             resolvedNetease = rendition.resolvedNetease, strict = true, expectedDurationMs = rendition.durationMs,
             requestedNeteaseQuality = rendition.neteaseRequestQuality, resolvedApple = rendition.resolvedApple,
-            appleSegmentPriority = AppleSegmentPriority.Background, appleKey = key.takeIf { it.source == Source.Apple })
+            appleSegmentPriority = AppleSegmentPriority.Background, appleKey = key.takeIf { it.source == Source.Apple },
+            appleReplayOnly = rendition.appleReplayOnly)
         val started = SystemClock.elapsedRealtime()
         if (rendition.resolvedApple != null) {
             Log.i(TAG, "apple-cache-start id=${key.trackId.appleLogToken()} occurrence=${rendition.occurrence} " +
@@ -908,7 +918,7 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
 
     private fun sameRendition(a: PlaybackRendition, b: PlaybackRendition) =
         a.requestedQuality == b.requestedQuality && a.actualQuality == b.actualQuality && a.appleProfile == b.appleProfile &&
-            a.appleGroup == b.appleGroup && a.appleCodecs == b.appleCodecs
+            a.appleGroup == b.appleGroup && a.appleCodecs == b.appleCodecs && a.appleReplayOnly == b.appleReplayOnly
 
     companion object {
         private const val TAG = "FantasticPlaybackCache"
