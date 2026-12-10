@@ -5,6 +5,7 @@
 package io.github.kid141252010.fantastic.apple.runtime
 
 import android.content.Context
+import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.apple.hiro.*
 import java.nio.ByteBuffer
 import org.json.JSONObject
@@ -40,7 +41,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         return try { check(); action().also { check() } } finally { fence = { throw HiroError("apple_login_cancelled") } }
     }
     fun cancel() = rawHttp.cancel()
-    fun login(username: String, password: String, verification: () -> String, stage: (String, Int) -> Unit): AppleHiroPersistedSession {
+    fun login(username: String, password: String, verification: () -> String, stage: (String, Int) -> Unit, probe: (String) -> Unit = {}): AppleHiroPersistedSession {
         fence()
         val identity = HiroIdentity.fromUsername(username)
         val reusable = profile?.takeIf { it.androidId == identity.androidId && it.guid == identity.wrapperGuid }
@@ -52,6 +53,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         profile = device
         stage("hiro_provision", 2)
         val store = HiroStoreClient(http, device)
+        if (BuildConfig.DEBUG) store.probe = probe
         client = store
         val bag = store.loadBag()
         stage("hiro_sap", 1)

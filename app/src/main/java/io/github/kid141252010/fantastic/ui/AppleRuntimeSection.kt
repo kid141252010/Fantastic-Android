@@ -325,6 +325,17 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
                 else -> R.string.settings_apple_runtime_code_not_requested
             }), style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
+            val loginProbes by app.appleRuntime.loginProbes.collectAsStateWithLifecycle()
+            Text(AppText.get(R.string.settings_apple_runtime_probe_title), style = MaterialTheme.typography.titleSmall)
+            Text(AppText.get(R.string.settings_apple_runtime_probe_notice),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(if (loginProbes.isEmpty()) AppText.get(R.string.settings_apple_runtime_probe_empty)
+                else loginProbes.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+            if (loginProbes.isNotEmpty()) {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(loginProbes.joinToString("\n"))) }) {
+                    Text(AppText.get(R.string.settings_playback_copy))
+                }
+            }
             TextButton(onClick = {
                 clipboard.setText(AnnotatedString(buildString {
                     appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")

@@ -122,7 +122,7 @@ class AppleRuntimeService : Service() {
                 blocking {
                     ready = true
                     runtime.operation({ checkGeneration(g) }) {
-                        val stored = runtime.login(username, password, { requestVerification(g) }, { stage, value -> loginStage(stage, value, g) })
+                        val stored = runtime.login(username, password, { requestVerification(g) }, { stage, value -> loginStage(stage, value, g) }, { line -> loginProbe(line, g) })
                         // Preserve the verifiable store session even when AMP is temporarily unavailable.
                         synchronized(lock) { checkGeneration(g); recovery.saveIfRevision(stored, captured.second, false) }
                         val complete = runtime.acquireTokens { stage, value -> loginStage(stage, value, g) }
@@ -311,6 +311,16 @@ class AppleRuntimeService : Service() {
         val e = epoch.get()
         notifications.execute { if (generation.get() == g && !destroyed.get()) broadcast {
             try { it.onLoginStage(stage, value, e, g, requestId) } catch (_: RemoteException) { callbacks.unregister(it) }
+        } }
+    }
+    private fun loginProbe(line: String, g: Long) {
+        if (!BuildConfig.DEBUG) return
+        // Probe lines carry only numeric codes, enum kinds and booleans; restrict the charset anyway.
+        val safe = line.filter { it.isLetterOrDigit() || it in "=_-.: " }.take(200)
+        val requestId = synchronized(lock) { if (generation.get() != g || authenticating.get() != g) return; activeLoginRequest } ?: return
+        val e = epoch.get()
+        notifications.execute { if (generation.get() == g && !destroyed.get()) broadcast {
+            try { it.onLoginProbe(safe, e, g, requestId) } catch (_: RemoteException) { callbacks.unregister(it) }
         } }
     }
     private fun publishSignedIn(stored: AppleHiroPersistedSession, g: Long) {

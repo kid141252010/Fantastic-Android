@@ -291,6 +291,9 @@
     <string name="settings_apple_runtime_code_requested">A verification code was requested and has not been submitted.</string>
     <string name="settings_apple_runtime_code_submitted">The code was handed to the isolated sign-in flow. This does not mean Apple accepted it.</string>
     <string name="settings_apple_runtime_code_six_digits">Enter a six-digit verification code.</string>
+    <string name="settings_apple_runtime_probe_title">Store sign-in probe (Debug)</string>
+    <string name="settings_apple_runtime_probe_notice">Only the latest 40 login-branch probe lines stay in local Debug memory: attempt, numeric error codes, action kind and boolean checks. No account, password, code or raw response is recorded.</string>
+    <string name="settings_apple_runtime_probe_empty">No probe records yet; they appear here after an Apple sign-in attempt.</string>
     <string name="settings_apple_runtime_debug_details">Developer diagnostics (Debug)</string>
     <string name="settings_apple_region">Apple Music search region</string>
     <string name="settings_apple_region_short">Region</string>

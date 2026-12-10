@@ -51,6 +51,8 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     val challenge: StateFlow<AppleRuntimeChallenge?> = _challenge.asStateFlow()
     private val _loginTrace = MutableStateFlow<List<AppleLoginTraceEvent>>(emptyList())
     val loginTrace: StateFlow<List<AppleLoginTraceEvent>> = _loginTrace.asStateFlow()
+    private val _loginProbes = MutableStateFlow<List<String>>(emptyList())
+    val loginProbes: StateFlow<List<String>> = _loginProbes.asStateFlow()
     private var connection: RuntimeConnection? = null
     private var closed = false
     private inner class LoginAttempt(val link: Link, val requestId: String, val revision: Long) {
@@ -135,6 +137,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                 appendLine("catalog_token_candidates=${it.candidates}")
             }
             _loginTrace.value.forEach { appendLine("${it.stage}=${it.value}") }
+            _loginProbes.value.forEach { appendLine(it) }
         }
     }
 
@@ -200,6 +203,20 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                     val current = _state.value
                     if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
                     appendTraceLocked(stage!!, value)
+                }
+            }
+
+            override fun onLoginProbe(line: String?, epoch: Long, generation: Long, requestId: String?) {
+                if (!BuildConfig.DEBUG || line.isNullOrBlank()) return
+                synchronized(lock) {
+                    if (closed || connection !== this@RuntimeConnection) return
+                    val attempt = traceLogin ?: return
+                    if (attempt.link.owner !== this@RuntimeConnection || attempt.requestId != requestId) return
+                    val current = _state.value
+                    if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
+                    val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+                    val previous = _loginProbes.value
+                    _loginProbes.value = (previous + "t=$stamp $line").takeLast(40)
                 }
             }
         }
@@ -337,6 +354,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
                 activeLogin = it
                 traceLogin = it
                 _loginTrace.value = emptyList()
+                _loginProbes.value = emptyList()
                 appendTraceLocked("rpc_started")
             }
         }

@@ -291,6 +291,9 @@
     <string name="settings_apple_runtime_code_requested">已收到验证码请求，尚未提交。</string>
     <string name="settings_apple_runtime_code_submitted">验证码已交给本机认证流程，不代表 Apple 已验证通过。</string>
     <string name="settings_apple_runtime_code_six_digits">请输入 6 位数字验证码。</string>
+    <string name="settings_apple_runtime_probe_title">Store 登录探针（Debug）</string>
+    <string name="settings_apple_runtime_probe_notice">仅在本机 Debug 内存保留最近 40 条登录分支探针：attempt、数字错误码、action 类型与布尔判定，不含账号、密码、验证码或原始响应。</string>
+    <string name="settings_apple_runtime_probe_empty">尚无探针记录；发起一次 Apple 登录后在此显示。</string>
     <string name="settings_apple_runtime_debug_details">开发者诊断（Debug）</string>
     <string name="settings_apple_region">Apple Music 搜索地区</string>
     <string name="settings_apple_region_short">地区</string>

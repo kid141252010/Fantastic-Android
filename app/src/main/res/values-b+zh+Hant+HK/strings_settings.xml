@@ -282,6 +282,9 @@
     <string name="settings_apple_runtime_license_notice">本專案與組合程式：AGPL-3.0-only。Hiro：WorldObservationLog；Kotone：Copyright (c) 2026 WorldObservationLog，MIT。Android Kotlin 移植：2026-12-09。不提供擔保；允許按相應授權複製、修改和再散布。完整 AGPLv3 授權如下。</string>
     <string name="settings_apple_runtime_license_source">查看對應原始碼</string>
     <string name="settings_apple_runtime_license_close">關閉</string>
+    <string name="settings_apple_runtime_probe_title">Store 登入探針（Debug）</string>
+    <string name="settings_apple_runtime_probe_notice">僅在本機 Debug 記憶體保留最近 40 條登入分支探針：attempt、數字錯誤碼、action 類型與布林判定，不含帳戶、密碼、驗證碼或原始回應。</string>
+    <string name="settings_apple_runtime_probe_empty">尚無探針記錄；發起一次 Apple 登入後在此顯示。</string>
     <string name="settings_apple_runtime_debug_details">開發者診斷（Debug）</string>
     <string name="settings_apple_region">Apple Music 搜尋地區</string>
     <string name="settings_apple_region_short">地區</string>

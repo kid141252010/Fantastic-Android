@@ -9,10 +9,6 @@ import io.github.kid141252010.fantastic.BuildConfig
 import org.json.JSONObject
 
 /** Debug-only branch probe: numeric codes, enum kinds and booleans only; never credentials, tokens, cookies, URLs or bodies. */
-private fun storeLoginProbe(message: String) {
-    if (BuildConfig.DEBUG) android.util.Log.d("AppleLoginProbe", message)
-}
-
 private fun probeCode(value: String): String =
     if (value.isEmpty()) "none" else if (value.matches(Regex("-?\\d+"))) value else "nonnum"
 
@@ -77,6 +73,13 @@ private fun cleanSubscription(raw: Map<String, Any?>): Map<String, Any?> = linke
 
 internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfile) {
     var sap: HiroSapSession? = null
+    /** Debug-only in-memory sink for the diagnostics page; never set in release builds. */
+    var probe: (String) -> Unit = {}
+    private fun storeLoginProbe(message: String) {
+        if (!BuildConfig.DEBUG) return
+        android.util.Log.d("AppleLoginProbe", message)
+        probe(message)
+    }
     private var bag: Map<String, Any?>? = null
     private var storefront = "143441"
     internal fun cachedBagEndpoint(name: String): String? = bag?.get(name) as? String
