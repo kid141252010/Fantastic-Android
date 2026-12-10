@@ -156,9 +156,15 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
                         keyUris[index], adamId, allowInlineCkc)
                     try {
                         HiroCkc.parseCkc(bytes).use { message ->
-                            HiroCkc.unwrapCkc(message, spc.materials).also { key ->
+                            val key = HiroCkc.unwrapCkc(message, spc.materials)
+                            var cached = false
+                            try {
                                 fence()
                                 keys[identity] = key
+                                cached = true
+                                key
+                            } finally {
+                                if (!cached) key.clear()
                             }
                         }
                     } finally { bytes.fill(0) }

@@ -34,8 +34,7 @@ internal object HiroSap {
     fun open(http:HiroHttp,profile:HiroDeviceProfile,bag:Map<String,Any?>):HiroSapSession {
         try {
             val headers=mapOf("User-Agent" to HiroProvisioning.STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist",
-                "Accept-Language" to "en-US","X-Apple-AMD-M" to profile.machineIdHeader(),"X-Apple-AMD" to profile.otpHeader(),
-                "X-Apple-Store-Front" to profile.storefront)
+                "Accept-Language" to "en-US")
             val certResponse=http.request(hiroAppleUrl(bag["sign-sap-setup-cert"],DIAG),headers=headers,maxBytes=1_048_576)
             val cert=certResponse.useBody {
                 hiroCheck(certResponse.status==200,DIAG)

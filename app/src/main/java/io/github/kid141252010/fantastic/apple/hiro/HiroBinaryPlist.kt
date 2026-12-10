@@ -40,7 +40,7 @@ internal class HiroBinaryPlist private constructor(private val data: ByteArray) 
         val tableBytes = count * offsetSize
         invalidIf(tableBytes > trailer - offsetTable)
         offsets = IntArray(objectCount) { index ->
-            val raw = unsignedLong(objectLimit + index * offsetSize, offsetSize, objectLimit)
+            val raw = unsignedLong(objectLimit + index * offsetSize, offsetSize, trailer)
             invalidIf(raw < HEADER.size || raw >= objectLimit.toLong())
             raw.toInt()
         }

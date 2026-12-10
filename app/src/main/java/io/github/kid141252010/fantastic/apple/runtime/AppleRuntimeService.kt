@@ -1,8 +1,6 @@
 package io.github.kid141252010.fantastic.apple.runtime
 
 import android.app.Service
-import android.os.Build
-import android.os.SharedMemory
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
@@ -12,8 +10,6 @@ import android.os.RemoteCallbackList
 import android.os.RemoteException
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.apple.hiro.HiroError
-import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
@@ -258,18 +254,14 @@ class AppleRuntimeService : Service() {
                 }
                 val ownerAdam = requireAdamId(authorizationAdamId)
                 blocking { withSession(expectedEpoch, expectedGeneration, accountKey) {
-                    // Reopen the supplied anonymous FD for a read/write FileChannel; no plaintext file is created.
-                    RandomAccessFile("/proc/self/fd/${memory.fd}", "rw").use { file ->
-                        require(file.length() == byteCount.toLong())
-                        val mapped = file.channel.map(FileChannel.MapMode.READ_WRITE, 0L, byteCount.toLong())
-                        try {
-                            runtime.decrypt(mapped, byteCount, offsets, sizes, adamIds, keyUris, sampleMetadata,
-                                ownerAdam, download, allowInlineCkc,
-                                binding(expectedEpoch, expectedGeneration, accountKey))
-                        } finally {
-                            // Run Android's registered cleaner, not a second raw munmap.
-                            if (Build.VERSION.SDK_INT >= 27) SharedMemory.unmap(mapped)
-                        }
+                    AppleSharedMemoryNative.load()
+                    val mapped = AppleSharedMemoryNative.map(memory.fd, byteCount)
+                    try {
+                        runtime.decrypt(mapped, byteCount, offsets, sizes, adamIds, keyUris, sampleMetadata,
+                            ownerAdam, download, allowInlineCkc,
+                            binding(expectedEpoch, expectedGeneration, accountKey))
+                    } finally {
+                        AppleSharedMemoryNative.unmap(mapped)
                     }
                 } }
             }
