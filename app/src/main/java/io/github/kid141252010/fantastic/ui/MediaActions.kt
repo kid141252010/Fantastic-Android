@@ -79,7 +79,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 
-/** Media action ordering, with local-library actions explicitly distinguished from cloud sync. */
+/** Collection actions follow the account for this item’s source. */
 @Composable
 internal fun MediaActionContent(
     hit: CatalogHit,
@@ -107,6 +107,10 @@ internal fun MediaActionContent(
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
     val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
     val downloadAllowed = hit.source != Source.Apple || appleRuntime.accountKey != null
+    val localSources = rememberLocalLibrarySources(app)
+    val localActions = hit.source in localSources
+    val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
+    val account = remember(app, hit.source, appleRuntime, providers) { app.onlineLibraryAdapter(hit.source).currentAccount() }
     val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
     fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
@@ -152,11 +156,11 @@ internal fun MediaActionContent(
     val snapshot by library.snapshot.collectAsStateWithLifecycle()
     val saved = snapshot.items.firstOrNull { it.key.source == hit.source && it.key.kind == hit.kind && it.key.id == hit.id }
     val inLibrary = saved != null || (hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
-    var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id) { mutableStateOf(false) }
+    var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id, localActions) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
-    var playlists by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf(false) }
-    var playlistSongs by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf<List<Track>>(emptyList()) }
+    var playlists by remember(hit.source, hit.kind, hit.id, requestIdentity, localActions) { mutableStateOf(false) }
+    var playlistSongs by remember(hit.source, hit.kind, hit.id, requestIdentity, localActions) { mutableStateOf<List<Track>>(emptyList()) }
     var showCredits by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf(false) }
     val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
     val collectionDownloads = if (hit.kind == "album" || hit.kind == "playlist")
@@ -229,11 +233,12 @@ internal fun MediaActionContent(
     }
     val albumLink: (() -> Unit)? = if (relationSeed != null && (relations.album != null || canQueryRelations)) ({ openRelation("album") }) else null
     val artistLink: (() -> Unit)? = if (relationSeed != null && (relations.artist != null || canQueryRelations)) ({ openRelation("artist") }) else null
-    if (playlists) {
+    if (localActions && playlists) {
         BackHandler { playlists = false }
         SheetAction(stringResource(R.string.library_action_back_to, hit.title), onClick = { playlists = false })
         snapshot.playlists.forEach { playlist ->
             SheetAction(playlist.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = stringResource(R.string.library_local_playlist_detail), onClick = {
+                if (!app.canSaveLocally(hit.source)) return@SheetAction
                 if (hit.kind == "song" || hit.kind == "music-video") library.addToPlaylist(playlist.id, hit)
                 else playlistSongs.forEach { track -> library.addToPlaylist(playlist.id, SearchCatalog.trackHit(track)) }
                 onDismiss()
@@ -269,12 +274,17 @@ internal fun MediaActionContent(
             Text(if (relationIntent == "artist") stringResource(R.string.library_no_related_artist) else stringResource(R.string.library_no_related_album),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
-    if (hit.kind == "song") {
-        val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
-            ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
-        OnlineLibrarySongActions(app, cloudTrack)
+    if (account != null) {
+        when {
+            hit.kind == "song" -> {
+                val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
+                    ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
+                OnlineLibrarySongActions(app, account, listOf(cloudTrack))
+            }
+            hit.kind in setOf("album", "playlist") && playable -> OnlineLibrarySongActions(app, account, tracks, resolveTracks)
+        }
     }
-    if (media) {
+    if (localActions && media) {
         if (!inLibrary || hit.kind == "album") SheetAction(
             if (!inLibrary) stringResource(R.string.library_add_to_library) else stringResource(R.string.library_update_library_album), Icons.Outlined.LibraryAdd,
             detail = stringResource(R.string.library_only_save_locally), onClick = if (resolving) null else ({
@@ -363,7 +373,7 @@ internal fun MediaActionContent(
         if (onTranslation != null) SheetAction(stringResource(if (translation) R.string.library_action_hide_translation else R.string.library_action_show_translation), Icons.Outlined.Translate, onClick = onTranslation)
         if (nowPlaying) SheetAction(stringResource(R.string.library_action_sleep_timer), Icons.Outlined.Timer, detail = stringResource(R.string.library_sleep_timer_unavailable))
     }
-    if (favoriteEntity) {
+    if (localActions && favoriteEntity) {
         SheetDivider()
         SheetAction(stringResource(if (saved?.isFavorite == true) R.string.library_action_unfavorite else R.string.library_action_favorite),
             if (saved?.isFavorite == true) Icons.Outlined.Star else Icons.Outlined.StarBorder,
@@ -379,12 +389,12 @@ internal fun MediaActionContent(
                 }
             }))
     }
-    if (onPlay != null || onView != null || onQuality != null || hit.kind == "artist") {
+    if (onPlay != null || onView != null || onQuality != null || localActions && hit.kind == "artist") {
         SheetDivider()
         if (onPlay != null) SheetAction(stringResource(R.string.library_action_play), Icons.Outlined.PlayArrow, onClick = onPlay)
         if (onView != null) SheetAction(stringResource(R.string.library_action_view_details), Icons.Outlined.Info, onClick = onView)
         if (onQuality != null) SheetAction(stringResource(R.string.library_action_playback_quality), Icons.Outlined.GraphicEq, onClick = onQuality)
-        if (hit.kind == "artist") SheetAction(stringResource(if (saved == null) R.string.library_action_add_artist_local else R.string.library_action_remove_artist_local),
+        if (localActions && hit.kind == "artist") SheetAction(stringResource(if (saved == null) R.string.library_action_add_artist_local else R.string.library_action_remove_artist_local),
             Icons.Outlined.LibraryMusic, onClick = { if (saved == null) library.add(hit) else library.remove(hit); onDismiss() })
     }
     if (showCredits) SongCreditsDialog(app, hit) { showCredits = false }

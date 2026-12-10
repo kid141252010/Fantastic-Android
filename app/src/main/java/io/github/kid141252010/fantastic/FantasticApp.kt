@@ -3,6 +3,8 @@ package io.github.kid141252010.fantastic
 import android.os.Build
 import android.os.Process
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import android.app.Application
 import android.app.Activity
 import android.os.Bundle
@@ -89,7 +91,7 @@ class FantasticApp : Application() {
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
     val qq by lazy { QqApi(api) }
     internal val libraryDatabase by lazy { LibraryDatabase.get(this) }
-    val library by lazy { MusicLibrary(this, libraryDatabase) }
+    val library by lazy { MusicLibrary(this, libraryDatabase, ::canSaveLocally) }
     internal val onlineAppleLibrary by lazy { AppleOnlineLibraryAdapter(apple, appleRuntime) }
     internal val librarySyncCoordinator by lazy { LibrarySyncCoordinator(onlineLibraryStore) }
     internal val onlineQqLibrary get() = qqAccount
@@ -111,6 +113,16 @@ class FantasticApp : Application() {
         Source.Apple -> onlineAppleLibrary
         Source.QQ -> onlineQqLibrary
         Source.Netease -> onlineNeteaseLibrary
+    }
+
+    internal fun canSaveLocally(source: Source): Boolean = when (source) {
+        Source.Apple -> appleRuntime.state.value.let { state ->
+            state.availability == AppleRuntimeAvailability.Unsupported ||
+                state.availability == AppleRuntimeAvailability.Ready && state.accountKey == null &&
+                (state.login == AppleLoginState.SignedOut || state.login == AppleLoginState.Failed)
+        }
+        Source.QQ -> MusicProvider.QQ !in providerAccounts.summaries.value
+        Source.Netease -> MusicProvider.Netease !in providerAccounts.summaries.value
     }
     internal val lyricPhraseDictionary by lazy { LyricPhraseDictionary(this, prefs) }
     private val lyricsDelegate = lazy { LyricsController(this, api, apple, netease, player, prefs) }

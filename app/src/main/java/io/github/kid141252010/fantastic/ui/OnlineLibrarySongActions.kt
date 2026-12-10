@@ -1,5 +1,6 @@
 package io.github.kid141252010.fantastic.ui
 
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Star
@@ -55,28 +56,49 @@ internal fun rememberOnlineLibraryCommandScope(account: OnlineAccountKey?): Coro
     return scope
 }
 
-/** Cloud commands stay in this foreground menu scope; local collection actions are independent. */
 @Composable
-internal fun OnlineLibrarySongActions(app: FantasticApp, track: Track) {
+internal fun rememberLocalLibrarySources(app: FantasticApp): Set<Source> {
     val runtime by app.appleRuntime.state.collectAsStateWithLifecycle()
     val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
+    return remember(app, runtime, providers) {
+        Source.entries.filterTo(hashSetOf(), app::canSaveLocally)
+    }
+}
+
+/** All writes use the account captured at the point the actions were shown. */
+@Composable
+internal fun OnlineLibrarySongActions(
+    app: FantasticApp,
+    account: OnlineAccountKey,
+    tracks: List<Track>,
+    resolveTracks: (suspend () -> List<Track>)? = null,
+) {
     val migration by app.libraryMigration.state.collectAsStateWithLifecycle()
-    val account = remember(track.source, runtime, providers) { app.onlineLibraryAdapter(track.source).currentAccount() }
     val scope = rememberOnlineLibraryCommandScope(account)
-    var busy by remember(account, track.id) { mutableStateOf(false) }
-    var chooseTarget by remember(account, track.id) { mutableStateOf(false) }
-    var error by remember(account, track.id) { mutableStateOf<String?>(null) }
-    var report by remember(account, track.id) { mutableStateOf<OnlineMigrationWriteReport?>(null) }
-    val pending = migration.pending.any { account?.sameAccount(it.account) == true }
-    val canWrite = account != null && !busy && !pending && !migration.loading && !migration.storageError
-    fun write(target: OnlineWriteTargetKind) {
-        val expected = account ?: return
-        if (!canWrite) return
-        busy = true; error = null
+    var busy by remember(account, tracks) { mutableStateOf(false) }
+    var playlistTracks by remember(account, tracks) { mutableStateOf<List<Track>?>(null) }
+    var error by remember(account, tracks) { mutableStateOf<String?>(null) }
+    var report by remember(account, tracks) { mutableStateOf<OnlineMigrationWriteReport?>(null) }
+    val pending = migration.pending.any { account.sameAccount(it.account) }
+    val canWrite = !busy && !pending && !migration.loading && !migration.storageError
+    fun start(target: OnlineWriteTargetKind?) {
+        val adapter = app.onlineLibraryAdapter(account.source)
+        if (!canWrite || adapter.currentAccount() != account) return
+        busy = true
+        error = null
         scope.launch {
             try {
-                report = app.libraryMigration.write(app.onlineLibraryAdapter(expected.source), expected, listOf(track), target)
-                app.onlineLibrarySync.refresh(expected.source)
+                val songs = (resolveTracks?.invoke() ?: tracks).distinctBy { it.source to it.id }
+                if (adapter.currentAccount() != account) return@launch
+                if (songs.isEmpty()) {
+                    error = AppText.get(R.string.library_no_available_songs)
+                    return@launch
+                }
+                if (target == null) playlistTracks = songs
+                else {
+                    report = app.libraryMigration.write(adapter, account, songs, target)
+                    app.onlineLibrarySync.refresh(account)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = onlineMigrationErrorText(failure, OnlineLibraryStage.WritePreflight) }
             finally { busy = false }
@@ -84,27 +106,27 @@ internal fun OnlineLibrarySongActions(app: FantasticApp, track: Track) {
     }
     SheetDivider()
     val detail = when {
-        account == null -> AppText.get(R.string.online_library_song_sign_in)
         busy -> AppText.get(R.string.online_library_screen_migration_writing)
         pending -> AppText.get(R.string.online_library_write_pending)
         migration.storageError -> AppText.get(R.string.online_library_storage_error)
         else -> AppText.get(R.string.online_library_screen_signed_in_as, account.accountId)
     }
-    if (track.source == Source.Apple) {
+    if (account.source == Source.Apple) {
         SheetAction(AppText.get(R.string.online_library_song_add_library), Icons.Outlined.LibraryAdd, detail = detail,
-            onClick = if (!canWrite) null else ({ write(OnlineWriteTargetKind.Library) }))
-        SheetAction(AppText.get(R.string.online_library_song_add_favorite), Icons.Outlined.Star, detail = detail,
-            onClick = if (!canWrite) null else ({ write(OnlineWriteTargetKind.Favorites) }))
-    } else SheetAction(AppText.get(R.string.online_library_song_provider_target, onlineSourceLabel(track.source)),
-        Icons.Outlined.LibraryAdd, detail = detail,
-        onClick = if (!canWrite) null else ({ chooseTarget = true }))
-    error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
-    if (chooseTarget && account != null) key(account, track.id) {
-        val expected = account
-        OnlineWriteDialog(app, expected, listOf(track), onDismiss = { chooseTarget = false }, onReport = { result ->
-            chooseTarget = false; report = result
-            if (app.onlineLibraryAdapter(expected.source).currentAccount() == expected) app.onlineLibrarySync.refresh(expected.source)
-        })
+            onClick = if (canWrite) ({ start(OnlineWriteTargetKind.Library) }) else null)
     }
+    SheetAction(AppText.get(R.string.online_library_song_add_favorite, onlineSourceLabel(account.source)), Icons.Outlined.Star, detail = detail,
+        onClick = if (canWrite) ({ start(OnlineWriteTargetKind.Favorites) }) else null)
+    SheetAction(AppText.get(R.string.online_library_song_provider_target, onlineSourceLabel(account.source)),
+        Icons.AutoMirrored.Outlined.PlaylistAdd, detail = detail,
+        onClick = if (canWrite) ({ start(null) }) else null)
+    error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
+    playlistTracks?.let { songs -> key(account, songs) {
+        OnlineWriteDialog(app, account, songs, playlistOnly = true, onDismiss = { playlistTracks = null }, onReport = { result ->
+            playlistTracks = null
+            report = result
+            app.onlineLibrarySync.refresh(account)
+        })
+    } }
     report?.let { OnlineWriteReportDialog(it) { report = null } }
 }

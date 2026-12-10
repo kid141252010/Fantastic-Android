@@ -15,8 +15,14 @@ internal class LibraryDisplay(app: FantasticApp) {
         app.appleRuntime.state, app.providerAccounts.summaries) { local, online, _, _ ->
         val entries = LinkedHashMap<LibraryKey, LibraryEntry>()
         val playlists = LinkedHashMap<String, LibraryPlaylist>()
-        local.items.forEach { entries[it.key] = it }
-        local.playlists.forEach { playlists[it.id] = it }
+        val localSources = Source.entries.filterTo(hashSetOf(), app::canSaveLocally)
+        local.items.forEach { if (it.key.source in localSources) entries[it.key] = it }
+        if (localSources.isNotEmpty()) local.playlists.forEach { playlist ->
+            val tracks = playlist.tracks.filter { it.hit.source in localSources }
+            if (tracks.isNotEmpty() || playlist.tracks.isEmpty()) {
+                playlists[playlist.id] = if (tracks.size == playlist.tracks.size) playlist else playlist.copy(tracks = tracks)
+            }
+        }
 
         for (source in Source.entries) {
             val account = app.onlineLibraryAdapter(source).currentAccount() ?: continue
@@ -40,17 +46,12 @@ internal class LibraryDisplay(app: FantasticApp) {
                 val track = resource.toTrack(account)
                 if (kind == "song" && track == null) continue
                 val key = LibraryKey(source, kind, id)
-                val old = entries[key]
-                if (old == null) {
-                    entries[key] = LibraryEntry(
-                        CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
-                            country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
-                        resource.observedAtMs,
-                        favoriteAt = if (resource.favorite) resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis() else 0,
-                    )
-                } else if (resource.favorite) {
-                    entries[key] = old.copy(onlineFavorite = true)
-                }
+                entries[key] = LibraryEntry(
+                    CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
+                        country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
+                    resource.observedAtMs,
+                    favoriteAt = if (resource.favorite) resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis() else 0,
+                )
             }
 
             projection.resources.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.forEach { playlist ->
@@ -86,6 +87,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                 )
             }
         }
-        local.copy(items = entries.values.toList(), playlists = playlists.values.toList())
-    }.stateIn(scope, SharingStarted.Eagerly, app.library.snapshot.value)
+        local.copy(items = entries.values.toList(), playlists = playlists.values.toList(),
+            folders = if (localSources.isEmpty()) emptyList() else local.folders)
+    }.stateIn(scope, SharingStarted.Eagerly, MusicLibrarySnapshot())
 }

@@ -54,11 +54,11 @@
     <string name="online_library_screen_online_label">Online mirror</string>
     <string name="online_library_screen_unknown">Unknown item</string>
     <string name="online_library_screen_migration_title">Library migration</string>
-    <string name="online_library_screen_migration_notice">Local and online libraries stay separate. Cloud write-back is off by default and confirmed per provider.</string>
+    <string name="online_library_screen_migration_notice">New favorites go to the signed-in platform. Choose a destination and confirm to merge previously saved songs.</string>
     <string name="online_library_screen_migration_keep">Keep local content</string>
     <string name="online_library_screen_migration_replace">Use platform libraries only</string>
     <string name="online_library_screen_migration_merge">Merge into platform library</string>
-    <string name="online_library_screen_migration_apply">Apply local policy</string>
+    <string name="online_library_screen_migration_apply">Continue</string>
     <string name="online_library_screen_migration_replace_confirm">Back up the full local library, then remove %1$d entries and playlist tracks from this platform and %2$d local playlists containing only its songs. Keep %3$d folders, downloads, playback caches and other platforms. The current account must have a completed online sync.</string>
     <string name="online_library_screen_migration_backup">Back up local library now</string>
     <string name="online_library_screen_migration_restore">Restore migration backups without replacing new content</string>
@@ -87,8 +87,10 @@
     <string name="online_library_screen_migration_empty">There are no local songs available for write-back.</string>
     <string name="online_library_song_cloud">Online library</string>
     <string name="online_library_song_add_library">Add to Apple Library</string>
-    <string name="online_library_song_add_favorite">Add to Apple Favorites</string>
-    <string name="online_library_song_provider_target">Write to %1$s</string>
+    <string name="online_library_song_add_favorite">Add to %1$s Favorites</string>
+    <string name="online_library_song_provider_target">Add to a %1$s playlist</string>
+    <string name="online_library_existing_playlist">Existing playlist</string>
+    <string name="online_library_no_writable_playlists">No editable playlists.</string>
     <string name="online_library_song_choose_target">Choose online target</string>
     <string name="online_library_song_create_playlist">Create playlist and add</string>
     <string name="online_library_song_receipt">Online write-back result</string>

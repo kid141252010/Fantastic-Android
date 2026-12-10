@@ -211,6 +211,7 @@ internal class LibraryMigrationCoordinator(
         target: OnlineWriteTargetKind,
         playlistName: String = "",
         blocks: List<OnlineLibraryBlockRule> = emptyList(),
+        existingPlaylistId: String? = null,
     ): OnlineMigrationWriteReport = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoaded(); requireJournal()
@@ -222,7 +223,12 @@ internal class LibraryMigrationCoordinator(
                 throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
             }
             val name = playlistName.trim()
-            if (target == OnlineWriteTargetKind.Playlist) adapter.validatePlaylistName(name)
+            if (existingPlaylistId != null && (target != OnlineWriteTargetKind.Playlist ||
+                existingPlaylistId.isBlank() || existingPlaylistId.length > 256 || existingPlaylistId.any { it.isISOControl() })) {
+                throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
+            }
+            val creating = target == OnlineWriteTargetKind.Playlist && existingPlaylistId == null
+            if (creating) adapter.validatePlaylistName(name)
             val clean = tracks.distinctBy { it.source to it.id }.map(::journalTrack)
             if (clean.size > MAX_TRACKS) throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)
             val rules = blocks.filter { it.account.sameAccount(account) && it.enabled }
@@ -235,8 +241,8 @@ internal class LibraryMigrationCoordinator(
             }
             backupLocked(clear = false)
             requireAccount(adapter, account)
-            var operation = OnlineMigrationOperation(account, null, name,
-                if (target == OnlineWriteTargetKind.Playlist) OnlineMigrationStage.Creating else OnlineMigrationStage.Writing,
+            var operation = OnlineMigrationOperation(account, existingPlaylistId, name,
+                if (creating) OnlineMigrationStage.Creating else OnlineMigrationStage.Writing,
                 items, targetKind = target.name, tracks = clean, blocks = rules)
             // Intent is durable before create. A crash after this point must NEVER re-create by name.
             put(operation)
@@ -245,7 +251,7 @@ internal class LibraryMigrationCoordinator(
                 put(operation)
                 return@withLock report(operation)
             }
-            if (target == OnlineWriteTargetKind.Playlist) {
+            if (creating) {
                 try {
                     requireAccount(adapter, account)
                     val playlist = adapter.createPlaylist(account, name)

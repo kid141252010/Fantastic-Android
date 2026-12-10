@@ -54,11 +54,11 @@
     <string name="online_library_screen_online_label">在线镜像</string>
     <string name="online_library_screen_unknown">未知项目</string>
     <string name="online_library_screen_migration_title">资料库迁移</string>
-    <string name="online_library_screen_migration_notice">本地资料库与在线资料库相互独立。云端写回默认关闭，并按平台分别确认。</string>
+    <string name="online_library_screen_migration_notice">登录后新增收藏写入对应平台。选定目标并确认后，可将此前保存的歌曲合并过去。</string>
     <string name="online_library_screen_migration_keep">保留本地内容</string>
     <string name="online_library_screen_migration_replace">只使用平台资料库</string>
     <string name="online_library_screen_migration_merge">合并到平台资料库</string>
-    <string name="online_library_screen_migration_apply">应用本地策略</string>
+    <string name="online_library_screen_migration_apply">继续</string>
     <string name="online_library_screen_migration_replace_confirm">先备份整个本地资料库，再移除这个平台来源的 %1$d 个条目及歌单曲目；移除只含该平台歌曲的 %2$d 个本地歌单。保留 %3$d 个文件夹、下载、播放缓存和其他平台内容。执行前须完成当前账号的在线同步。</string>
     <string name="online_library_screen_migration_backup">立即备份本地资料库</string>
     <string name="online_library_screen_migration_restore">恢复迁移备份（合并新增内容）</string>
@@ -87,8 +87,10 @@
     <string name="online_library_screen_migration_empty">本地资料库没有可写回的歌曲。</string>
     <string name="online_library_song_cloud">在线资料库</string>
     <string name="online_library_song_add_library">加入 Apple 资料库</string>
-    <string name="online_library_song_add_favorite">加入 Apple 收藏</string>
-    <string name="online_library_song_provider_target">写入 %1$s</string>
+    <string name="online_library_song_add_favorite">加入 %1$s 喜爱</string>
+    <string name="online_library_song_provider_target">加入 %1$s 歌单</string>
+    <string name="online_library_existing_playlist">已有歌单</string>
+    <string name="online_library_no_writable_playlists">没有可编辑的歌单。</string>
     <string name="online_library_song_choose_target">选择在线目标</string>
     <string name="online_library_song_create_playlist">新建歌单并加入</string>
     <string name="online_library_song_receipt">在线写回结果</string>

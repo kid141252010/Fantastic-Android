@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,10 +26,12 @@ import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.SheetAction
+import io.github.kid141252010.fantastic.ui.OnlineLibrarySongActions
+import io.github.kid141252010.fantastic.ui.rememberLocalLibrarySources
 import io.github.kid141252010.fantastic.ui.SheetDivider
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
 
-/** Local collections have no catalog ID, cloud sharing or owner-only online actions. */
+/** Collection actions follow each track’s platform and the playlist’s ownership. */
 @Composable
 internal fun LibraryPlaylistActions(
     app: FantasticApp,
@@ -40,24 +43,34 @@ internal fun LibraryPlaylistActions(
     onDismiss: () -> Unit,
 ) {
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val runtime by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
+    val localSources = rememberLocalLibrarySources(app)
+    val localTracks = remember(tracks, localSources) { tracks.filter { it.source in localSources } }
+    val onlineTracks = remember(tracks, runtime, providers) { tracks.groupBy { it.source }.mapNotNull { (source, songs) ->
+        app.onlineLibraryAdapter(source).currentAccount()?.let { it to songs }
+    } }
+    val localPlaylist = playlist?.takeUnless { it.isOnline }
+    val editable = localPlaylist != null && snapshot.playlists.firstOrNull { it.id == localPlaylist.id }
+        ?.tracks?.all { it.hit.source in localSources } == true
     val player by app.player.state.collectAsStateWithLifecycle()
     val downloads = rememberCollectionDownloads(app, tracks)
     val destinations = remember(snapshot.playlists, playlist?.id) {
         snapshot.playlists.filter { it.id != playlist?.id }
     }
-    var selectingPlaylist by remember(playlist?.id) { mutableStateOf(false) }
-    if (selectingPlaylist) {
+    var selectingPlaylist by remember(playlist?.id, localSources) { mutableStateOf(false) }
+    if (selectingPlaylist && localTracks.isNotEmpty()) {
         BackHandler { selectingPlaylist = false }
         SheetAction(AppText.get(R.string.library_action_back), onClick = { selectingPlaylist = false })
-        if (tracks.isNotEmpty()) destinations.forEach { destination ->
+        destinations.forEach { destination ->
             SheetAction(destination.name, Icons.AutoMirrored.Outlined.PlaylistAdd, detail = AppText.get(R.string.library_local_playlist_detail), onClick = {
-                tracks.forEach { track -> app.library.addToPlaylist(destination.id, SearchCatalog.trackHit(track)) }
+                localTracks.forEach { track -> app.library.addToPlaylist(destination.id, SearchCatalog.trackHit(track)) }
                 onDismiss()
             })
         }
         return
     }
-    if (playlist != null) {
+    if (editable) {
         SheetAction(AppText.get(R.string.library_menu_rename), Icons.Outlined.Edit, onClick = onRename)
         SheetAction(AppText.get(R.string.library_menu_move_to_folder), Icons.Outlined.Folder, onClick = onMove)
     }
@@ -67,10 +80,13 @@ internal fun LibraryPlaylistActions(
             onDismiss()
         })
     }
-    if (tracks.isNotEmpty() && destinations.isNotEmpty()) {
+    onlineTracks.forEach { (account, songs) ->
+        key(account) { OnlineLibrarySongActions(app, account, songs) }
+    }
+    if (localTracks.isNotEmpty() && destinations.isNotEmpty()) {
         SheetAction(
             AppText.get(R.string.library_add_to_playlist), Icons.AutoMirrored.Outlined.PlaylistAdd,
-            detail = AppText.get(R.string.library_add_loaded_songs, AppText.quantity(R.plurals.library_count_songs, tracks.size, tracks.size)),
+            detail = AppText.get(R.string.library_add_loaded_songs, AppText.quantity(R.plurals.library_count_songs, localTracks.size, localTracks.size)),
             onClick = { selectingPlaylist = true })
     }
     if (tracks.isNotEmpty() && player.canEditQueue) {
@@ -93,12 +109,12 @@ internal fun LibraryPlaylistActions(
             onDismiss()
         })
     }
-    if (playlist != null) {
+    if (editable && localPlaylist != null) {
         SheetDivider()
-        val favorite = playlist.favoriteAt > 0
+        val favorite = localPlaylist.favoriteAt > 0
         SheetAction(AppText.get(if (favorite) R.string.library_action_unfavorite else R.string.library_action_favorite),
             if (favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, onClick = {
-                app.library.togglePlaylistFavorite(playlist.id)
+                app.library.togglePlaylistFavorite(localPlaylist.id)
                 onDismiss()
             })
         SheetAction(AppText.get(R.string.library_menu_delete_playlist), Icons.Outlined.Delete, destructive = true, onClick = onDelete)

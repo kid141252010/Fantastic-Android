@@ -638,6 +638,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return musicu(module, method, param, session, expectedAccount = account).also { librarySession(account) }
     }
 
+    override suspend fun writablePlaylists(account: OnlineAccountKey): List<OnlineLibraryResource> =
+        ownedPlaylists(account).filter { it.dirId != 201L }.map { it.resource() }
+
     private data class LibraryPlaylist(
         val tid: Long, val dirId: Long, val owner: String, val title: String,
         val artwork: String? = null, val favorite: Boolean = false,

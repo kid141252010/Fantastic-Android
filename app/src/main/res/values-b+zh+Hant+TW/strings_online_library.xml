@@ -54,11 +54,11 @@
     <string name="online_library_screen_online_label">線上鏡像</string>
     <string name="online_library_screen_unknown">未知項目</string>
     <string name="online_library_screen_migration_title">資料庫遷移</string>
-    <string name="online_library_screen_migration_notice">本機與線上資料庫保持分離。雲端寫回預設關閉，並按平台分別確認。</string>
+    <string name="online_library_screen_migration_notice">登入後新增收藏會寫入對應平台。選擇目標並確認後，可合併先前儲存的歌曲。</string>
     <string name="online_library_screen_migration_keep">保留本機內容</string>
     <string name="online_library_screen_migration_replace">僅使用平台資料庫</string>
     <string name="online_library_screen_migration_merge">合併至平台資料庫</string>
-    <string name="online_library_screen_migration_apply">套用本機策略</string>
+    <string name="online_library_screen_migration_apply">繼續</string>
     <string name="online_library_screen_migration_replace_confirm">先備份整個本機資料庫，再移除這個平台來源的 %1$d 個項目及播放清單曲目；移除只含該平台歌曲的 %2$d 個本機播放清單。保留 %3$d 個資料夾、下載、播放快取和其他平台內容。執行前須完成目前帳號的線上同步。</string>
     <string name="online_library_screen_migration_backup">立即備份本機資料庫</string>
     <string name="online_library_screen_migration_restore">還原遷移備份（合併新增內容）</string>
@@ -87,8 +87,10 @@
     <string name="online_library_screen_migration_empty">本機資料庫沒有可寫回的歌曲。</string>
     <string name="online_library_song_cloud">線上資料庫</string>
     <string name="online_library_song_add_library">加入 Apple 資料庫</string>
-    <string name="online_library_song_add_favorite">加入 Apple 收藏</string>
-    <string name="online_library_song_provider_target">寫入 %1$s</string>
+    <string name="online_library_song_add_favorite">加入 %1$s 收藏</string>
+    <string name="online_library_song_provider_target">加入 %1$s 播放清單</string>
+    <string name="online_library_existing_playlist">現有播放清單</string>
+    <string name="online_library_no_writable_playlists">沒有可編輯的播放清單。</string>
     <string name="online_library_song_choose_target">選擇線上目標</string>
     <string name="online_library_song_create_playlist">建立播放清單並加入</string>
     <string name="online_library_song_receipt">線上寫回結果</string>

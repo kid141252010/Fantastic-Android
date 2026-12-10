@@ -249,6 +249,7 @@ internal interface ProviderOnlineLibraryAdapter {
     val source: Source
     fun currentAccount(): OnlineAccountKey?
     suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult
+    suspend fun writablePlaylists(account: OnlineAccountKey): List<OnlineLibraryResource>
     fun validatePlaylistName(name: String)
     suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource
     suspend fun addTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
@@ -311,6 +312,13 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
 
     fun account(account: OnlineAccountKey): OnlineLibraryAccountSnapshot? =
         _snapshot.value.accounts.firstOrNull { it.account == account }
+
+    suspend fun activateDefault(account: OnlineAccountKey, isCurrent: () -> Boolean) {
+        mutate { disk ->
+            if (!isCurrent() || disk.accounts.any { it.account.sameAccount(account) }) disk
+            else disk.copy(accounts = disk.accounts + OnlineLibraryAccountSnapshot(account, OnlineSyncPolicy(account)))
+        }
+    }
 
     suspend fun activate(account: OnlineAccountKey, policy: OnlineSyncPolicy = OnlineSyncPolicy(account)) {
         require(policy.account == account)

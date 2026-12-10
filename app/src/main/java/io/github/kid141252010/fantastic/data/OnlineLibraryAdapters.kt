@@ -144,6 +144,11 @@ internal class AppleOnlineLibraryAdapter(
         OnlineLibraryReadResult(resources.values.toList(), occurrences, complete = true)
     }
 
+    override suspend fun writablePlaylists(account: OnlineAccountKey): List<OnlineLibraryResource> = bound(account) { http ->
+        pages(http, account, "/v1/me/library/playlists")
+            .mapNotNull { it.takeIf { playlist -> playlist.attributes.booleanValue("canEdit") }?.toOnlineResource(true) }
+    }
+
     override fun validatePlaylistName(name: String) {
         if (name.isBlank() || name.length > 200) {
             throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.InvalidInput)

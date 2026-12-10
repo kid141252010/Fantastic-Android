@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -118,7 +119,8 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
     val scope = rememberOnlineLibraryCommandScope(account)
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var replace by remember { mutableStateOf(false) }
+    var mode by rememberSaveable(source, account?.accountId) { mutableStateOf(LocalLibraryMigrationMode.Merge) }
+    var replace by remember(account) { mutableStateOf(false) }
     var writeIntent by remember(account) { mutableStateOf<LibraryWriteIntent?>(null) }
     var writePolicy by remember(account) { mutableStateOf<OnlineSyncPolicy?>(null) }
     var abandon by remember(account) { mutableStateOf(false) }
@@ -174,22 +176,6 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             item {
-                LocalLibraryMigrationMode.entries.forEach { mode ->
-                    val label = AppText.get(when (mode) {
-                        LocalLibraryMigrationMode.Keep -> R.string.online_library_screen_migration_keep
-                        LocalLibraryMigrationMode.Replace -> R.string.online_library_screen_migration_replace
-                        LocalLibraryMigrationMode.Merge -> R.string.online_library_screen_migration_merge
-                    })
-                    FilterChip(selected = state.mode == mode, enabled = ready && (mode != LocalLibraryMigrationMode.Merge || pending == null), onClick = {
-                        when (mode) {
-                            LocalLibraryMigrationMode.Keep -> command { app.libraryMigration.apply(mode) }
-                            LocalLibraryMigrationMode.Replace -> replace = true
-                            LocalLibraryMigrationMode.Merge -> beginWrite(LibraryWriteIntent.Merge)
-                        }
-                    }, label = { Text(label) })
-                }
-            }
-            item {
                 Text(if (state.backupAvailable) AppText.get(R.string.online_library_screen_migration_backup_available,
                     DateFormat.getDateTimeInstance().format(Date(state.backupAtMs))) else AppText.get(R.string.online_library_screen_migration_no_backup))
                 TextButton(enabled = ready, onClick = { command(OnlineLibraryStage.Backup) { app.libraryMigration.backup() } }) {
@@ -208,6 +194,27 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                 if (account != null && !sourceSyncReady) Text(AppText.get(R.string.online_library_screen_migration_replace_requires_sync),
                     color = MaterialTheme.colorScheme.error)
                 Text(AppText.get(R.string.online_library_screen_migration_count, sourceTracks.size))
+                if (account != null) {
+                    LocalLibraryMigrationMode.entries.forEach { option ->
+                        val label = AppText.get(when (option) {
+                            LocalLibraryMigrationMode.Keep -> R.string.online_library_screen_migration_keep
+                            LocalLibraryMigrationMode.Replace -> R.string.online_library_screen_migration_replace
+                            LocalLibraryMigrationMode.Merge -> R.string.online_library_screen_migration_merge
+                        })
+                        FilterChip(selected = mode == option, enabled = ready, onClick = { mode = option }, label = { Text(label) })
+                    }
+                    Button(enabled = ready && when (mode) {
+                        LocalLibraryMigrationMode.Keep -> true
+                        LocalLibraryMigrationMode.Replace -> sourceSyncReady && sourceEntryCount > 0
+                        LocalLibraryMigrationMode.Merge -> cachedAccount?.policy?.enabled == true && sourceTracks.isNotEmpty() && pending == null
+                    }, onClick = {
+                        when (mode) {
+                            LocalLibraryMigrationMode.Keep -> command { app.libraryMigration.apply(mode) }
+                            LocalLibraryMigrationMode.Replace -> replace = true
+                            LocalLibraryMigrationMode.Merge -> beginWrite(LibraryWriteIntent.Merge)
+                        }
+                    }) { Text(AppText.get(R.string.online_library_screen_migration_apply)) }
+                }
                 Button(enabled = ready && account != null && sourceTracks.isNotEmpty() && pending == null,
                     onClick = { beginWrite(LibraryWriteIntent.WriteOnly) }) {
                     Text(AppText.get(R.string.online_library_screen_migration_writeback, onlineSourceLabel(source)))
@@ -238,7 +245,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
                     val expected = account
                     command {
                         report = app.libraryMigration.resume(app.onlineLibraryAdapter(expected.source), expected)
-                        app.onlineLibrarySync.refresh(expected.source)
+                        app.onlineLibrarySync.refresh(expected)
                     }
                 }) { Text(AppText.get(R.string.online_library_screen_migration_resume)) }
                 TextButton(enabled = ready, onClick = { abandon = true }) { Text(AppText.get(R.string.online_library_migration_abandon)) }
@@ -269,7 +276,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             writeIntent = null; writePolicy = null
             report = result
             if (intent == LibraryWriteIntent.WriteOnly) {
-                if (app.onlineLibraryAdapter(expected.source).currentAccount() == expected) app.onlineLibrarySync.refresh(expected.source)
+                app.onlineLibrarySync.refresh(expected)
             } else {
                 val sourceIds = submittedTracks.mapTo(hashSetOf()) { it.source to it.id }
                 val selectedAll = result.items.mapTo(hashSetOf()) { it.source to it.id } == sourceIds
@@ -337,7 +344,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             resolve = null
             command {
                 report = app.libraryMigration.resolvePlaylist(app.onlineLibraryAdapter(expected.source), expected, chosen.remoteId)
-                app.onlineLibrarySync.refresh(expected.source)
+                app.onlineLibrarySync.refresh(expected)
             }
         }) { Text(AppText.get(R.string.online_library_screen_migration_write)) } })
     if (abandon && account != null) AlertDialog(onDismissRequest = { abandon = false },
@@ -352,9 +359,24 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
 }
 
 @Composable
-internal fun OnlineWriteDialog(app: FantasticApp, account: OnlineAccountKey, tracks: List<Track>,
-    onDismiss: () -> Unit, onReport: (OnlineMigrationWriteReport) -> Unit) {
-    var target by remember { mutableStateOf(if (account.source == Source.Apple) OnlineWriteTargetKind.Library else OnlineWriteTargetKind.Favorites) }
+internal fun OnlineWriteDialog(
+    app: FantasticApp,
+    account: OnlineAccountKey,
+    tracks: List<Track>,
+    playlistOnly: Boolean = false,
+    onDismiss: () -> Unit,
+    onReport: (OnlineMigrationWriteReport) -> Unit,
+) {
+    var target by remember { mutableStateOf(when {
+        playlistOnly -> OnlineWriteTargetKind.Playlist
+        account.source == Source.Apple -> OnlineWriteTargetKind.Library
+        else -> OnlineWriteTargetKind.Favorites
+    }) }
+    var useExisting by remember { mutableStateOf(playlistOnly) }
+    var destinations by remember { mutableStateOf<List<OnlineLibraryResource>?>(null) }
+    var destination by remember { mutableStateOf<OnlineLibraryResource?>(null) }
+    var loadingDestinations by remember { mutableStateOf(false) }
+    var destinationError by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("Fantastic " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(Date())) }
     var selected by remember(tracks) { mutableStateOf<Set<String>>(tracks.mapTo(hashSetOf()) { it.id }) }
     var busy by remember { mutableStateOf(false) }
@@ -362,20 +384,63 @@ internal fun OnlineWriteDialog(app: FantasticApp, account: OnlineAccountKey, tra
     val scope = rememberOnlineLibraryCommandScope(account)
     val migration by app.libraryMigration.state.collectAsStateWithLifecycle()
     val pending = migration.pending.any { it.account.sameAccount(account) }
+    val adapter = app.onlineLibraryAdapter(account.source)
+    fun loadDestinations() {
+        if (loadingDestinations || destinations != null || adapter.currentAccount() != account) return
+        loadingDestinations = true
+        destinationError = null
+        scope.launch {
+            try { destinations = adapter.writablePlaylists(account) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { destinationError = onlineMigrationErrorText(failure, OnlineLibraryStage.ResolveTarget) }
+            finally { loadingDestinations = false }
+        }
+    }
+    LaunchedEffect(useExisting, target) {
+        if (useExisting && target == OnlineWriteTargetKind.Playlist) loadDestinations()
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(AppText.get(R.string.online_library_screen_migration_writeback, onlineSourceLabel(account.source))) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(AppText.get(R.string.online_library_screen_signed_in_as, account.accountId))
-            OnlineWriteTargetKind.entries.filter { account.source == Source.Apple || it != OnlineWriteTargetKind.Library }.forEach { kind ->
-                FilterChip(selected = target == kind, enabled = !busy, onClick = { target = kind }, label = { Text(AppText.get(when (kind) {
-                    OnlineWriteTargetKind.Library -> R.string.online_library_screen_migration_library
-                    OnlineWriteTargetKind.Favorites -> R.string.online_library_screen_migration_favorites
-                    OnlineWriteTargetKind.Playlist -> R.string.online_library_screen_migration_playlist
-                })) })
+            if (!playlistOnly) {
+                if (account.source == Source.Apple) FilterChip(selected = target == OnlineWriteTargetKind.Library,
+                    enabled = !busy, onClick = { target = OnlineWriteTargetKind.Library },
+                    label = { Text(AppText.get(R.string.online_library_screen_migration_library)) })
+                FilterChip(selected = target == OnlineWriteTargetKind.Favorites, enabled = !busy,
+                    onClick = { target = OnlineWriteTargetKind.Favorites },
+                    label = { Text(AppText.get(R.string.online_library_screen_migration_favorites)) })
             }
-            if (target == OnlineWriteTargetKind.Playlist) OutlinedTextField(name, { name = it }, enabled = !busy,
-                singleLine = true, label = { Text(AppText.get(R.string.online_library_screen_migration_playlist_name)) })
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = target == OnlineWriteTargetKind.Playlist && useExisting, enabled = !busy, onClick = {
+                    target = OnlineWriteTargetKind.Playlist
+                    useExisting = true
+                }, label = { Text(AppText.get(R.string.online_library_existing_playlist)) })
+                FilterChip(selected = target == OnlineWriteTargetKind.Playlist && !useExisting, enabled = !busy, onClick = {
+                    target = OnlineWriteTargetKind.Playlist
+                    useExisting = false
+                }, label = { Text(AppText.get(R.string.online_library_screen_migration_playlist)) })
+            }
+            if (target == OnlineWriteTargetKind.Playlist) {
+                if (useExisting) {
+                    if (loadingDestinations) CircularProgressIndicator(Modifier.size(24.dp))
+                    destinationError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = ::loadDestinations) { Text(AppText.get(R.string.library_retry)) }
+                    }
+                    destinations?.let { playlists ->
+                        if (playlists.isEmpty()) Text(AppText.get(R.string.online_library_no_writable_playlists))
+                        else LazyColumn(Modifier.heightIn(max = 124.dp)) {
+                            items(playlists, key = { it.remoteId }) { playlist ->
+                                FilterChip(selected = destination?.remoteId == playlist.remoteId, enabled = !busy,
+                                    onClick = { destination = playlist }, label = { Text(playlist.title) })
+                            }
+                        }
+                    }
+                } else OutlinedTextField(name, { name = it }, enabled = !busy, singleLine = true,
+                    label = { Text(AppText.get(R.string.online_library_screen_migration_playlist_name)) })
+            }
             Text(AppText.get(R.string.online_library_screen_migration_count, selected.size))
-            LazyColumn(Modifier.heightIn(max = 220.dp)) {
+            LazyColumn(Modifier.heightIn(max = if (target == OnlineWriteTargetKind.Playlist && useExisting) 104.dp else 160.dp)) {
                 items(tracks, key = { "${it.source}:${it.id}" }) { track ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(track.id in selected, enabled = !busy, onCheckedChange = { checked ->
@@ -392,12 +457,16 @@ internal fun OnlineWriteDialog(app: FantasticApp, account: OnlineAccountKey, tra
         }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text(AppText.get(R.string.library_cancel)) } }, confirmButton = {
         TextButton(enabled = !busy && !migration.loading && !migration.storageError && !pending && selected.isNotEmpty() &&
-            (target != OnlineWriteTargetKind.Playlist || name.isNotBlank()), onClick = {
+            (target != OnlineWriteTargetKind.Playlist || if (useExisting) destination != null else name.isNotBlank()), onClick = {
+            val selectedTarget = target
+            val playlist = destination.takeIf { selectedTarget == OnlineWriteTargetKind.Playlist && useExisting }
+            val playlistName = if (selectedTarget == OnlineWriteTargetKind.Playlist) playlist?.title ?: name else ""
             busy = true; error = null
             val chosen = tracks.filter { it.id in selected }
             scope.launch {
                 try {
-                    val report = app.libraryMigration.write(app.onlineLibraryAdapter(account.source), account, chosen, target, name)
+                    val report = app.libraryMigration.write(adapter, account, chosen, selectedTarget,
+                        playlistName = playlistName, existingPlaylistId = playlist?.remoteId)
                     onReport(report)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { error = onlineMigrationErrorText(failure, OnlineLibraryStage.WritePreflight) }

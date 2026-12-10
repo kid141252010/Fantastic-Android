@@ -121,6 +121,8 @@ import io.github.kid141252010.fantastic.ui.amLabelColor
 import io.github.kid141252010.fantastic.ui.amPageBackground
 import io.github.kid141252010.fantastic.ui.amSecondaryLabelColor
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
+import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
+import io.github.kid141252010.fantastic.ui.rememberLocalLibrarySources
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
 import kotlinx.coroutines.CancellationException
@@ -138,6 +140,8 @@ import androidx.compose.ui.res.pluralStringResource
 fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavigationRequest: Int, backEnabled: Boolean,
     onOpen: (CatalogHit) -> Unit, onOpenAlbumArtist: (CatalogHit, Int) -> Unit) {
     val snapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
+    val localSources = rememberLocalLibrarySources(app)
+    rememberAppleSourceIdentity(app)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var category by rememberSaveable { mutableStateOf<LibraryCategory?>(null) }
@@ -397,14 +401,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     else -> Unit
                 }
             })
-        if (isHome || playlistBrowser) {
+        if ((isHome || playlistBrowser) && localSources.isNotEmpty()) {
             IconButton(onClick = { dialog = "playlist" }, enabled = !snapshot.loading) {
                 Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.library_action_create_playlist))
             }
         }
-        if ((selectedPlaylist != null && !selectedPlaylist.isOnline) || favoriteSongs) {
+        if (selectedPlaylist != null || favoriteSongs) {
             IconButton(onClick = { overflowOpen = true },
-                enabled = !snapshot.loading && (selectedPlaylist != null || collectionTracks.isNotEmpty())) {
+                enabled = !snapshot.loading && (selectedPlaylist?.isOnline == false || collectionTracks.isNotEmpty())) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
             }
         } else if (isHome || playlistBrowser) Box {
@@ -428,7 +432,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                         onClick = { overflowOpen = false; exportLauncher.launch("fantastic-library.json") },
                     )
                 }
-                if (isHome || playlistBrowser) DropdownMenuItem(
+                if ((isHome || playlistBrowser) && localSources.isNotEmpty()) DropdownMenuItem(
                     text = { Text(stringResource(if (currentFolder == null) R.string.library_menu_new_folder else R.string.library_menu_new_subfolder)) },
                     leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                     onClick = { overflowOpen = false; dialog = "folder" },
@@ -570,8 +574,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     editable = !selectedPlaylist.isOnline,
                                     onPlay = { playPlaylistFrom(app, selectedPlaylist, track.uid) },
                                     onOpen = { onOpen(track.hit) },
-                                    onUp = { app.library.movePlaylistTrack(selectedPlaylist.id, index, index - 1) },
-                                    onDown = { app.library.movePlaylistTrack(selectedPlaylist.id, index, index + 1) },
+                                    onUp = { selectedPlaylist.tracks.getOrNull(index - 1)?.let { app.library.movePlaylistTrack(selectedPlaylist.id, track.uid, it.uid) } },
+                                    onDown = { selectedPlaylist.tracks.getOrNull(index + 1)?.let { app.library.movePlaylistTrack(selectedPlaylist.id, track.uid, it.uid) } },
                                     onRemove = { app.library.removeFromPlaylist(selectedPlaylist.id, track.uid) },
                                 )
                             }
@@ -723,7 +727,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                 },
                 dismissButton = { TextButton(onClick = ::dismissSheet) { Text(stringResource(R.string.library_cancel)) } },
                 confirmButton = {
-                    TextButton(enabled = nameInput.isNotBlank(), onClick = {
+                    TextButton(enabled = nameInput.isNotBlank() && (renaming || localSources.isNotEmpty()), onClick = {
                         when (dialog) {
                             "playlist" -> app.library.createPlaylist(nameInput, folderId)
                             "folder" -> app.library.createFolder(nameInput, folderId)

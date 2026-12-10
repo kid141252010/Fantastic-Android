@@ -101,7 +101,11 @@ data class LibraryImportReport(val items: Int, val playlists: Int, val folders: 
  * Offline-first catalog library stored in Room. Exports keep the versioned am-hook-library v1 JSON format;
  * the legacy AtomicFile is read once and kept untouched after migration.
  */
-class MusicLibrary internal constructor(context: Context, private val database: LibraryDatabase) {
+class MusicLibrary internal constructor(
+    context: Context,
+    private val database: LibraryDatabase,
+    private val canSaveLocally: (Source) -> Boolean,
+) {
     private val file = File(context.applicationContext.filesDir, "music-library.json")
     private val atomicFile = AtomicFile(file)
     private data class Command(
@@ -183,6 +187,10 @@ class MusicLibrary internal constructor(context: Context, private val database: 
         currentCoroutineContext().ensureActive()
         val result = CompletableDeferred<Unit>()
         if (commands.trySend { state ->
+            if (!canSaveLocally(hit.source)) {
+                result.complete(Unit)
+                return@trySend state
+            }
             try {
                 require(hit.kind == "album" && hit.id.isNotBlank() && hit.id != "0" && validCatalogId(hit.source, "album", hit.id)) {
                     BackendText.albumIdMissing
@@ -242,6 +250,7 @@ class MusicLibrary internal constructor(context: Context, private val database: 
     private fun save(hit: CatalogHit, albumTracks: List<Track>, toggleFavorite: Boolean) {
         val clean = normalizeHit(hit) ?: return
         commands.trySend { state ->
+            if (!canSaveLocally(clean.source)) return@trySend state
             val key = LibraryKey(clean.source, clean.kind, clean.id)
             val index = state.items.indexOfFirst { it.key == key }
             val old = state.items.getOrNull(index)
@@ -523,6 +532,7 @@ class MusicLibrary internal constructor(context: Context, private val database: 
         val clean = normalizeHit(hit) ?: return
         if (clean.kind != "song" && clean.kind != "music-video") return
         commands.trySend { state ->
+            if (!canSaveLocally(clean.source)) return@trySend state
             val index = state.playlists.indexOfFirst { it.id == id }
             if (index < 0) return@trySend state
             val list = state.playlists[index]
@@ -545,6 +555,7 @@ class MusicLibrary internal constructor(context: Context, private val database: 
     fun remove(hit: CatalogHit) {
         val key = LibraryKey(hit.source, hit.kind, hit.id)
         commands.trySend { state ->
+            if (!canSaveLocally(hit.source)) return@trySend state
             val songAlbumId = if (hit.kind == "song") state.items.firstOrNull { it.key == key }?.hit?.track?.albumId else null
             var items = state.items.filterNot { entry ->
                 entry.key == key || (hit.kind == "album" && entry.isSongInAlbum(hit.source, hit.id))
@@ -576,7 +587,11 @@ class MusicLibrary internal constructor(context: Context, private val database: 
     fun togglePlaylistFavorite(id: String) {
         commands.trySend { state ->
             val time = now()
-            state.copy(playlists = state.playlists.map { if (it.id == id) it.copy(favoriteAt = if (it.favoriteAt > 0) 0 else time) else it })
+            state.copy(playlists = state.playlists.map { list ->
+                if (list.id == id && list.tracks.all { canSaveLocally(it.hit.source) } && Source.entries.any(canSaveLocally))
+                    list.copy(favoriteAt = if (list.favoriteAt > 0) 0 else time)
+                else list
+            })
         }
     }
 
@@ -588,13 +603,15 @@ class MusicLibrary internal constructor(context: Context, private val database: 
         }
     }
 
-    fun movePlaylistTrack(id: String, from: Int, to: Int) {
+    fun movePlaylistTrack(id: String, fromUid: String, toUid: String) {
         commands.trySend { state ->
             val lists = state.playlists.toMutableList()
             val index = lists.indexOfFirst { it.id == id }
             if (index < 0) return@trySend state
             val list = lists[index]
-            if (from !in list.tracks.indices || to !in list.tracks.indices || from == to) return@trySend state
+            val from = list.tracks.indexOfFirst { it.uid == fromUid && canSaveLocally(it.hit.source) }
+            val to = list.tracks.indexOfFirst { it.uid == toUid && canSaveLocally(it.hit.source) }
+            if (from < 0 || to < 0 || from == to) return@trySend state
             val tracks = list.tracks.toMutableList()
             val moved = tracks.removeAt(from)
             tracks.add(to, moved)

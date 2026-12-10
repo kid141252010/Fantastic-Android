@@ -43,7 +43,16 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
                             identities[source] = account
                         }
                         if (account == null) continue
-                        val stored = disk.accounts.firstOrNull { it.account.sameAccount(account) } ?: continue
+                        val stored = disk.accounts.firstOrNull { it.account.sameAccount(account) }
+                        if (stored == null) {
+                            if (foreground && !disk.storageError) {
+                                try {
+                                    app.onlineLibraryStore.activateDefault(account) { adapter.currentAccount() == account }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { continue }
+                            }
+                            continue
+                        }
                         if (stored.account != account) {
                             try {
                                 if (adapter.currentAccount() == account) app.onlineLibraryStore.activate(account,
@@ -64,7 +73,15 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
         scope.launch {
             if (value) {
                 updateAppleLease(app.onlineLibraryStore.loadedSnapshot())
-                Source.entries.forEach { launchRefresh(it, force = false) }
+                Source.entries.forEach { source ->
+                    val adapter = app.onlineLibraryAdapter(source)
+                    val account = adapter.currentAccount() ?: return@forEach
+                    try {
+                        app.onlineLibraryStore.activateDefault(account) { adapter.currentAccount() == account }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { return@forEach }
+                    launchRefresh(source, force = false)
+                }
             }
             else gate.withLock {
                 if (!foreground) {
@@ -85,8 +102,13 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
     }
 
     fun refresh(source: Source) {
+        val expected = app.onlineLibraryAdapter(source).currentAccount() ?: return
+        refresh(expected)
+    }
+
+    fun refresh(account: OnlineAccountKey) {
         start()
-        scope.launch { launchRefresh(source, force = true) }
+        scope.launch { launchRefresh(account.source, force = true, expected = account) }
     }
 
     fun configure(source: Source, selected: OnlineSyncScope, enabled: Boolean = true) {
@@ -111,14 +133,20 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
         }
     }
 
-    private suspend fun launchRefresh(source: Source, force: Boolean) {
+    private suspend fun launchRefresh(source: Source, force: Boolean, expected: OnlineAccountKey? = null) {
         val adapter = app.onlineLibraryAdapter(source)
         val account = adapter.currentAccount() ?: return
-        val stored = app.onlineLibraryStore.account(account) ?: return
-        if (!stored.policy.enabled) return
+        if (expected != null && account != expected) return
         gate.withLock {
-            if (!force && !foreground) return
-            if (jobs[source]?.isActive == true) return
+            if (!foreground || adapter.currentAccount() != account) return
+            val existing = jobs[source]
+            if (existing?.isActive == true) {
+                if (!force) return
+                existing.cancelAndJoin()
+            }
+            if (!foreground || adapter.currentAccount() != account) return
+            val stored = app.onlineLibraryStore.account(account) ?: return
+            if (!stored.policy.enabled) return
             val now = SystemClock.elapsedRealtime()
             val previous = attempts[source]
             if (!force && previous != null && now - previous < REFRESH_COOLDOWN_MS) return

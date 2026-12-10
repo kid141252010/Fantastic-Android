@@ -97,6 +97,19 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         return account
     }
 
+    override suspend fun writablePlaylists(account: OnlineAccountKey): List<OnlineLibraryResource> = withContext(Dispatchers.IO) {
+        val authenticated = onlineAccount(account)
+        val now = System.currentTimeMillis()
+        userPlaylists(authenticated).mapNotNull { playlist ->
+            val owner = playlist.objectField("creator").text("userId")
+            if (owner != account.accountId || playlist.optionalNonnegativeLong("specialType") == 5L) null
+            else {
+                requirePlaylistOwner(playlist, account.accountId)
+                playlistResource(playlist, favorite = false, now = now)
+            }
+        }.also { ensureOnlineAccount(account) }
+    }
+
     override suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult = withContext(Dispatchers.IO) {
         require(policy.enabled) { "NetEase online sync is disabled" }
         val account = onlineAccount(policy.account)
