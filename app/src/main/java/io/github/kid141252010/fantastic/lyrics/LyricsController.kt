@@ -4,9 +4,6 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.findViewTreeLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import io.github.kid141252010.fantastic.data.AppleAccountTokenMissingException
 import io.github.kid141252010.fantastic.data.AppleCatalogTokenMissingException
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
@@ -32,7 +29,6 @@ import io.github.kid141252010.fantastic.playback.PlayerState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -97,7 +93,6 @@ class LyricsController(
     private var loadedCountry: String? = null
     private var loadedServer: FantasticServerConfig? = null
     private var pendingAppleRefreshId: String? = null
-    private var syncJob: Job? = null
     private var lastSeekGeneration = -1
     private var currentSong: LyricSong? = null
     private var displayedSong: LyricSong? = null
@@ -108,6 +103,7 @@ class LyricsController(
 
     internal fun createView(context: Context): NativeLyricsView = NativeLyricsView(context).apply {
         onSeek = player::seekLyric
+        playbackPosition = player::position
         setSong(visibleSong(currentSong))
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
@@ -115,23 +111,11 @@ class LyricsController(
                 setSong(visibleSong(currentSong))
                 showAnnotations(translation = this@LyricsController.translation, pronunciation = this@LyricsController.pronunciation)
                 lastSeekGeneration = -1
-                syncJob?.cancel()
-                syncJob = null
-                val lifecycle = v.findViewTreeLifecycleOwner()?.lifecycle ?: return
-                syncJob = scope.launch {
-                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        while (isActive) {
-                            sync()
-                            delay(if (player.state.value.mediaId?.startsWith("apple:") == true) 100L else 500L)
-                        }
-                    }
-                }
+                sync()
             }
 
             override fun onViewDetachedFromWindow(v: View) {
                 if (surface != v) return
-                syncJob?.cancel()
-                syncJob = null
                 surface = null
             }
         })
@@ -533,7 +517,7 @@ class LyricsController(
         val state = player.state.value
         val seek = state.seekGeneration != lastSeekGeneration
         lastSeekGeneration = state.seekGeneration
-        view.sync(player.position(), state.isPlaying, seek, followOutput = state.mediaId?.startsWith("apple:") == true)
+        view.sync(player.position(), state.isPlaying, seek)
     }
 
 
