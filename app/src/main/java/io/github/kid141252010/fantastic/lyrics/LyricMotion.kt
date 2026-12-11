@@ -45,6 +45,7 @@ internal object LyricMotion {
     const val scaleEnterMs = 500L
     const val scaleExitDelayMs = 50L
     const val scaleExitMs = 350L
+    const val wordAlphaEnterDelayMs = 0L
     const val lineAlphaEnterDelayMs = 250L
     const val lineAlphaExitDelayMs = 250L
     const val lineAlphaEnterMs = 250L
