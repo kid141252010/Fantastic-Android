@@ -922,7 +922,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             LyricBlur.radius(if (relative < 0) relative else relative + 1)
         } else {
             if (blurFocus.size() == 0) return 0f
-            var nearest = 22f
+            var nearest = 18f
             for (i in 0 until blurFocus.size()) nearest = minOf(nearest, LyricBlur.radius(ordinal - blurFocus.keyAt(i)))
             nearest
         }
