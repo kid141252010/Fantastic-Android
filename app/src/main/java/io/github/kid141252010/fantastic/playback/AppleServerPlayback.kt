@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -36,6 +37,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 /** App-owned server templates. No account credentials, templates or license replies reach disk. */
@@ -53,6 +55,7 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
     private data class Reply(val body: ByteArray, val maxAgeSeconds: Int?)
     private val http = app.api.client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
+    private val templateHttp = http.newBuilder().retryOnConnectionFailure(false).build()
     private val templates = LinkedHashMap<TemplateKey, Template>(8, 0.75f, true)
     private val flights = mutableMapOf<TemplateKey, TemplateFlight>()
     private val retiredHandles = ArrayDeque<Long>()
@@ -230,21 +233,13 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
 
     private suspend fun loadTemplate(key: TemplateKey, flight: TemplateFlight): Template = templateAdmission.withPermit {
         requireCurrent(key.config)
-        val reply = if (key.song == "0" && key.uri == PREFETCH_URI) {
-            Reply(withContext(Dispatchers.IO) { app.assets.open("apple/prefetch-template.json").use { it.readBytes() } }, null)
-        } else {
-            val url = endpoint(key.config, "/key").newBuilder().addQueryParameter("adamId", key.song)
-                .addQueryParameter("uri", key.uri).build()
-            request(key.config, Request.Builder().url(url).build())
-        }
+        val reply = loadTemplateReply(key)
         var handle = 0L
-        var validated: ByteArray? = null
         try {
-            validated = validateTemplate(reply.body, key)
             withContext(Dispatchers.Default) {
                 currentCoroutineContext().ensureActive()
                 requireCurrent(key.config)
-                handle = try { Temari.open(checkNotNull(validated)) }
+                handle = try { Temari.open(reply.body) }
                 catch (error: LinkageError) { throw IOException(BackendText.appleTemplateRuntimeUnavailable, error) }
                 if (handle == 0L) throw IOException(BackendText.appleTemplateFormatInvalid)
                 val ttl = reply.maxAgeSeconds?.toLong()?.times(1_000L) ?: 3_600_000L
@@ -269,9 +264,37 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
             }
         } finally {
             reply.body.fill(0)
-            validated?.fill(0)
             if (handle != 0L) Temari.close(handle)
             drainRetiredHandles()
+        }
+    }
+
+    private suspend fun loadTemplateReply(key: TemplateKey): Reply {
+        val templateRequest = if (key.song == "0" && key.uri == PREFETCH_URI) null else {
+            val url = endpoint(key.config, "/key").newBuilder().addQueryParameter("adamId", key.song)
+                .addQueryParameter("uri", key.uri).build()
+            Request.Builder().url(url).build()
+        }
+        var retries = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            requireCurrent(key.config)
+            try {
+                val reply = if (templateRequest == null) {
+                    Reply(withContext(Dispatchers.IO) { app.assets.open("apple/prefetch-template.json").use { it.readBytes() } }, null)
+                } else request(key.config, templateRequest, templateHttp)
+                try {
+                    return Reply(validateTemplate(reply.body, key), reply.maxAgeSeconds)
+                } finally {
+                    reply.body.fill(0)
+                }
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                requireCurrent(key.config)
+                // One shared flight gets at most three server attempts; local/native failures do not retry.
+                if (templateRequest == null || retries == 2) throw error
+                delay(500L shl retries++)
+            }
         }
     }
 
@@ -354,10 +377,10 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
         return body.optJSONObject("data") ?: throw IOException(BackendText.wrapperStatusInvalid)
     }
 
-    private suspend fun request(config: FantasticServerConfig, request: Request): Reply {
+    private suspend fun request(config: FantasticServerConfig, request: Request, client: OkHttpClient = http): Reply {
         requireCurrent(config)
         val result = suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
