@@ -40,7 +40,7 @@ import kotlin.math.roundToInt
 /** Paints one actual wrapped row, then masks its glyphs AND glow together as in the APK. */
 internal class LyricInkView(context: Context) : View(context) {
     /** Playback and mask-clock progress belong to the logical row, not a recycled View. */
-    internal class SweepState {
+    internal class SweepState(tokens: List<LyricToken>) {
         var active = false
             private set
         private var startedThrough = Long.MIN_VALUE
@@ -49,7 +49,18 @@ internal class LyricInkView(context: Context) : View(context) {
         var playbackGeneration = 0
             private set
         private var naturalEnd = Long.MIN_VALUE
-        private var activationTime = Long.MIN_VALUE
+        // Count source spans, not wrapped bands, glyphs or their annotation fragments.
+        private val accelerationStart = run {
+            var begin = Long.MAX_VALUE
+            var remaining = 2
+            for (index in tokens.lastIndex downTo 0) {
+                val token = tokens[index]
+                if (!token.isTimed || token.text.isBlank()) continue
+                begin = token.begin
+                if (--remaining == 0) break
+            }
+            begin
+        }
         private var completionDeadline = Long.MAX_VALUE
         private var acceleratedThrough = Long.MIN_VALUE
         private var segmentRealStart = Long.MIN_VALUE
@@ -62,7 +73,6 @@ internal class LyricInkView(context: Context) : View(context) {
             active = true
             startedThrough = time
             settledThrough = Long.MIN_VALUE
-            activationTime = time
             completionDeadline = Long.MAX_VALUE
             acceleratedThrough = Long.MIN_VALUE
             segmentRealStart = time
@@ -93,16 +103,18 @@ internal class LyricInkView(context: Context) : View(context) {
         fun maskTime(time: Long): Long {
             lastRealSample = time
             var mapped = time
-            if (active && naturalEnd != Long.MIN_VALUE && completionDeadline != Long.MAX_VALUE &&
-                (completionDeadline <= activationTime || naturalEnd > completionDeadline)) {
+            if (active && time >= accelerationStart && naturalEnd != Long.MIN_VALUE &&
+                completionDeadline != Long.MAX_VALUE && naturalEnd > completionDeadline) {
+                val start = maxOf(segmentRealStart, accelerationStart)
+                val maskStart = maxOf(segmentMaskStart, start)
                 mapped = when {
-                    completionDeadline <= activationTime || time >= completionDeadline -> naturalEnd
-                    time <= segmentRealStart -> time
+                    time >= completionDeadline -> naturalEnd
+                    time <= start -> time
                     else -> {
-                        val fraction = (time.toDouble() - segmentRealStart.toDouble()) /
-                            (completionDeadline.toDouble() - segmentRealStart.toDouble())
-                        (segmentMaskStart.toDouble() +
-                            (naturalEnd.toDouble() - segmentMaskStart.toDouble()) * fraction).toLong()
+                        val fraction = (time.toDouble() - start.toDouble()) /
+                            (completionDeadline.toDouble() - start.toDouble())
+                        (maskStart.toDouble() +
+                            (naturalEnd.toDouble() - maskStart.toDouble()) * fraction).toLong()
                     }
                 }
                 if (mapped > time) acceleratedThrough = maxOf(acceleratedThrough, mapped)
@@ -132,7 +144,6 @@ internal class LyricInkView(context: Context) : View(context) {
             active = false
             startedThrough = Long.MIN_VALUE
             settledThrough = Long.MIN_VALUE
-            activationTime = Long.MIN_VALUE
             completionDeadline = Long.MAX_VALUE
             acceleratedThrough = Long.MIN_VALUE
             segmentRealStart = Long.MIN_VALUE
