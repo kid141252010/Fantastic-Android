@@ -43,7 +43,7 @@ Paths below are relative to `app/src/main/java/io/github/kid141252010/fantastic/
 
 ## Development Commands
 
-There is no Gradle wrapper. Use Gradle 8.11.1, JDK 17, and Android SDK 35 from the repository root:
+There is no Gradle wrapper. Use Gradle 9.6.0, JDK 25, and Android SDK 37 from the repository root:
 
 ```sh
 gradle :app:assembleDebug
@@ -98,7 +98,7 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 
 ## Runtime/Tooling Preferences
 
-- CI uses Temurin JDK 17 and Gradle 8.11.1. Kotlin is 2.1.0, AGP is 8.7.3, compile/target SDK is 35, minimum SDK is 26, and Java/Kotlin output targets 17.
+- CI and local development use Temurin JDK 25 and Gradle 9.6.0. Kotlin is 2.4.21, AGP is 9.4.1, compile/target SDK is 37, minimum SDK is 31, and Java/Kotlin output targets 25.
 - Android builds and runtime require only the Android and Gradle toolchain.
 - Keep downloaded tools, temporary build setup, and diagnostic artifacts under ignored `.work/`. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
 

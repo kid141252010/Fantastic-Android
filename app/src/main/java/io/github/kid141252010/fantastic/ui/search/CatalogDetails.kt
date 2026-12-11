@@ -84,6 +84,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
@@ -1143,13 +1146,23 @@ private fun DetailHero(
                 ) {
                     Text(page.title, style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-                    val subtitleText = remember(page.subtitle, source, busy, onArtist) {
+                    val subtitleLinkStyles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textDecoration = TextDecoration.None,
+                        ),
+                    )
+                    val subtitleText = remember(page.subtitle, source, busy, onArtist, subtitleLinkStyles) {
                         buildAnnotatedString {
                             append(source.libraryName())
                             if (page.subtitle.isNotBlank()) {
                                 append(" · ")
                                 if (onArtist != null && !busy) {
-                                    withLink(LinkAnnotation.Clickable(tag = "artist", linkInteractionListener = { onArtist() })) {
+                                    withLink(LinkAnnotation.Clickable(
+                                        tag = "artist",
+                                        styles = subtitleLinkStyles,
+                                        linkInteractionListener = { onArtist() },
+                                    )) {
                                         append(page.subtitle)
                                     }
                                 } else append(page.subtitle)
