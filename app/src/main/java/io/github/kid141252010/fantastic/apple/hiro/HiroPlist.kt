@@ -7,6 +7,7 @@ package io.github.kid141252010.fantastic.apple.hiro
 
 import java.io.StringReader
 import java.io.StringWriter
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -83,6 +84,10 @@ internal object HiroPlist {
             }
             "string" -> parser.nextText()
             "data" -> HiroCrypto.unb64(parser.nextText().filterNot { it.isWhitespace() })
+            "date" -> parser.nextText().trim().let { value ->
+                if (value.length !in 20..40) throw HiroError("apple_plist_invalid")
+                Instant.parse(value)
+            }
             "integer" -> parser.nextText().trim().let { value ->
                 val integer = if (value.startsWith("0x", true)) java.math.BigInteger(value.substring(2), 16) else java.math.BigInteger(value)
                 if (integer.bitLength() > 64) throw HiroError("apple_plist_invalid")
@@ -93,6 +98,39 @@ internal object HiroPlist {
             "false" -> { if (parser.nextText().isNotBlank()) throw HiroError("apple_plist_invalid"); false }
             else -> throw HiroError("apple_plist_invalid")
         }
+    }
+
+    /** Returns a fixed root category without retaining or exposing response text. */
+    fun xmlRootKindCode(bytes: ByteArray): Int {
+        if (bytes.isEmpty() || bytes.size > 16_777_216) return 0
+        val text = diagnosticXmlText(bytes).trimStart('\uFEFF', ' ', '\t', '\n', '\r')
+        if (!text.startsWith('<')) return 0
+        return try {
+            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(StringReader(text))
+            var event = parser.nextToken()
+            while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT) event = parser.nextToken()
+            when {
+                event != XmlPullParser.START_TAG -> 4
+                parser.name.equals("plist", ignoreCase = true) -> 1
+                parser.name.equals("html", ignoreCase = true) -> 2
+                else -> 3
+            }
+        } catch (_: Exception) { 4 }
+    }
+
+    private fun diagnosticXmlText(bytes: ByteArray): String {
+        val (charset, offset) = when {
+            bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte() -> Charsets.UTF_8 to 3
+            bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() -> Charsets.UTF_16LE to 2
+            bytes.size >= 2 && bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte() -> Charsets.UTF_16BE to 2
+            bytes.size >= 2 && bytes[0] == 0.toByte() && bytes[1] == '<'.code.toByte() -> Charsets.UTF_16BE to 0
+            bytes.size >= 2 && bytes[0] == '<'.code.toByte() && bytes[1] == 0.toByte() -> Charsets.UTF_16LE to 0
+            else -> Charsets.UTF_8 to 0
+        }
+        return String(bytes, offset, minOf(bytes.size - offset, 8_192), charset)
     }
 
     fun encode(document: Map<String, Any?>): ByteArray {
@@ -130,6 +168,7 @@ internal object HiroPlist {
                 out.endTag(null, "array")
             }
             is ByteArray -> out.startTag(null, "data").text(HiroCrypto.b64(value)).endTag(null, "data")
+            is Instant -> out.startTag(null, "date").text(value.toString()).endTag(null, "date")
             is String -> out.startTag(null, "string").text(value).endTag(null, "string")
             is Boolean -> { val tag = if (value) "true" else "false"; out.startTag(null, tag).endTag(null, tag) }
             is Byte, is Short, is Int, is Long, is java.math.BigInteger -> out.startTag(null, "integer").text(value.toString()).endTag(null, "integer")

@@ -47,7 +47,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         if (reusable != null) profile = null
         close()
         stage("hiro_provision", 1)
-        val device = reusable ?: HiroProvisioning.provisionStore(http, identity)
+        val device = reusable ?: HiroProvisioning.provisionStore(http, identity, stage)
         fence()
         profile = device
         stage("hiro_provision", 2)
@@ -86,7 +86,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         val store = client ?: throw HiroError("apple_auth_account_missing")
         val account = session ?: throw HiroError("apple_auth_account_missing")
         stage("hiro_amp", 1)
-        tokens = HiroAmpTokens.acquire(store, account)
+        tokens = HiroAmpTokens.acquire(store, account, stage)
         fence()
         stage("hiro_amp", 2)
         return persisted().validated(System.currentTimeMillis())

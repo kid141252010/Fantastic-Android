@@ -10,6 +10,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.security.MessageDigest
+import java.util.Locale
 
 internal fun hiroAppleUrl(value: Any?, diagnostic: String): String {
     val url = value as? String ?: throw HiroError(diagnostic)
@@ -34,9 +35,17 @@ internal fun hiroDocument(value: Any?, diagnostic: String): Map<String, Any?> {
     return map as Map<String,Any?>
 }
 internal object HiroProvisioning {
+    private fun contentTypeCode(value: String): Int = when (value.substringBefore(';').trim().lowercase(Locale.ROOT)) {
+        "application/xml", "text/xml" -> 1
+        "application/x-apple-plist", "application/x-plist" -> 2
+        "application/json", "text/json" -> 3
+        "text/html", "application/xhtml+xml" -> 4
+        "" -> 0
+        else -> 5
+    }
     private const val DIAG = "apple_profile_provision_failed"
     const val STORE_USER_AGENT = "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
-    fun provisionStore(http: HiroHttp, identity: HiroIdentity): HiroDeviceProfile {
+    fun provisionStore(http: HiroHttp, identity: HiroIdentity, progress: (String, Int) -> Unit): HiroDeviceProfile {
         try {
             val adiHeaders = mapOf("User-Agent" to STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist","Accept-Language" to "en-US")
             val control = mapOf("User-Agent" to "akd/1.0","Content-Type" to "application/x-www-form-urlencoded",
@@ -46,6 +55,9 @@ internal object HiroProvisioning {
                 "X-MMe-Client-Info" to "<MacBookPro18,3> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
             fun request(url:String, headers:Map<String,String>, body:ByteArray=byteArrayOf(), method:String="GET"): Map<String,Any?> {
                 val response=http.request(hiroAppleUrl(url,DIAG),body,headers,method,maxBytes=1_048_576)
+                progress("hiro_provision_http", response.status)
+                progress("hiro_provision_content_type", contentTypeCode(response.header("Content-Type")))
+                progress("hiro_provision_xml_root", HiroPlist.xmlRootKindCode(response.body))
                 hiroCheck(response.status == 200,DIAG)
                 return HiroPlist.decode(response.body)
             }

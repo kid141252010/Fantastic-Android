@@ -25,6 +25,7 @@ internal interface HiroHttp {
 
 internal class HiroHttpResponse(val status: Int, val body: ByteArray, val headers: List<Pair<String, String>>, val url: String) {
     fun header(name: String): String = headers.firstOrNull { it.first.equals(name, true) }?.second.orEmpty()
+    fun <T> useBody(block: (ByteArray) -> T): T = try { block(body) } finally { body.fill(0) }
 }
 
 /** Raw redirects are returned to StoreClient so cookies and signatures are rebuilt per hop. */

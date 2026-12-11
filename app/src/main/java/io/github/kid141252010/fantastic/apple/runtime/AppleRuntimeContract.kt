@@ -143,6 +143,11 @@ internal class AppleRuntimeChallenge private constructor(
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
+    "hiro_amp_api", "hiro_amp_web_fallback", "hiro_amp_music" -> value in 0..2
+    "hiro_amp_api_http", "hiro_amp_music_http", "hiro_amp_web_page_http", "hiro_amp_web_script_http" -> value in 100..599
+    "hiro_provision_http" -> value in 100..599
+    "hiro_provision_content_type" -> value in 0..5
+    "hiro_provision_xml_root" -> value in 0..4
     else -> false
 }
 
