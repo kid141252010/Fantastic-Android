@@ -859,7 +859,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
             val row = displayed.getOrNull(getChildAdapterPosition(view)) ?: continue
-            if (row.lyric != null && !row.retiring && view.hasActiveTextSweep(now)) nextBlurTextIds.put(row.id, true)
+            if (row.lyric != null && !row.retiring && (view.isLineEmphasized || view.hasActiveTextSweep(now))) {
+                nextBlurTextIds.put(row.id, true)
+            }
         }
         if (!sameIds(blurTextIds, nextBlurTextIds)) {
             copyIds(nextBlurTextIds, blurTextIds)

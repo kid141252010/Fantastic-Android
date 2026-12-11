@@ -618,6 +618,7 @@ internal class LyricInkView(context: Context) : View(context) {
             LyricMotion.fraction(now - scaleAt, scaleDuration))
     }
     internal val currentLineScale: Float get() = currentScale(SystemClock.uptimeMillis())
+    internal val isLineEmphasized: Boolean get() = emphasized
 
     private fun currentAlpha(now: Long): Float = if (alphaDuration == 0L) alphaTarget else
         alphaFrom + (alphaTarget - alphaFrom) * LyricMotion.retirement.getInterpolation(
