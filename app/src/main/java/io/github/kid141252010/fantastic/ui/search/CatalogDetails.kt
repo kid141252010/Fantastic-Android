@@ -909,6 +909,14 @@ private fun DetailBody(
         BackHandler { closeMore() }
         GlassSheet(entry.title, onDismissRequest = closeMore, showHeader = false) {
             MediaActionContent(hit, app.library, queue,
+                onlinePlaylistId = target.id.takeIf { target.kind == "playlist" && entry.target.kind == "song" },
+                onOnlineChanged = {
+                    if (target.kind == "playlist") {
+                        closeMore()
+                        page = null
+                        retry++
+                    }
+                },
                 onPlay = if (interactive && queue.isNotEmpty()) ({
                     closeMore()
                     when {

@@ -72,6 +72,7 @@ internal fun OnlineLibrarySongActions(
     account: OnlineAccountKey,
     tracks: List<Track>,
     resolveTracks: (suspend () -> List<Track>)? = null,
+    playlistOnly: Boolean = false,
 ) {
     val migration by app.libraryMigration.state.collectAsStateWithLifecycle()
     val scope = rememberOnlineLibraryCommandScope(account)
@@ -111,11 +112,11 @@ internal fun OnlineLibrarySongActions(
         migration.storageError -> AppText.get(R.string.online_library_storage_error)
         else -> AppText.get(R.string.online_library_screen_signed_in_as, account.accountId)
     }
-    if (account.source == Source.Apple) {
+    if (!playlistOnly && account.source == Source.Apple) {
         SheetAction(AppText.get(R.string.online_library_song_add_library), Icons.Outlined.LibraryAdd, detail = detail,
             onClick = if (canWrite) ({ start(OnlineWriteTargetKind.Library) }) else null)
     }
-    SheetAction(AppText.get(R.string.online_library_song_add_favorite, onlineSourceLabel(account.source)), Icons.Outlined.Star, detail = detail,
+    if (!playlistOnly) SheetAction(AppText.get(R.string.online_library_song_add_favorite, onlineSourceLabel(account.source)), Icons.Outlined.Star, detail = detail,
         onClick = if (canWrite) ({ start(OnlineWriteTargetKind.Favorites) }) else null)
     SheetAction(AppText.get(R.string.online_library_song_provider_target, onlineSourceLabel(account.source)),
         Icons.AutoMirrored.Outlined.PlaylistAdd, detail = detail,

@@ -61,6 +61,7 @@ import io.github.kid141252010.fantastic.data.PersonalizedPlaylist
 import io.github.kid141252010.fantastic.data.ProviderRecommendations
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
+import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.providerRequest
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
@@ -409,6 +410,7 @@ private fun RecommendationPlaylist(
     var error by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var moreOpen by remember(playlist, accountId) { mutableStateOf(false) }
+    var menuTrack by remember(playlist, accountId) { mutableStateOf<Track?>(null) }
     var collectionRemoval by remember(playlist, accountId) { mutableStateOf<CollectionDownloadRemoval?>(null) }
     LaunchedEffect(active, playlist, accountId, refresh) {
         if (!active) return@LaunchedEffect
@@ -437,8 +439,9 @@ private fun RecommendationPlaylist(
         CatalogHit(source, "playlist", playlist.id, playlist.title, playlist.creator, playlist.artworkUrl)
     }
     BackHandler(enabled = active && moreOpen) { moreOpen = false }
+    BackHandler(enabled = active && menuTrack != null) { menuTrack = null }
     BackHandler(enabled = active && collectionRemoval != null) { collectionRemoval = null }
-    BackHandler(enabled = active && !moreOpen && collectionRemoval == null, onBack = onBack)
+    BackHandler(enabled = active && !moreOpen && menuTrack == null && collectionRemoval == null, onBack = onBack)
 
     val count = (if (loading || error) playlist.trackCount else tracks.size.toLong())
         .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
@@ -490,7 +493,12 @@ private fun RecommendationPlaylist(
                     style = AmSongRowStyle.Collection,
                     artworkUrl = track.artwork(120),
                     onClick = { app.player.playQueue(tracks, index) },
-                    trailing = { DownloadStatusMark(downloads.status(track)) },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            DownloadStatusMark(downloads.status(track))
+                            AmSongMoreButton(onClick = { menuTrack = track })
+                        }
+                    },
                 )
             }
         }
@@ -502,6 +510,7 @@ private fun RecommendationPlaylist(
                 hit = hit,
                 library = app.library,
                 tracks = tracks,
+                onOnlineChanged = { dismiss(); refresh++ },
                 onPlay = if (tracks.isNotEmpty()) ({ dismiss(); app.player.playQueue(tracks, 0) }) else null,
                 resolveTracks = {
                     if (tracks.isNotEmpty()) tracks
@@ -509,6 +518,14 @@ private fun RecommendationPlaylist(
                 },
                 onDismiss = dismiss,
             )
+        }
+    }
+    menuTrack?.let { track ->
+        GlassSheet(track.title, onDismissRequest = { menuTrack = null }, showHeader = false) {
+            MediaActionContent(SearchCatalog.trackHit(track), app.library, listOf(track),
+                onlinePlaylistId = playlist.id, onPlay = { menuTrack = null; app.player.playQueue(listOf(track), 0) },
+                onOnlineChanged = { menuTrack = null; refresh++ },
+                onDismiss = { menuTrack = null })
         }
     }
     collectionRemoval?.let { request ->

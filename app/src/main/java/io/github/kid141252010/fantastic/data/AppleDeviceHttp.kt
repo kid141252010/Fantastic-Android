@@ -100,6 +100,7 @@ internal class AppleDeviceHttp(
     private val expectedSession: AppleDeviceSession? = null,
 ) {
     internal data class Reply(val code: Int, val body: String, val retryAfter: String?)
+    private class LibraryWriteReply(val reply: Reply) : IOException()
 
     /** Read-only preflight for subscriber endpoints; performs no network call beyond the runtime transport. */
     suspend fun requireAccountToken() {
@@ -111,10 +112,11 @@ internal class AppleDeviceHttp(
     }
 
     suspend fun request(url: HttpUrl, body: String? = null, expectedAccount: String? = this.expectedAccount,
-        method: String = if (body == null) "GET" else "POST"): Reply {
-        require(method == "GET" && body == null || method == "POST") { BackendText.appleCatalogPathInvalid }
+        method: String = if (body == null) "GET" else "POST", libraryManagement: Boolean = false): Reply {
+        require(if (libraryManagement) appleLibraryManagementRequest(url, method, body)
+            else method == "GET" && body == null || method == "POST") { BackendText.appleCatalogPathInvalid }
         val catalog = url.host in CATALOG_HOSTS && url.encodedPath.startsWith("/v1/")
-        val subscriber = catalog && requiresAppleAccountToken(url.encodedPath)
+        val subscriber = catalog && (libraryManagement || requiresAppleAccountToken(url.encodedPath))
         val route = appleCatalogRoute(url)
         val playback = url.host in PLAYBACK_HOSTS && url.encodedPath in PLAYBACK_PATHS
         require(url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() &&
@@ -130,7 +132,15 @@ internal class AppleDeviceHttp(
                     step = PlaybackDebugDiagnostics.APPLE_STEP_TOKEN_NOT_SENT, session = runtime.catalogDiagnosticSession())
                 throw AppleAccountTokenMissingException()
             }
-            val builder = if (catalog) {
+            val builder = if (libraryManagement) {
+                Request.Builder().url(url)
+                    .header("Authorization", "Bearer ${appleTransportToken(identity.developerToken)
+                        ?: throw AppleCatalogTokenMissingException()}")
+                    .header("Media-User-Token", identity.musicUserToken)
+                    .header("Origin", "https://music.apple.com")
+                    .header("Referer", "https://music.apple.com/")
+                    .header("Accept", "application/json")
+            } else if (catalog) {
                 appleCatalogRequest(url, identity.developerToken,
                     identity.musicUserToken.takeIf { subscriber && it.isNotBlank() })
             } else {
@@ -141,7 +151,10 @@ internal class AppleDeviceHttp(
                     .header("User-Agent", "Music/5.7 Android/10")
                     .header("X-Apple-Music-User-Token", identity.musicUserToken)
             }
-            if (method == "POST") builder.post(body.orEmpty().toRequestBody(JSON_TYPE))
+            when (method) {
+                "POST", "PATCH" -> builder.method(method, body.orEmpty().toRequestBody(JSON_TYPE))
+                "DELETE" -> builder.delete()
+            }
             if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 4, session = runtime.catalogDiagnosticSession())
             val reply = try {
                 execute(builder.build())
@@ -182,13 +195,16 @@ internal class AppleDeviceHttp(
     }
 
     private suspend fun execute(request: Request): Reply = suspendCancellableCoroutine { continuation ->
-        val transport = if (request.method == "POST" && (request.url.encodedPath.startsWith("/v1/me/library") ||
+        val transport = if (request.method != "GET" && (request.url.encodedPath.startsWith("/v1/me/library") ||
             request.url.encodedPath == "/v1/me/favorites")) libraryWriteClient else client
         val call = transport.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(error)
+                if (!continuation.isCancelled) {
+                    if (error is LibraryWriteReply) continuation.resume(error.reply)
+                    else continuation.resumeWithException(error)
+                }
             }
             override fun onResponse(call: Call, response: Response) {
                 try {
@@ -215,12 +231,48 @@ internal class AppleDeviceHttp(
         const val MAX_LIBRARY_RESPONSE_BYTES = 8L * 1024 * 1024
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
-        val libraryWriteClient = client.newBuilder().retryOnConnectionFailure(false).build()
+        // retryOnConnectionFailure(false) alone does not stop OkHttp's 408/503 follow-ups.
+        val libraryWriteClient = client.newBuilder().retryOnConnectionFailure(false)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (!response.isSuccessful) {
+                    val reply = response.use {
+                        val source = it.body?.source()
+                        source?.request(MAX_LIBRARY_RESPONSE_BYTES + 1)
+                        if (source != null && source.buffer.size > MAX_LIBRARY_RESPONSE_BYTES) {
+                            throw IOException("Apple library response exceeds limit")
+                        }
+                        Reply(it.code, source?.readUtf8().orEmpty(), it.header("Retry-After"))
+                    }
+                    throw LibraryWriteReply(reply)
+                }
+                response
+            }.build()
         val CATALOG_HOSTS = setOf("api.music.apple.com", "amp-api.music.apple.com", "amp-api-edge.music.apple.com")
         val PLAYBACK_HOSTS = setOf("play.music.apple.com", "play.itunes.apple.com")
         val PLAYBACK_PATHS = setOf("/WebObjects/MZPlay.woa/wa/webPlayback", "/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense")
         val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
         val LICENSE_URL = HttpUrl.Builder().scheme("https").host("play.itunes.apple.com")
             .addPathSegments("WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense").build()
+    }
+}
+
+private val APPLE_MANAGEMENT_ENTITY_ROUTE = Regex("/v1/me/library/(songs|albums|artists|playlists)/[A-Za-z0-9._-]{1,256}")
+private val APPLE_MANAGEMENT_TRACKS_ROUTE = Regex("/v1/me/library/playlists/[A-Za-z0-9._-]{1,256}/tracks")
+private val APPLE_MANAGEMENT_CATALOG_ROUTE = Regex("/v1/catalog/[a-z]{2}/(songs|albums|artists|playlists)/[A-Za-z0-9._-]{1,256}")
+
+/** Private AMP verbs are restricted to evidenced library entities, never arbitrary auth hosts/routes. */
+private fun appleLibraryManagementRequest(url: HttpUrl, method: String, body: String?): Boolean {
+    if (url.host != "amp-api.music.apple.com") return false
+    val path = url.encodedPath
+    return when (method) {
+        "GET" -> body == null && (APPLE_MANAGEMENT_ENTITY_ROUTE.matches(path) ||
+            APPLE_MANAGEMENT_TRACKS_ROUTE.matches(path) || APPLE_MANAGEMENT_CATALOG_ROUTE.matches(path))
+        "POST" -> path == "/v1/me/library" || path == "/v1/me/favorites" || path == "/v1/me/library/playlists"
+        "PATCH" -> APPLE_MANAGEMENT_ENTITY_ROUTE.matches(path) && url.pathSegments.getOrNull(3) == "playlists" && body != null
+        "DELETE" -> body == null && (path == "/v1/me/favorites" || APPLE_MANAGEMENT_TRACKS_ROUTE.matches(path) ||
+            APPLE_MANAGEMENT_ENTITY_ROUTE.matches(path) && (url.pathSegments.getOrNull(3) == "songs" ||
+                url.pathSegments.getOrNull(3) == "albums" || url.pathSegments.getOrNull(3) == "playlists"))
+        else -> false
     }
 }

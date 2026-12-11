@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_manage_loading">Reading online state and available actions…</string>
+    <string name="online_manage_working">Updating the platform and reading back the result…</string>
+    <string name="online_manage_provider_account">%1$s · Account %2$s</string>
+    <string name="online_manage_favorite">Favorite / collect on %1$s</string>
+    <string name="online_manage_unfavorite">Remove favorite / collection on %1$s</string>
+    <string name="online_manage_rename">Rename Online Playlist</string>
+    <string name="online_manage_make_private">Make Playlist Private</string>
+    <string name="online_manage_make_public">Make Playlist Public</string>
+    <string name="online_manage_private_playlist">Create as a Private Playlist</string>
+    <string name="online_manage_delete_playlist">Delete Online Playlist</string>
+    <string name="online_manage_delete_library">Delete from Online Library</string>
+    <string name="online_manage_remove_tracks">Remove Songs from Online Playlist</string>
+    <string name="online_manage_remove_from_named_playlist">Remove from “%1$s”</string>
+    <string name="online_manage_remove_choose_playlist">Remove from an Online Playlist…</string>
+    <string name="online_manage_confirm_target">Platform: %1$s\nAccount: %2$s\nTarget: %3$s</string>
+    <string name="online_manage_remove_tracks_confirm">Remove all matches for these %1$d songs from this online playlist, including duplicates. Other playlists and downloaded files are unchanged.</string>
+    <string name="online_manage_delete_playlist_confirm">Delete this playlist from the platform account, not just its local mirror. This may be irreversible. Downloaded files are unchanged.</string>
+    <string name="online_manage_change_confirm">This changes content in the platform account shown above, not just the local mirror. Confirmation requires reading back the result.</string>
+    <string name="online_manage_confirmed">The platform confirmed this change on read-back.</string>
+    <string name="online_manage_refresh_failed">The platform change is confirmed, but the mirror refresh failed. The previous mirror is retained. Refresh it manually later. Diagnostic: %1$s</string>
+    <string name="online_manage_not_confirmed">This change is not confirmed. Recheck read-only first: the request may have taken effect. It will not be resent automatically.</string>
+    <string name="online_manage_create_confirm">Create a playlist on this platform after confirmation. The private option appears only where supported. Public playlists may be visible to others.</string>
+    <string name="online_manage_created">Playlist “%1$s” was created and confirmed on read-back.</string>
+    <string name="online_manage_create_not_confirmed">Creation is not confirmed and may already have succeeded. Close this dialog and refresh the platform playlists before creating again.</string>
+</resources>

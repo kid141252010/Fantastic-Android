@@ -98,6 +98,7 @@ internal class LibraryMigrationCoordinator(
     context: Context,
     private val library: MusicLibrary,
     private val onlineLibraryStore: OnlineLibraryStore,
+    private val syncCoordinator: LibrarySyncCoordinator,
     private val isCurrentAccount: (OnlineAccountKey) -> Boolean,
     private val currentBlocks: ((OnlineAccountKey) -> List<OnlineLibraryBlockRule>)? = null,
 ) {
@@ -202,6 +203,42 @@ internal class LibraryMigrationCoordinator(
         snapshot.playlists.forEach { playlist -> playlist.tracks.forEach { addHit(it.hit) } }
         return tracks.values.toList()
     }
+
+    /** Uses the same command mutex as add/resume; destructive edits cannot race a writeback. */
+    suspend fun manage(
+        adapter: ProviderOnlineLibraryAdapter,
+        account: OnlineAccountKey,
+        kind: OnlineResourceKind,
+        id: String,
+        mutation: OnlineLibraryMutation,
+    ): OnlineLibraryMutationResult = withContext(Dispatchers.IO) { mutex.withLock {
+        ensureLoaded(); requireJournal()
+        requireAccount(adapter, account)
+        if (disk.operations.any { it.account.sameAccount(account) &&
+            it.stage != OnlineMigrationStage.Complete && it.stage != OnlineMigrationStage.Abandoned }) {
+            throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.PendingOperation)
+        }
+        syncCoordinator.manage(adapter, account, kind, id, mutation)
+    } }
+
+    suspend fun createPlaylist(
+        adapter: ProviderOnlineLibraryAdapter,
+        account: OnlineAccountKey,
+        name: String,
+        isPrivate: Boolean,
+    ): OnlinePlaylistCreationResult = withContext(Dispatchers.IO) { mutex.withLock {
+        ensureLoaded(); requireJournal()
+        requireAccount(adapter, account)
+        if (disk.operations.any { it.account.sameAccount(account) &&
+            it.stage != OnlineMigrationStage.Complete && it.stage != OnlineMigrationStage.Abandoned }) {
+            throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.PendingOperation)
+        }
+        adapter.validatePlaylistName(name)
+        if (isPrivate && !adapter.supportsPrivatePlaylistCreation) throw OnlineLibraryException(
+            OnlineLibraryStage.CreatePlaylist, OnlineLibraryFailureReason.TargetRejected)
+        syncCoordinator.createPlaylist(adapter, account, name, isPrivate)
+    } }
+
 
 
     suspend fun write(

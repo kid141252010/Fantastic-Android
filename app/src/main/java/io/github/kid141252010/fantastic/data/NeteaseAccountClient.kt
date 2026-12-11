@@ -62,6 +62,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     override val provider = MusicProvider.Netease
     override val source = Source.Netease
 
+    override val supportsPlaylistTrackRemoval = true
+    override val supportsPrivatePlaylistCreation = true
+
     // A separate client prevents ambient service cookies, interceptors, redirects or public caching.
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -72,6 +75,27 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
+    // OkHttp can repeat a 503 + Retry-After: 0 even with connection retries disabled.
+    private val managementWriteClient by lazy {
+        client.newBuilder().addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (!response.isSuccessful) {
+                val status = response.code
+                val code = response.use {
+                    try {
+                        val body = json.parseToJsonElement(it.peekBody(4096).string()) as? JsonObject
+                        (body?.get("code") as? JsonPrimitive)?.intOrNull
+                    } catch (_: Exception) { null }
+                }
+                throw ProviderLoginException(
+                    provider, "request",
+                    if (code != null && code in VERIFICATION_CODES) ProviderLoginFailure.VerificationRequired else ProviderLoginFailure.Http,
+                    httpStatus = status, businessCode = code,
+                )
+            }
+            response
+        }.build()
+    }
     private val json = Json { ignoreUnknownKeys = true }
     private val random = SecureRandom()
     private val loginMutex = Mutex()
@@ -102,13 +126,214 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val now = System.currentTimeMillis()
         userPlaylists(authenticated).mapNotNull { playlist ->
             val owner = playlist.objectField("creator").text("userId")
-            if (owner != account.accountId || playlist.optionalNonnegativeLong("specialType") == 5L) null
+            if (owner != account.accountId || playlist.optionalNonnegativeLong("specialType") != 0L) null
             else {
                 requirePlaylistOwner(playlist, account.accountId)
                 playlistResource(playlist, favorite = false, now = now)
             }
         }.also { ensureOnlineAccount(account) }
     }
+
+    override suspend fun inspectResource(
+        account: OnlineAccountKey, kind: OnlineResourceKind, id: String,
+    ): OnlineLibraryManagementState? = withContext(Dispatchers.IO) {
+        try {
+            inspectManagementResource(onlineAccount(account), kind, validId(id)).also { ensureOnlineAccount(account) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, OnlineLibraryStage.ResolveTarget, error)
+        }
+    }
+
+    private suspend fun inspectManagementResource(
+        account: Account, kind: OnlineResourceKind, id: String,
+    ): OnlineLibraryManagementState {
+        val now = System.currentTimeMillis()
+        return when (kind) {
+            OnlineResourceKind.Playlist -> {
+                val listed = userPlaylists(account).singleOrNull { it.text("id") == id }
+                val detail = libraryPlaylist(account, id, Mode.Eapi)
+                val owner = validId(detail.objectField("creator").text("userId")) == account.session.accountId
+                if (owner) requirePlaylistOwner(detail, account.session.accountId)
+                if (listed != null) {
+                    if (validId(listed.objectField("creator").text("userId")) !=
+                        validId(detail.objectField("creator").text("userId"))) protocolError()
+                    if (owner) requirePlaylistOwner(listed, account.session.accountId)
+                }
+                val specialType = detail.nonnegativeLong("specialType")
+                if (listed != null && listed.optionalNonnegativeLong("specialType") != specialType) protocolError()
+                val writable = owner && listed != null && specialType == 0L
+                val privacy = detail.optionalNonnegativeLong("privacy")
+                val isPrivate = when (privacy) { 0L -> false; 10L -> true; else -> null }
+                val collected = !owner && listed != null
+                OnlineLibraryManagementState(
+                    resource = playlistResource(detail, owner && specialType == 5L || collected, now).copy(libraryMember = listed != null),
+                    canDelete = writable, canRename = writable,
+                    // Public source proves only private -> public; never infer the reverse.
+                    canSetPrivacy = writable && isPrivate == true, isPrivate = isPrivate,
+                    canMakePrivate = false, canMakePublic = writable && isPrivate == true,
+                    canRemoveTracks = writable, canSetFavorite = !owner,
+                )
+            }
+            OnlineResourceKind.Song -> {
+                val song = songDetails(account, listOf(id)).getValue(id)
+                val track = song.track(account.session.accountId)
+                val favorite = id in favoriteIds(account)
+                val artists = song.arrayField("ar").map { it.objectValue() }
+                OnlineLibraryManagementState(
+                    resource = OnlineLibraryResource(
+                        kind = kind, remoteId = id, catalogId = id, title = track.title,
+                        artist = track.artist, album = track.album, artwork = track.artworkTemplate,
+                        durationMs = track.durationMs, artistId = track.artistId, albumId = track.albumId,
+                        artistIds = artists.mapNotNull { it.optionalId("id") },
+                        artistNames = artists.map { it.requiredName("name") },
+                        favorite = favorite, libraryMember = favorite, writeId = id, observedAtMs = now,
+                    ),
+                    canSetFavorite = true,
+                )
+            }
+            OnlineResourceKind.Album, OnlineResourceKind.Artist -> {
+                val album = kind == OnlineResourceKind.Album
+                val listed = libraryPages(account, if (album) ALBUM_SUBLIST_PATH else ARTIST_SUBLIST_PATH, "data")
+                    .singleOrNull { it.text("id") == id }
+                val detail = listed ?: accountRequest(
+                    account, if (album) "/api/v1/album/$id" else "/api/v1/artist/$id",
+                    JsonObject(emptyMap()), Mode.Weapi,
+                ).objectField(if (album) "album" else "artist")
+                if (validId(detail.text("id")) != id) protocolError()
+                val artists = if (album) detail.arrayField("artists").map { it.objectValue() } else emptyList()
+                val artistIds = artists.mapNotNull { it.optionalId("id") }
+                OnlineLibraryManagementState(
+                    resource = OnlineLibraryResource(
+                        kind = kind, remoteId = id, catalogId = id, title = detail.requiredName("name"),
+                        artist = artists.joinToString(" / ") { it.requiredName("name") },
+                        artwork = artwork(detail.optionalText("picUrl")), artistId = artistIds.firstOrNull().orEmpty(),
+                        artistIds = artistIds, artistNames = artists.map { it.requiredName("name") },
+                        favorite = listed != null, libraryMember = listed != null, writeId = id, observedAtMs = now,
+                    ),
+                    canSetFavorite = true,
+                )
+            }
+        }
+    }
+
+    override suspend fun mutateResource(
+        account: OnlineAccountKey, kind: OnlineResourceKind, id: String, mutation: OnlineLibraryMutation,
+    ) = withContext(Dispatchers.IO) {
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
+            val resourceId = validId(id)
+            val bound = onlineAccount(account)
+            val before = inspectManagementResource(bound, kind, resourceId)
+            val action = mutation.action
+            val permitted = when (action) {
+                OnlineLibraryAction.Delete -> before.canDelete
+                OnlineLibraryAction.Rename -> before.canRename
+                OnlineLibraryAction.MakePrivate -> before.canMakePrivate
+                OnlineLibraryAction.MakePublic -> before.canMakePublic
+                OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> before.canSetFavorite
+                OnlineLibraryAction.AddToLibrary -> before.canAddToLibrary
+                OnlineLibraryAction.RemoveTracks -> before.canRemoveTracks
+            }
+            if (!permitted) managementTargetRejected()
+            if (action == OnlineLibraryAction.Rename) validatePlaylistName(mutation.name)
+            val removedIds = if (action == OnlineLibraryAction.RemoveTracks) {
+                require(mutation.tracks.isNotEmpty() && mutation.tracks.size <= MAX_PLAYLIST_TRACKS)
+                writeTrackIds(account, mutation.tracks)
+            } else emptyList()
+            // Read the complete owned target, not cached positional occurrences.
+            val existingIds = if (removedIds.isNotEmpty()) readVerifiedTargetIds(bound, resourceId, false).toHashSet()
+                else emptySet()
+            val targetFavorite = action == OnlineLibraryAction.Favorite
+            val alreadyApplied = when (action) {
+                OnlineLibraryAction.Rename -> before.resource.title == mutation.name
+                OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> before.resource.favorite == targetFavorite
+                OnlineLibraryAction.RemoveTracks -> removedIds.none { it in existingIds }
+                else -> false
+            }
+            if (alreadyApplied) {
+                ensureOnlineAccount(account)
+                return@withContext
+            }
+            stage = OnlineLibraryStage.WriteTracks
+            // No retry, re-encryption fallback or resend after an ambiguous timeout.
+            if (action == OnlineLibraryAction.RemoveTracks) {
+                val presentIds = removedIds.filter { it in existingIds }
+                for (batch in presentIds.chunked(LIBRARY_WRITE_BATCH)) {
+                    ensureOnlineAccount(account)
+                    accountRequest(bound, PLAYLIST_ADD_PATH, buildJsonObject {
+                        put("op", "del"); put("pid", resourceId)
+                        put("trackIds", JsonArray(batch.map { JsonPrimitive(it) }).toString()); put("imme", "true")
+                    }, Mode.Eapi, managementWrite = true)
+                    ensureOnlineAccount(account)
+                }
+            } else {
+                val path: String
+                val mode: Mode
+                val data = buildJsonObject {
+                    when (action) {
+                        OnlineLibraryAction.Delete -> put("ids", "[$resourceId]")
+                        OnlineLibraryAction.Rename -> { put("id", resourceId); put("name", mutation.name) }
+                        OnlineLibraryAction.MakePublic -> { put("id", resourceId); put("privacy", 0) }
+                        OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> when (kind) {
+                            OnlineResourceKind.Song -> {
+                                put("alg", "itembased"); put("trackId", resourceId); put("like", targetFavorite); put("time", "3")
+                            }
+                            OnlineResourceKind.Artist -> { put("artistId", resourceId); put("artistIds", "[$resourceId]") }
+                            else -> put("id", resourceId)
+                        }
+                        else -> managementTargetRejected()
+                    }
+                }
+                when (action) {
+                    OnlineLibraryAction.Delete -> { path = PLAYLIST_DELETE_PATH; mode = Mode.Weapi }
+                    OnlineLibraryAction.Rename -> { path = PLAYLIST_RENAME_PATH; mode = Mode.Eapi }
+                    OnlineLibraryAction.MakePublic -> { path = PLAYLIST_PRIVACY_PATH; mode = Mode.Eapi }
+                    OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> {
+                        val suffix = if (targetFavorite) "sub" else "unsub"
+                        path = when (kind) {
+                            OnlineResourceKind.Song -> SONG_LIKE_PATH
+                            OnlineResourceKind.Album -> "/api/album/$suffix"
+                            OnlineResourceKind.Artist -> "/api/artist/$suffix"
+                            OnlineResourceKind.Playlist -> if (targetFavorite) PLAYLIST_SUBSCRIBE_PATH else PLAYLIST_UNSUBSCRIBE_PATH
+                        }
+                        mode = if (kind == OnlineResourceKind.Playlist) Mode.Eapi else Mode.Weapi
+                    }
+                    else -> managementTargetRejected()
+                }
+                ensureOnlineAccount(account)
+                accountRequest(bound, path, data, mode, managementWrite = true)
+                ensureOnlineAccount(account)
+            }
+            stage = OnlineLibraryStage.VerifyTracks
+            val verified = when (action) {
+                OnlineLibraryAction.Delete -> userPlaylists(bound).none { it.text("id") == resourceId }
+                OnlineLibraryAction.RemoveTracks -> {
+                    val remaining = readVerifiedTargetIds(bound, resourceId, false).toHashSet()
+                    removedIds.none { it in remaining }
+                }
+                else -> {
+                    val after = inspectManagementResource(bound, kind, resourceId)
+                    when (action) {
+                        OnlineLibraryAction.Rename -> after.resource.title == mutation.name
+                        OnlineLibraryAction.MakePublic -> after.isPrivate == false
+                        OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> after.resource.favorite == targetFavorite
+                        else -> false
+                    }
+                }
+            }
+            ensureOnlineAccount(account)
+            if (!verified) throw OnlineLibraryException(stage, OnlineLibraryFailureReason.Incomplete)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
+        }
+    }
+
+    private fun managementTargetRejected(): Nothing =
+        throw OnlineLibraryException(OnlineLibraryStage.ResolveTarget, OnlineLibraryFailureReason.TargetRejected)
 
     override suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult = withContext(Dispatchers.IO) {
         require(policy.enabled) { "NetEase online sync is disabled" }
@@ -247,7 +472,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
     }
 
-    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = withContext(Dispatchers.IO) {
+    override suspend fun createPlaylist(
+        account: OnlineAccountKey, name: String, isPrivate: Boolean,
+    ): OnlineLibraryResource = withContext(Dispatchers.IO) {
         validatePlaylistName(name)
         var stage = OnlineLibraryStage.CreatePlaylist
         var createdPlaylistId: String? = null
@@ -255,8 +482,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             val bound = onlineAccount(account)
             // A timeout is ambiguous. Neither transport nor this operation retries creation.
             val created = accountRequest(bound, PLAYLIST_CREATE_PATH, buildJsonObject {
-                put("name", name); put("privacy", "0"); put("type", "NORMAL")
-            }, Mode.Weapi).objectField("playlist")
+                put("name", name); put("privacy", if (isPrivate) "10" else "0"); put("type", "NORMAL")
+            }, Mode.Weapi, managementWrite = true).objectField("playlist")
             val id = validId(created.text("id"))
             createdPlaylistId = id
             stage = OnlineLibraryStage.ResolveTarget
@@ -265,6 +492,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             val detail = libraryPlaylist(bound, id, Mode.Weapi)
             requirePlaylistOwner(detail, account.accountId)
             if (listed.requiredName("name") != name || detail.requiredName("name") != name) protocolError()
+            val privacy = if (isPrivate) 10L else 0L
+            if (listed.optionalNonnegativeLong("specialType") != 0L || detail.optionalNonnegativeLong("specialType") != 0L ||
+                listed.optionalNonnegativeLong("privacy") != privacy || detail.optionalNonnegativeLong("privacy") != privacy) {
+                protocolError()
+            }
             ensureOnlineAccount(account)
             playlistResource(detail, favorite = false, now = System.currentTimeMillis())
         } catch (cancelled: CancellationException) {
@@ -943,7 +1175,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         if (store.generation(provider) != account.generation) throw IOException("NetEase account generation changed")
     }
 
-    private suspend fun accountRequest(account: Account, path: String, data: JsonObject, mode: Mode): JsonObject {
+    private suspend fun accountRequest(
+        account: Account, path: String, data: JsonObject, mode: Mode, managementWrite: Boolean = false,
+    ): JsonObject {
         currentCoroutineContext().ensureActive()
         ensureAccount(account)
         return try {
@@ -951,7 +1185,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             ensureAccount(account)
             val cookies = decodeCookies(current.credentials[COOKIE_KEY] ?: protocolError())
             requireAuthenticationCookie(cookies)
-            request(path, data, cookies, mode, account).also { ensureAccount(account) }.successful()
+            request(path, data, cookies, mode, account, managementWrite).also { ensureAccount(account) }.successful()
         } finally {
             ensureAccount(account)
         }
@@ -1058,9 +1292,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
 
     private suspend fun request(
         path: String, input: JsonObject, cookies: CookieBundle, mode: Mode, account: Account? = null,
+        managementWrite: Boolean = false,
     ): JsonObject {
-        // Fixed endpoints are constants; album detail permits only its numeric ID route below.
-        require(path in API_PATHS || ALBUM_PATH_PATTERN.matches(path) && path.substringAfterLast('/').toLongOrNull() != null) {
+        // Dynamic detail routes accept only numeric provider IDs.
+        require(path in API_PATHS || DETAIL_PATH_PATTERN.matches(path) && path.substringAfterLast('/').toLongOrNull() != null) {
             "Unsupported NetEase account endpoint"
         }
         val origin = if (mode == Mode.Weapi) WEB else EAPI
@@ -1106,20 +1341,23 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .apply { cookieHeader.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
             .post(form.build())
             .build()
-        return awaitResponse(request, encrypted = mode == Mode.Eapi) { incoming ->
+        currentCoroutineContext().ensureActive()
+        account?.let(::ensureAccount)
+        return awaitResponse(request, encrypted = mode == Mode.Eapi, managementWrite = managementWrite) { incoming ->
             mergeResponseCookies(cookies, incoming, account)
         }
     }
 
     private suspend fun awaitResponse(
-        request: Request, encrypted: Boolean = false, receiveCookies: (List<StoredCookie>) -> Unit,
+        request: Request, encrypted: Boolean = false, managementWrite: Boolean = false,
+        receiveCookies: (List<StoredCookie>) -> Unit,
     ): JsonObject = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
+        val call = (if (managementWrite) managementWriteClient else client).newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (continuation.isActive) continuation.resumeWithException(
-                    ProviderLoginException(provider, "request", ProviderLoginFailure.Network),
+                    if (e is ProviderLoginException) e else ProviderLoginException(provider, "request", ProviderLoginFailure.Network),
                 )
             }
 
@@ -1359,7 +1597,13 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val ALBUM_SUBLIST_PATH = "/api/album/sublist"
         const val PLAYLIST_CREATE_PATH = "/api/playlist/create"
         const val PLAYLIST_ADD_PATH = "/api/playlist/manipulate/tracks"
-        val ALBUM_PATH_PATTERN = Regex("^/api/v1/album/[1-9][0-9]{0,18}$")
+        const val PLAYLIST_DELETE_PATH = "/api/playlist/remove"
+        const val PLAYLIST_RENAME_PATH = "/api/playlist/update/name"
+        const val PLAYLIST_PRIVACY_PATH = "/api/playlist/update/privacy"
+        const val PLAYLIST_SUBSCRIBE_PATH = "/api/playlist/subscribe"
+        const val PLAYLIST_UNSUBSCRIBE_PATH = "/api/playlist/unsubscribe"
+        const val SONG_LIKE_PATH = "/api/radio/like"
+        val DETAIL_PATH_PATTERN = Regex("^/api/v1/(album|artist)/[1-9][0-9]{0,18}$")
         const val LIBRARY_PAGE_SIZE = 100
         const val MAX_LIBRARY_PAGES = 1000
         const val MAX_LIBRARY_RESOURCES = 100000
@@ -1387,6 +1631,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
             USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
             PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH,
+            PLAYLIST_DELETE_PATH, PLAYLIST_RENAME_PATH, PLAYLIST_PRIVACY_PATH,
+            PLAYLIST_SUBSCRIBE_PATH, PLAYLIST_UNSUBSCRIBE_PATH, SONG_LIKE_PATH,
+            "/api/album/sub", "/api/album/unsub", "/api/artist/sub", "/api/artist/unsub",
         )
         val RSA_KEY = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.decode(
