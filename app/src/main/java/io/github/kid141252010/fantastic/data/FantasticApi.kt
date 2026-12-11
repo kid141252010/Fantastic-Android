@@ -35,6 +35,10 @@ class FantasticApi(private val prefs: Prefs) {
         .connectTimeout(10, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
+    private val serverLyricsClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false)
+            .readTimeout(client.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS).build()
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -64,6 +68,32 @@ class FantasticApi(private val prefs: Prefs) {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
         require(isValidAppleLyricsTag(language) && isValidAppleLyricsTag(script)) { BackendText.appleLyricsTagsInvalid }
         return lyricsLibrary("appleMusicId", id)
+    }
+
+    /** Fantastic returns raw TTML, not API-LB JSON; never send local Apple credentials. */
+    internal suspend fun serverAppleLyrics(id: String, options: AppleLyricsOptions): String? {
+        require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
+        require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
+            BackendText.appleLyricsTagsInvalid
+        }
+        val config = prefs.serverState.value
+        fun requireCurrent() {
+            if (prefs.serverState.value != config) throw IOException(BackendText.appleCacheSourceMismatch)
+        }
+        val base = SourceStatus.normalizeBaseUrl(config.baseUrl) ?: throw IOException(BackendText.serverInvalid)
+        val url = (base + "/lyrics/$id").toHttpUrl().newBuilder()
+            .addQueryParameter("language", options.language)
+            .addQueryParameter("script", options.script)
+            .build()
+        requireCurrent()
+        val payload = try {
+            serverLyricsClient.responseText(Request.Builder().url(url).header("Accept", "application/ttml+xml").build())
+        } catch (error: ProviderHttpException) {
+            requireCurrent()
+            if (error.statusCode == 404) return null else throw error
+        }
+        requireCurrent()
+        return payload.takeIf(String::isNotBlank)
     }
 
     internal suspend fun qqLyricsLibrary(mid: String): String? = lyricsLibrary("qqMusicId", mid)

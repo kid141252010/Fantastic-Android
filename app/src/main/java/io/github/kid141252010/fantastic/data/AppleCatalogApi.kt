@@ -422,7 +422,7 @@ class AppleCatalogApi internal constructor(
         return HttpBody(reply.code, reply.body, reply.retryAfter)
     }
 
-    /** Subscriber TTML from AMP, including the requested translation and pronunciation script. */
+    /** Original TTML uses the local account when present, otherwise the configured Fantastic server. */
     suspend fun songTtml(
         id: String,
         options: AppleLyricsOptions,
@@ -433,6 +433,7 @@ class AppleCatalogApi internal constructor(
         require(isValidAppleLyricsTag(options.language) && isValidAppleLyricsTag(options.script)) {
             BackendText.appleLyricsTagsInvalid
         }
+        if (expectedIdentity == null && originCacheKey() == null) return api.serverAppleLyrics(id, options)
         val source = captureSource(expectedIdentity)
         val url = requestUrl("${catalog(storefront)}/songs/${segment(id)}/syllable-lyrics", mapOf(
             "l[lyrics]" to options.language,
@@ -564,32 +565,19 @@ class AppleCatalogApi internal constructor(
         return entries
     }
 
-    /** Community TTML uses public AMLL without forwarding account credentials. */
-    internal suspend fun communitySongTtml(
-        id: String,
-        endpoint: CommunityLyricsEndpoint,
-        expectedIdentity: String? = endpoint.identity,
-    ): String? {
+    /** Public community TTML has no dependency on the Apple account or its transport. */
+    internal suspend fun communitySongTtml(id: String): String? {
         require(id.isNotEmpty() && id.all { it in '0'..'9' }) { BackendText.appleSongIdInvalid }
-        val source = captureSource(expectedIdentity = expectedIdentity)
-        if (source.identity != endpoint.identity) throw IOException(BackendText.appleCacheSourceMismatch)
-        val url = endpoint.url.newBuilder().addQueryParameter("appleMusicId", id).build()
+        val url = AMLL_LYRICS_ENDPOINT.newBuilder().addQueryParameter("appleMusicId", id).build()
         val response = fetch(url, lyricsClient)
-        ensureSource(source)
         if (response.code == 404 || response.code == 204) return null
-        if (response.code !in 200..299) throw IOException(BackendText.communityHttpFailed(endpoint.source, response.code))
+        if (response.code !in 200..299) throw ProviderHttpException(response.code)
         val body = try {
             json.parseToJsonElement(response.body) as? JsonObject
         } catch (error: SerializationException) {
-            throw IOException(BackendText.communityLyricsJsonInvalid(endpoint.source), error)
-        } ?: throw IOException(BackendText.communityLyricsNotObject(endpoint.source))
-        ensureSource(source)
+            throw IOException(BackendText.communityLyricsJsonInvalid("AMLL"), error)
+        } ?: throw IOException(BackendText.communityLyricsNotObject("AMLL"))
         return (body["data"] as? JsonObject)?.text("lyrics")?.takeIf { it.isNotBlank() }
-    }
-
-    internal fun communityLyricsEndpoint(expectedIdentity: String? = null): CommunityLyricsEndpoint {
-        val source = captureSource(expectedIdentity = expectedIdentity)
-        return CommunityLyricsEndpoint("AMLL", AMLL_LYRICS_ENDPOINT, source.identity)
     }
 
     private fun searchResult(response: AppleCatalogResponse): AppleSearchResult {
@@ -1042,8 +1030,6 @@ data class AppleStorefront(
     val supportedLanguageTags: List<String>,
     val defaultLanguageTag: String,
 )
-
-internal data class CommunityLyricsEndpoint(val source: String, val url: HttpUrl, val identity: String)
 
 data class AppleLyricsOptions(val language: String = "zh-Hans-CN", val script: String = "zh-Latn") {
     companion object {
