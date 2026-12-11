@@ -90,9 +90,16 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var instant = true
     private var snapScaleChanges = true
     private var hasPlaybackAnchor = false
-    private var seekFollowRequested = false
+    private var positionCorrectionRequested = false
     private var browsing = false
     private var touch = false
+    private var interactionActive = false
+    private val restoreFollow = Runnable {
+        if (touch || interactionActive || scrollState != SCROLL_STATE_IDLE || !isAttachedToWindow) return@Runnable
+        browsing = false
+        positionCorrectionRequested = true
+        updatePosition(force = true)
+    }
     private var generation = 0
     private val blurEffects = if (Build.VERSION.SDK_INT >= 31) LyricBlurEffects() else null
     private var blurEnabled = true
@@ -127,7 +134,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private val phraseScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var phraseJob: Job? = null
     private var playing = false
-    private var followOutput = false
     private val playbackClock = LyricPlaybackClock()
     private var currentTime = 0L
     private var lastDispatched = Long.MIN_VALUE
@@ -150,6 +156,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var animate = true
 
     var onSeek: (Long) -> Unit = {}
+    internal var playbackPosition: () -> Long = { 0L }
     internal var onUserScroll: (() -> Unit)? = null
     internal var onSheetDragBy: ((Float) -> Boolean)? = null
     internal var onSheetScrollEnd: ((Float, Float) -> Boolean)? = null
@@ -219,11 +226,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 cancelBlurRestore()
                 if (newState == SCROLL_STATE_DRAGGING) beginBlurBrowsing()
                 if (newState == SCROLL_STATE_DRAGGING) {
-                    browsing = true
-                    finishMoves()
+                    pauseFollowing()
                     isVerticalScrollBarEnabled = true
                     onUserScroll?.invoke()
                 }
+                scheduleFollowRestore()
                 scheduleBlurRestore()
                 invalidate()
                 updateScrollBarVisibility()
@@ -259,6 +266,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun setSong(value: LyricSong?) {
         generation++
         cancelBlurRestore()
+        removeCallbacks(restoreFollow)
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
         blurFocus.clear()
         blurTextIds.clear()
@@ -280,12 +288,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         candidateLyricIds.clear()
         lastPreparedCueBegin = Long.MIN_VALUE
         lastDispatched = Long.MIN_VALUE
-        playbackClock.reset()
-        followOutput = false
+        playbackClock.reset(spanStarts(value))
         instant = true
         snapScaleChanges = true
         hasPlaybackAnchor = false
-        seekFollowRequested = false
+        positionCorrectionRequested = false
         browsing = false
         touch = false
         nextGapId = 0
@@ -387,6 +394,25 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         invalidate()
     }
 
+    internal fun setInteractionActive(active: Boolean) {
+        if (interactionActive == active) return
+        interactionActive = active
+        if (active) pauseFollowing() else scheduleFollowRestore()
+    }
+
+    private fun pauseFollowing() {
+        removeCallbacks(restoreFollow)
+        browsing = true
+        finishMoves()
+    }
+
+    private fun scheduleFollowRestore() {
+        removeCallbacks(restoreFollow)
+        if (browsing && !touch && !interactionActive && scrollState == SCROLL_STATE_IDLE && isAttachedToWindow) {
+            postDelayed(restoreFollow, LyricMotion.followRestoreMs)
+        }
+    }
+
     private fun beginBlurBrowsing() {
         cancelBlurRestore()
         if (blurBrowsing) return
@@ -418,11 +444,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     /** Uses the playback clock; physical scroll position is independent while a finger/fling owns the list. */
-    fun sync(position: Long, playing: Boolean, discontinuity: Boolean, followOutput: Boolean) {
+    fun sync(position: Long, playing: Boolean, discontinuity: Boolean) {
         refreshAnimationScale()
         val now = SystemClock.uptimeMillis()
-        playbackClock.sync(position, playing, now, discontinuity, followOutput)
-        this.followOutput = followOutput
+        playbackClock.sync(position, playing, now, discontinuity)
+        positionCorrectionRequested = true
         this.playing = playing
         if (discontinuity || !hasPlaybackAnchor) {
             cancelBlurRestore()
@@ -438,7 +464,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             candidateLyricIds.clear()
             lastPreparedCueBegin = Long.MIN_VALUE
             lastDispatched = Long.MIN_VALUE
-            seekFollowRequested = true
+            positionCorrectionRequested = true
+            removeCallbacks(restoreFollow)
             browsing = false
             stopScroll()
             if (instant) finishMoves()
@@ -457,6 +484,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updatePosition(force = true)
         blurTargetsDirty = true
         scheduleBlurRestore()
+        scheduleFollowRestore()
         preparePhraseMatches()
         applyFontSnapshotIfSafe()
     }
@@ -481,6 +509,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     override fun onDetachedFromWindow() {
         phraseJob?.cancel()
         cancelBlurRestore()
+        removeCallbacks(restoreFollow)
+        interactionActive = false
         blurBrowsing = blurBrowsing || touch || scrollState != SCROLL_STATE_IDLE
         touch = false
         removeCallbacks(applyPendingFonts)
@@ -509,6 +539,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touch = true
+                pauseFollowing()
                 beginBlurBrowsing()
                 sheetTouchTracker?.recycle()
                 sheetTouchTracker = if (isNestedScrollingEnabled && onSheetDragBy != null) VelocityTracker.obtain() else null
@@ -566,6 +597,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         } else super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) tapTargetDown = false
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scheduleBlurRestore()
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scheduleFollowRestore()
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             if (pendingFontSnapshot != null) post(applyPendingFonts)
         }
@@ -603,8 +635,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun updatePosition(force: Boolean = false, now: Long = SystemClock.uptimeMillis()) {
-        currentTime = playbackClock.position(now, lastDispatched)
-        if (!force && currentTime == lastDispatched) return
+        currentTime = playbackClock.position(now, playbackPosition)
+        if (playbackClock.didSynchronize) positionCorrectionRequested = true
+        if (!force && !positionCorrectionRequested && currentTime == lastDispatched) return
         val value = song ?: return
         if (isComputingLayout) return
         lastDispatched = currentTime
@@ -751,21 +784,25 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
         }
         val targetIndex = if (targetId == NO_POSITION) NO_POSITION else displayed.indexOfFirst { it.id == targetId }
-        if (timed && (acceptedGroup || topologyReflow || targetIndex != selected || instant || seekFollowRequested)) {
-            val visibleActive = isActiveVisible()
+        if (timed && (acceptedGroup || topologyReflow || targetIndex != selected || instant || positionCorrectionRequested)) {
+            val selectionChanged = targetIndex != selected
             val snap = instant || (topologyReflow && !topologySnapshotCaptured)
             selected = targetIndex
             selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
             selectedDuration = if (targetIndex == NO_POSITION) 750L else duration
-            val targetVisible = targetIndex != NO_POSITION && isAdapterPositionVisible(targetIndex)
-            if (selected != NO_POSITION && !touch && scrollState == SCROLL_STATE_IDLE && (!browsing || targetVisible || snap)) {
-                browsing = false
-                moveTo(selected, snap, preserveCapturedPositions = topologySnapshotCaptured)
+            if (selected != NO_POSITION && !touch && !interactionActive && !browsing && scrollState == SCROLL_STATE_IDLE) {
+                val anchor = layout.findViewByPosition(selected)
+                val aligned = anchor != null && layout.getDecoratedTop(anchor) -
+                    (anchor.layoutParams as LayoutParams).topMargin == paddingTop
+                if (selectionChanged || acceptedGroup || topologyReflow || snap || !aligned) {
+                    moveTo(selected, snap, preserveCapturedPositions = topologySnapshotCaptured)
+                }
                 snapScaleChanges = snapScaleChanges || snap || !animate
-                seekFollowRequested = false
+                positionCorrectionRequested = false
             }
         }
         updateSweepRows()
+        positionCorrectionRequested = false
         instant = false
         updateScrollBarVisibility()
         if (force) invalidate()
@@ -1077,6 +1114,28 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun focusOffset() = (.08f * height).roundToInt().minus(dp(2f)).coerceAtLeast(0)
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
 
+    private fun spanStarts(song: LyricSong?): LongArray {
+        if (song == null || song.timing == "None") return longArrayOf()
+        val starts = HashSet<Long>()
+        fun addVoice(voice: LyricVoice) {
+            for (token in voice.tokens) {
+                starts.add(token.begin)
+                for (ruby in token.ruby) starts.add(ruby.begin)
+            }
+        }
+        for (line in song.lines) {
+            starts.add(line.begin)
+            val paragraphBegin = line.paragraphBegin
+            val paragraphEnd = line.paragraphEnd
+            if (paragraphBegin != null && paragraphEnd != null && paragraphEnd > paragraphBegin) {
+                starts.add(paragraphBegin)
+            }
+            addVoice(line.main)
+            addVoice(line.background)
+        }
+        return starts.toLongArray().apply { sort() }
+    }
+
     private fun makeRows(song: LyricSong?): List<Row> = buildList {
         if (song == null) return@buildList
         val cueBegins = LongArray(song.lines.size)
@@ -1178,7 +1237,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {
                         onSeek(row.begin)
-                        sync(row.begin, playing, true, followOutput)
+                        sync(row.begin, playing, true)
                     }
                 }
                 view.isClickable = timing != "None"
