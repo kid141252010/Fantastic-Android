@@ -53,9 +53,19 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
         var template: Template? = null
     }
     private data class Reply(val body: ByteArray, val maxAgeSeconds: Int?)
+    private class TemplateRequestFailure(code: Int) : IOException(BackendText.appleDecryptFailed(code))
     private val http = app.api.client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
-    private val templateHttp = http.newBuilder().retryOnConnectionFailure(false).build()
+    private val templateHttp = http.newBuilder().retryOnConnectionFailure(false)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            // Stop OkHttp's HTTP follow-ups (including 503 Retry-After: 0) from exceeding our cap.
+            if (!response.isSuccessful) {
+                response.close()
+                throw TemplateRequestFailure(response.code)
+            }
+            response
+        }.build()
     private val templates = LinkedHashMap<TemplateKey, Template>(8, 0.75f, true)
     private val flights = mutableMapOf<TemplateKey, TemplateFlight>()
     private val retiredHandles = ArrayDeque<Long>()
@@ -384,7 +394,8 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(IOException(BackendText.wrapperRequestFailed))
+                    if (continuation.isActive) continuation.resumeWithException(
+                        if (error is TemplateRequestFailure) error else IOException(BackendText.wrapperRequestFailed))
                 }
                 override fun onResponse(call: Call, response: Response) {
                     try {
