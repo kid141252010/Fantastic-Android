@@ -104,6 +104,7 @@ class FantasticApp : Application() {
             context = this,
             library = library,
             onlineLibraryStore = onlineLibraryStore,
+            syncCoordinator = librarySyncCoordinator,
             isCurrentAccount = { expected -> onlineLibraryAdapter(expected.source).currentAccount() == expected },
             currentBlocks = { onlineLibraryStore.account(it)?.writeBlocks().orEmpty() },
         )

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
 
 /** Account-bound Apple library reads and explicit writes; HTTP acceptance alone is not confirmation. */
 internal class AppleOnlineLibraryAdapter(
@@ -21,6 +22,8 @@ internal class AppleOnlineLibraryAdapter(
     private val runtime: AppleRuntimeClient,
 ) : ProviderOnlineLibraryAdapter {
     override val source: Source = Source.Apple
+    override val supportsPlaylistTrackRemoval: Boolean = true
+    override val supportsPrivatePlaylistCreation: Boolean = true
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun currentAccount(): OnlineAccountKey? {
@@ -52,13 +55,15 @@ internal class AppleOnlineLibraryAdapter(
         val url = AppleCatalogRequests.requestUrl(path, params)
         val reply = http.request(url, body = body, method = if (post) "POST" else "GET")
         check(currentAccount() == account) { "apple_library_account_changed" }
-        if (reply.code !in 200..299) throw IOException("Apple library HTTP ${reply.code}")
+        if (reply.code !in 200..299) throw OnlineLibraryException(OnlineLibraryStage.Read,
+            OnlineLibraryFailureReason.Http, reply.code.toLong())
         if (reply.body.isBlank()) {
             if (!post) throw IOException("apple_library_response_empty")
             return AppleCatalogResponse()
         }
         val root = json.parseToJsonElement(reply.body) as? JsonObject ?: throw IOException("apple_library_response_invalid")
-        if ((root["errors"] as? JsonArray)?.isNotEmpty() == true) throw IOException("apple_library_request_rejected")
+        if ((root["errors"] as? JsonArray)?.isNotEmpty() == true) throw OnlineLibraryException(
+            OnlineLibraryStage.Read, OnlineLibraryFailureReason.Business, appleCatalogErrorCode(reply.body).toLong())
         if (!post && root["data"] !is JsonArray) throw IOException("apple_library_response_incomplete")
         return json.decodeFromJsonElement<AppleCatalogResponse>(root)
     }
@@ -155,14 +160,19 @@ internal class AppleOnlineLibraryAdapter(
         }
     }
 
-    override suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource = bound(account) { http ->
+    override suspend fun createPlaylist(account: OnlineAccountKey, name: String, isPrivate: Boolean): OnlineLibraryResource = bound(account) { http ->
         validatePlaylistName(name)
-        val response = request(http, account, "/v1/me/library/playlists", body = buildJsonObject {
-            put("attributes", buildJsonObject { put("name", name.trim()) })
-        }.toString(), post = true)
-        val created = response.data.singleOrNull()?.takeIf { it.type == "library-playlists" }
+        val response = managementRequest(http, account, "/v1/me/library/playlists", method = "POST", body = buildJsonObject {
+            put("attributes", buildJsonObject { put("name", name.trim()); put("isPublic", !isPrivate) })
+        }.toString(), params = if (isPrivate) emptyMap() else mapOf("with" to "shared"))
+        val created = response?.data?.singleOrNull()?.takeIf { it.type == "library-playlists" }
             ?: throw IOException("apple_library_playlist_not_confirmed")
-        created.toOnlineResource(true) ?: throw IOException("apple_library_playlist_invalid")
+        val confirmed = inspect(http, account, OnlineResourceKind.Playlist, created.id)
+            ?: throw IOException("apple_library_playlist_not_confirmed")
+        if (confirmed.resource.title != name.trim() || confirmed.isPrivate != isPrivate) {
+            throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+        }
+        confirmed.resource
     }
 
     override suspend fun addTracks(
@@ -217,10 +227,213 @@ internal class AppleOnlineLibraryAdapter(
             .mapNotNull { it.catalogId() }.toSet()
     }
 
+    override suspend fun inspectResource(account: OnlineAccountKey, kind: OnlineResourceKind, id: String): OnlineLibraryManagementState? =
+        bound(account) { http -> inspect(http, account, kind, id) }
+
+    override suspend fun mutateResource(account: OnlineAccountKey, kind: OnlineResourceKind, id: String,
+        mutation: OnlineLibraryMutation) = bound(account) { http ->
+        val before = inspect(http, account, kind, id)
+            ?: throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.TargetRejected)
+        val resource = before.resource
+        val entityPath = "/v1/me/library/${kind.appleType()}/${safeId(resource.remoteId)}"
+        fun requireCapability(allowed: Boolean) {
+            if (!allowed) throw OnlineLibraryException(OnlineLibraryStage.WritePreflight, OnlineLibraryFailureReason.TargetRejected)
+        }
+        when (mutation.action) {
+            OnlineLibraryAction.Delete -> {
+                requireCapability(before.canDelete && resource.libraryMember)
+                managementRequest(http, account, entityPath, method = "DELETE")
+                if (managementRequest(http, account, entityPath, allowMissing = true)?.data?.isNotEmpty() == true) {
+                    throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+                }
+            }
+            OnlineLibraryAction.Rename, OnlineLibraryAction.MakePrivate, OnlineLibraryAction.MakePublic -> {
+                val rename = mutation.action == OnlineLibraryAction.Rename
+                requireCapability(if (rename) before.canRename else before.canSetPrivacy)
+                if (rename) validatePlaylistName(mutation.name)
+                val public = when (mutation.action) {
+                    OnlineLibraryAction.MakePrivate -> false
+                    OnlineLibraryAction.MakePublic -> true
+                    else -> null
+                }
+                managementRequest(http, account, entityPath, method = "PATCH", body = buildJsonObject {
+                    put("attributes", buildJsonObject {
+                        if (rename) put("name", mutation.name.trim()) else put("isPublic", public!!)
+                    })
+                }.toString(), params = if (public == true) mapOf("with" to "shared", "platform" to "web")
+                    else mapOf("platform" to "web"))
+                val after = inspect(http, account, kind, resource.remoteId)
+                if (after == null || (if (rename) after.resource.title != mutation.name.trim() else after.isPrivate != !public!!)) {
+                    throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+                }
+            }
+            OnlineLibraryAction.Favorite, OnlineLibraryAction.Unfavorite -> {
+                requireCapability(before.canSetFavorite)
+                val favorite = mutation.action == OnlineLibraryAction.Favorite
+                managementRequest(http, account, "/v1/me/favorites", method = if (favorite) "POST" else "DELETE",
+                    params = mapOf("ids[${resource.providerType}]" to safeId(resource.remoteId), "platform" to "web"))
+                val after = inspect(http, account, kind, resource.remoteId)
+                if (after == null || !after.canSetFavorite || after.resource.favorite != favorite) {
+                    throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+                }
+            }
+            OnlineLibraryAction.AddToLibrary -> {
+                requireCapability(before.canAddToLibrary)
+                val catalogId = resource.catalogId!!
+                managementRequest(http, account, "/v1/me/library", method = "POST",
+                    params = mapOf("ids[${kind.appleType()}]" to safeId(catalogId)))
+                if (inspect(http, account, kind, catalogId)?.resource?.libraryMember != true) {
+                    throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+                }
+            }
+            OnlineLibraryAction.RemoveTracks -> {
+                requireCapability(before.canRemoveTracks)
+                require(mutation.tracks.isNotEmpty() && mutation.tracks.size <= 100_000 && mutation.tracks.all {
+                    it.source == source && validCatalogId(source, "song", it.id) &&
+                        (it.providerAccountId == null || it.providerAccountId == account.accountId)
+                })
+                val ids = mutation.tracks.mapTo(HashSet()) { it.id }
+                val path = "$entityPath/tracks"
+                val members = managementTracks(http, account, path)
+                val libraryIds = members.filter { it.catalogId() in ids }.map {
+                    if (it.type != "library-songs") throw OnlineLibraryException(
+                        OnlineLibraryStage.ResolveTracks, OnlineLibraryFailureReason.Incomplete)
+                    safeId(it.id)
+                }.distinct()
+                // The provider's mode=all removes every matching occurrence of these real library IDs.
+                for (libraryId in libraryIds) managementRequest(http, account, path, method = "DELETE",
+                    params = mapOf("ids[library-songs]" to libraryId, "mode" to "all"))
+                val removedIds = libraryIds.toHashSet()
+                if (managementTracks(http, account, path).any { it.id in removedIds || it.catalogId() in ids }) {
+                    throw OnlineLibraryException(OnlineLibraryStage.VerifyTracks, OnlineLibraryFailureReason.Incomplete)
+                }
+            }
+        }
+    }
+
+    private suspend fun inspect(http: AppleDeviceHttp, account: OnlineAccountKey, kind: OnlineResourceKind,
+        id: String): OnlineLibraryManagementState? {
+        safeId(id)
+        val type = kind.appleType()
+        val country = api.accountSearchStorefront()
+        check(currentAccount() == account) { "apple_library_account_changed" }
+        val catalogInput = validCatalogId(source, kind.name.lowercase(), id)
+        val path = if (catalogInput) "/v1/catalog/$country/$type/$id" else "/v1/me/library/$type/$id"
+        var raw = managementRequest(http, account, path, params = if (catalogInput)
+            mapOf("relate" to "library", "extend" to "inFavorites", "fields[$type]" to
+                "name,artistName,albumName,artwork,durationInMillis,playParams,inLibrary,personalRating")
+            else mapOf("include" to "catalog", "extend" to "inFavorites"), allowMissing = true)?.data?.singleOrNull()
+            ?: return null
+        if (raw.id != id || raw.type != (if (catalogInput) type else "library-$type")) {
+            throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Malformed)
+        }
+        val catalogFavorite = raw.favoriteStatus()
+        if (catalogInput) {
+            val library = raw.relationships["library"]?.data?.singleOrNull()
+            if (library != null) {
+                if (library.type != "library-$type") throw OnlineLibraryException(
+                    OnlineLibraryStage.Read, OnlineLibraryFailureReason.Malformed)
+                raw = managementRequest(http, account, "/v1/me/library/$type/${safeId(library.id)}",
+                    mapOf("include" to "catalog", "extend" to "inFavorites"))?.data?.singleOrNull()
+                    ?.takeIf { it.id == library.id && it.type == library.type }
+                    ?: throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
+            } else if (raw.attributes.booleanValue("inLibrary")) {
+                throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
+            }
+        }
+        val inLibrary = raw.type == "library-$type"
+        var favorite = raw.favoriteStatus() ?: catalogFavorite
+        if (favorite == null) {
+            // The Web client's fresh library-state request explicitly asks for personalRating.
+            favorite = managementRequest(http, account, if (inLibrary) "/v1/me/library/$type/${safeId(raw.id)}" else path,
+                mapOf("fields[${raw.type}]" to "personalRating", "extend" to "inFavorites"))?.data?.singleOrNull()
+                ?.takeIf { it.id == raw.id && it.type == raw.type }?.favoriteStatus()
+        }
+        val value = raw.toOnlineResource(inLibrary)?.copy(country = country, favorite = favorite ?: false) ?: return null
+        val playlist = kind == OnlineResourceKind.Playlist && inLibrary
+        val editable = playlist && raw.attributes.booleanValue("canEdit")
+        val isPrivate = if (playlist) raw.attributes.optionalBoolean("isPublic")?.not() else null
+        return OnlineLibraryManagementState(value,
+            canDelete = inLibrary && when (kind) {
+                OnlineResourceKind.Song, OnlineResourceKind.Album -> true
+                OnlineResourceKind.Playlist -> raw.attributes.booleanValue("canDelete")
+                OnlineResourceKind.Artist -> false
+            },
+            canRename = editable,
+            canSetPrivacy = editable && isPrivate != null,
+            isPrivate = isPrivate,
+            canRemoveTracks = editable,
+            canSetFavorite = favorite != null,
+            canAddToLibrary = !inLibrary && kind != OnlineResourceKind.Artist && value.catalogId != null)
+    }
+
+    private suspend fun managementRequest(http: AppleDeviceHttp, account: OnlineAccountKey, path: String,
+        params: Map<String, String> = emptyMap(), method: String = "GET", body: String? = null,
+        allowMissing: Boolean = false): AppleCatalogResponse? {
+        check(currentAccount() == account) { "apple_library_account_changed" }
+        val url = HttpUrl.Builder().scheme("https").host("amp-api.music.apple.com").encodedPath(path)
+            .apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
+        val reply = http.request(url, body = body, method = method, libraryManagement = true)
+        check(currentAccount() == account) { "apple_library_account_changed" }
+        if (allowMissing && reply.code == 404) return null
+        if (reply.code !in 200..299) throw OnlineLibraryException(OnlineLibraryStage.Read,
+            OnlineLibraryFailureReason.Http, reply.code.toLong())
+        if (reply.body.isBlank()) {
+            if (method == "GET") throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
+            return AppleCatalogResponse()
+        }
+        val root = json.parseToJsonElement(reply.body) as? JsonObject
+            ?: throw OnlineLibraryException(OnlineLibraryStage.Read, OnlineLibraryFailureReason.Malformed)
+        if ((root["errors"] as? JsonArray)?.isNotEmpty() == true) throw OnlineLibraryException(
+            OnlineLibraryStage.Read, OnlineLibraryFailureReason.Business, appleCatalogErrorCode(reply.body).toLong())
+        if (method == "GET" && root["data"] !is JsonArray) throw OnlineLibraryException(
+            OnlineLibraryStage.Read, OnlineLibraryFailureReason.Incomplete)
+        return json.decodeFromJsonElement<AppleCatalogResponse>(root)
+    }
+
+    private suspend fun managementTracks(http: AppleDeviceHttp, account: OnlineAccountKey, path: String): List<AppleCatalogResource> {
+        val result = ArrayList<AppleCatalogResource>()
+        val seen = HashSet<String>()
+        var offset: String? = null
+        do {
+            val response = managementRequest(http, account, path, mapOf("include" to "catalog") +
+                (offset?.let { mapOf("offset" to it) } ?: emptyMap()))!!
+            result.addAll(response.data)
+            if (result.size > 100_000 || seen.size > 5_000) throw IOException("apple_library_size_limit")
+            offset = response.next?.takeIf(String::isNotBlank)?.let { next ->
+                val nextUrl = HttpUrl.Builder().scheme("https").host("amp-api.music.apple.com").build().resolve(next)
+                    ?: throw IOException("apple_library_page_invalid")
+                if (nextUrl.scheme != "https" || nextUrl.host != "amp-api.music.apple.com" || nextUrl.port != 443 ||
+                    nextUrl.encodedPath != path || nextUrl.username.isNotEmpty() || nextUrl.password.isNotEmpty()) {
+                    throw IOException("apple_library_page_invalid")
+                }
+                nextUrl.queryParameter("offset")?.takeIf { it.toLongOrNull()?.let { n -> n >= 0 } == true && seen.add(it) }
+                    ?: throw IOException("apple_library_page_invalid")
+            }
+        } while (offset != null)
+        return result
+    }
+
     private fun safeId(id: String): String {
         require(id.isNotEmpty() && id.length <= 256 && id.all { it.isLetterOrDigit() && it.code < 128 || it in ".-_" })
         return id
     }
+}
+
+private fun OnlineResourceKind.appleType(): String = when (this) {
+    OnlineResourceKind.Song -> "songs"
+    OnlineResourceKind.Album -> "albums"
+    OnlineResourceKind.Artist -> "artists"
+    OnlineResourceKind.Playlist -> "playlists"
+}
+
+private fun JsonObject.optionalBoolean(name: String): Boolean? =
+    (this[name] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+
+private fun AppleCatalogResource.favoriteStatus(): Boolean? {
+    attributes.optionalBoolean("inFavorites")?.let { return it }
+    (attributes["personalRating"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.let { return it == 1 }
+    return relationships["catalog"]?.data?.firstOrNull()?.favoriteStatus()
 }
 
 private fun AppleCatalogResource.catalogId(): String? = when (type) {

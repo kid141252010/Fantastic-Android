@@ -64,6 +64,8 @@ import io.github.kid141252010.fantastic.data.MusicLibrary
 import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
+import io.github.kid141252010.fantastic.data.OnlineResourceKind
+import io.github.kid141252010.fantastic.data.OnlineLibraryAction
 import io.github.kid141252010.fantastic.data.libraryAlbumForSave
 import io.github.kid141252010.fantastic.data.librarySongHit
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
@@ -99,6 +101,8 @@ internal fun MediaActionContent(
     saveParentAlbum: (suspend () -> Unit)? = null,
     onOpenRelated: ((CatalogHit) -> Unit)? = null,
     downloadRecord: OfflineDownload? = null,
+    onlinePlaylistId: String? = null,
+    onOnlineChanged: (OnlineLibraryAction) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -288,13 +292,23 @@ internal fun MediaActionContent(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.secondary)
     }
     if (account != null) {
-        when {
-            hit.kind == "song" -> {
-                val cloudTrack = hit.track ?: tracks.firstOrNull { it.source == hit.source && it.id == hit.id }
-                    ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
-                OnlineLibrarySongActions(app, account, listOf(cloudTrack))
-            }
-            hit.kind in setOf("album", "playlist") && playable -> OnlineLibrarySongActions(app, account, tracks, resolveTracks)
+        val resourceKind = when (hit.kind) {
+            "song" -> OnlineResourceKind.Song
+            "album" -> OnlineResourceKind.Album
+            "artist" -> OnlineResourceKind.Artist
+            "playlist" -> OnlineResourceKind.Playlist
+            else -> null
+        }
+        val cloudTracks = if (hit.kind == "song") listOf(hit.track ?: tracks.firstOrNull {
+            it.source == hit.source && it.id == hit.id
+        } ?: Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)) else tracks
+        if (resourceKind != null) androidx.compose.runtime.key(account, hit.kind, hit.id) {
+            OnlineLibraryResourceActions(app, account, resourceKind, hit.id, cloudTracks, resolveTracks, onChanged = onOnlineChanged)
+            if (onlinePlaylistId != null && hit.kind == "song") OnlineLibraryResourceActions(
+                app, account, OnlineResourceKind.Playlist, onlinePlaylistId, cloudTracks, trackRemovalOnly = true, onChanged = onOnlineChanged)
+        }
+        if (hit.kind == "song" || hit.kind in setOf("album", "playlist") && playable) {
+            OnlineLibrarySongActions(app, account, cloudTracks, resolveTracks, playlistOnly = true)
         }
     }
     if (localActions && media) {

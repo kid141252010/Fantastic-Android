@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_manage_loading">正在讀取線上狀態和可用操作…</string>
+    <string name="online_manage_working">正在修改平台內容並重新讀取核對…</string>
+    <string name="online_manage_provider_account">%1$s · 帳戶 %2$s</string>
+    <string name="online_manage_favorite">在 %1$s 中喜愛／收藏</string>
+    <string name="online_manage_unfavorite">取消 %1$s 中的喜愛／收藏</string>
+    <string name="online_manage_rename">重新命名線上播放清單</string>
+    <string name="online_manage_make_private">設為私人播放清單</string>
+    <string name="online_manage_make_public">設為公開播放清單</string>
+    <string name="online_manage_private_playlist">建立為私人播放清單</string>
+    <string name="online_manage_delete_playlist">刪除線上播放清單</string>
+    <string name="online_manage_delete_library">從線上資料庫刪除</string>
+    <string name="online_manage_remove_tracks">從線上播放清單移除歌曲</string>
+    <string name="online_manage_remove_from_named_playlist">從「%1$s」移除</string>
+    <string name="online_manage_remove_choose_playlist">從指定線上播放清單移除…</string>
+    <string name="online_manage_confirm_target">平台：%1$s\n帳戶：%2$s\n目標：%3$s</string>
+    <string name="online_manage_remove_tracks_confirm">從此線上播放清單移除本次 %1$d 首歌曲的全部相符項目（包括重複項目）。不會刪除其他播放清單或下載中的歌曲。</string>
+    <string name="online_manage_delete_playlist_confirm">將刪除此平台帳戶中的播放清單，而非只隱藏本機鏡像。此操作可能無法還原，不會刪除已下載檔案。</string>
+    <string name="online_manage_change_confirm">此操作會修改上述平台帳戶中的內容，而非只修改本機鏡像。只有重新讀取核對後才顯示確認結果。</string>
+    <string name="online_manage_confirmed">平台已重新讀取並確認本次修改。</string>
+    <string name="online_manage_refresh_failed">平台修改已確認，但鏡像重新整理失敗，原鏡像保留。可稍後手動重新整理。診斷：%1$s</string>
+    <string name="online_manage_not_confirmed">本次修改尚未確認。請先以唯讀方式重新核對；要求可能已生效，不會自動重送。</string>
+    <string name="online_manage_create_confirm">確認後在此平台建立播放清單。私人選項只在介面支援時提供；公開播放清單可能讓其他使用者看見。</string>
+    <string name="online_manage_created">已重新讀取並確認建立播放清單「%1$s」。</string>
+    <string name="online_manage_create_not_confirmed">建立結果尚未確認，可能已經建立。請關閉對話框後重新整理平台播放清單，不要重複建立。</string>
+</resources>

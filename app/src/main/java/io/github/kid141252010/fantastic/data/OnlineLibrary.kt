@@ -245,13 +245,13 @@ internal data class OnlineLibraryReadResult(
     val snapshotHash: String? = null,
 )
 
-internal interface ProviderOnlineLibraryAdapter {
+internal interface ProviderOnlineLibraryAdapter : OnlineLibraryManager {
     val source: Source
     fun currentAccount(): OnlineAccountKey?
     suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult
     suspend fun writablePlaylists(account: OnlineAccountKey): List<OnlineLibraryResource>
     fun validatePlaylistName(name: String)
-    suspend fun createPlaylist(account: OnlineAccountKey, name: String): OnlineLibraryResource
+    suspend fun createPlaylist(account: OnlineAccountKey, name: String, isPrivate: Boolean = false): OnlineLibraryResource
     suspend fun addTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
     /** Reads the complete target under this account; never creates a target or adds missing tracks. */
     suspend fun verifyTracks(account: OnlineAccountKey, target: OnlineWriteTarget, tracks: List<Track>): OnlineWriteReceipt
@@ -511,6 +511,76 @@ internal data class OnlineLibraryProjection(
 /** Serializes each platform while rejecting account and policy changes at the commit boundary. */
 internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
     private val locks = Source.entries.associateWith { Mutex() }
+
+    /** Shares the refresh lock so a pre-write read can never overwrite the post-write mirror. */
+    suspend fun manage(
+        adapter: ProviderOnlineLibraryAdapter,
+        account: OnlineAccountKey,
+        kind: OnlineResourceKind,
+        id: String,
+        mutation: OnlineLibraryMutation,
+    ): OnlineLibraryMutationResult = withContext(Dispatchers.IO) { locks.getValue(adapter.source).withLock {
+        fun requireAccount() {
+            if (adapter.source != account.source || adapter.currentAccount() != account) {
+                throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+            }
+        }
+        requireAccount()
+        adapter.mutateResource(account, kind, id, mutation)
+        requireAccount()
+        refreshAfterWrite(adapter, account)
+    } }
+
+    suspend fun createPlaylist(
+        adapter: ProviderOnlineLibraryAdapter,
+        account: OnlineAccountKey,
+        name: String,
+        isPrivate: Boolean,
+    ): OnlinePlaylistCreationResult = withContext(Dispatchers.IO) { locks.getValue(adapter.source).withLock {
+        if (adapter.source != account.source || adapter.currentAccount() != account) {
+            throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+        }
+        val playlist = adapter.createPlaylist(account, name, isPrivate)
+        val refresh = refreshAfterWrite(adapter, account)
+        OnlinePlaylistCreationResult(playlist, refresh.refreshDiagnostic)
+    } }
+
+    private suspend fun refreshAfterWrite(
+        adapter: ProviderOnlineLibraryAdapter,
+        account: OnlineAccountKey,
+    ): OnlineLibraryMutationResult {
+        fun requireAccount() {
+            if (adapter.currentAccount() != account) throw OnlineLibraryException(
+                OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
+        }
+        requireAccount()
+        return try {
+            val disk = store.loadedSnapshot()
+            val previous = disk.accounts.firstOrNull { it.account.sameAccount(account) }
+            if (previous == null || !previous.policy.enabled) return OnlineLibraryMutationResult()
+            requireAccount()
+            if (previous.account != account) store.activate(account, previous.policy.copy(account = account))
+            val stored = store.account(account) ?: throw OnlineLibraryException(
+                OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
+            val result = adapter.read(stored.policy)
+            requireAccount()
+            if (!result.complete) throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
+            if (store.account(account)?.policy != stored.policy) {
+                OnlineLibraryMutationResult(OnlineLibraryException(
+                    OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired).diagnostic)
+            } else {
+                store.replaceComplete(stored.policy, result)
+                OnlineLibraryMutationResult()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            requireAccount()
+            val diagnostic = onlineLibraryDiagnostic(error, OnlineLibraryStage.Refresh)
+            store.markFailed(account, OnlineSyncStatus.Failed, diagnostic)
+            OnlineLibraryMutationResult(diagnostic)
+        }
+    }
 
     suspend fun sync(adapter: ProviderOnlineLibraryAdapter, policy: OnlineSyncPolicy): OnlineSyncRunResult =
         withContext(Dispatchers.IO) { locks.getValue(adapter.source).withLock {

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_manage_loading">正在读取在线状态和可用操作…</string>
+    <string name="online_manage_working">正在修改平台内容并回读核对…</string>
+    <string name="online_manage_provider_account">%1$s · 账号 %2$s</string>
+    <string name="online_manage_favorite">在 %1$s 中喜欢／收藏</string>
+    <string name="online_manage_unfavorite">取消 %1$s 中的喜欢／收藏</string>
+    <string name="online_manage_rename">重命名在线歌单</string>
+    <string name="online_manage_make_private">设为隐私歌单</string>
+    <string name="online_manage_make_public">设为公开歌单</string>
+    <string name="online_manage_private_playlist">创建为隐私歌单</string>
+    <string name="online_manage_delete_playlist">删除在线歌单</string>
+    <string name="online_manage_delete_library">从在线资料库删除</string>
+    <string name="online_manage_remove_tracks">从在线歌单移除歌曲</string>
+    <string name="online_manage_remove_from_named_playlist">从“%1$s”移除</string>
+    <string name="online_manage_remove_choose_playlist">从指定在线歌单移除…</string>
+    <string name="online_manage_confirm_target">平台：%1$s\n账号：%2$s\n目标：%3$s</string>
+    <string name="online_manage_remove_tracks_confirm">从此在线歌单移除本次 %1$d 首歌曲的全部匹配项（包括重复项）。不会删除其他歌单或下载中的歌曲。</string>
+    <string name="online_manage_delete_playlist_confirm">将删除这个平台账号中的歌单，不是仅隐藏本机镜像。此操作可能无法撤销，不删除已下载文件。</string>
+    <string name="online_manage_change_confirm">此操作会修改上述平台账号中的内容，不是仅修改本机镜像。只有回读核对后才显示确认结果。</string>
+    <string name="online_manage_confirmed">平台已回读确认本次修改。</string>
+    <string name="online_manage_refresh_failed">平台修改已确认，但镜像刷新失败，原镜像保留。可稍后手动刷新。诊断：%1$s</string>
+    <string name="online_manage_not_confirmed">本次修改尚未确认。请先只读重新核对；请求可能已生效，不会自动重发。</string>
+    <string name="online_manage_create_confirm">确认后在此平台创建歌单。隐私选项仅在接口支持时提供；公开歌单可能对其他用户可见。</string>
+    <string name="online_manage_created">已回读确认创建歌单“%1$s”。</string>
+    <string name="online_manage_create_not_confirmed">创建结果尚未确认，可能已经创建。请关闭弹窗后刷新平台歌单，不要重复创建。</string>
+</resources>

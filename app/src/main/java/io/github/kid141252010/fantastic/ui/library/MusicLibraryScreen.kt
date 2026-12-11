@@ -175,6 +175,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
     var deletingPlaylist by remember { mutableStateOf(false) }
     var collectionRemoval by remember { mutableStateOf<CollectionDownloadRemoval?>(null) }
     var menuEntry by remember { mutableStateOf<LibraryEntry?>(null) }
+    var menuPlaylistId by remember { mutableStateOf<String?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
     var onlinePage by rememberSaveable { mutableStateOf("") }
@@ -196,6 +197,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             deletingFolder = false
             deletingPlaylist = false
             menuEntry = null
+            menuPlaylistId = null
             collectionRemoval = null
             message = ""
             query = ""
@@ -313,7 +315,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             deletingFolder -> deletingFolder = false
             deletingPlaylist -> deletingPlaylist = false
             dialog.isNotEmpty() -> { dialog = ""; nameInput = "" }
-            else -> menuEntry = null
+            else -> { menuEntry = null; menuPlaylistId = null }
         }
     }
     BackHandler(enabled = backEnabled && sheetOpen, onBack = ::dismissSheet)
@@ -401,14 +403,14 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                     else -> Unit
                 }
             })
-        if ((isHome || playlistBrowser) && localSources.isNotEmpty()) {
-            IconButton(onClick = { dialog = "playlist" }, enabled = !snapshot.loading) {
+        if (isHome || playlistBrowser) {
+            IconButton(onClick = { dialog = "playlist-target" }, enabled = !snapshot.loading) {
                 Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.library_action_create_playlist))
             }
         }
         if (selectedPlaylist != null || favoriteSongs) {
             IconButton(onClick = { overflowOpen = true },
-                enabled = !snapshot.loading && (selectedPlaylist?.isOnline == false || collectionTracks.isNotEmpty())) {
+                enabled = !snapshot.loading && (selectedPlaylist != null || collectionTracks.isNotEmpty())) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
             }
         } else if (isHome || playlistBrowser) Box {
@@ -544,7 +546,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
                                     onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(asTrack(entry.hit)), insertion) },
                                     onClick = { playLibraryHit(app, entry, matchedItems) },
-                                    onOptions = { menuEntry = entry },
+                                    onOptions = { menuPlaylistId = null; menuEntry = entry },
                                 )
                             }
                         } else if (selectedPlaylist != null) {
@@ -577,6 +579,10 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     onUp = { selectedPlaylist.tracks.getOrNull(index - 1)?.let { app.library.movePlaylistTrack(selectedPlaylist.id, track.uid, it.uid) } },
                                     onDown = { selectedPlaylist.tracks.getOrNull(index + 1)?.let { app.library.movePlaylistTrack(selectedPlaylist.id, track.uid, it.uid) } },
                                     onRemove = { app.library.removeFromPlaylist(selectedPlaylist.id, track.uid) },
+                                    onOptions = if (selectedPlaylist.isOnline) ({
+                                        menuPlaylistId = selectedPlaylist.remoteId
+                                        menuEntry = LibraryEntry(track.hit, track.addedAt)
+                                    }) else null,
                                 )
                             }
                             }
@@ -598,7 +604,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                                     queueSwipeActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection),
                                     onQueueSwipe = { insertion -> app.player.insertQueueItems(listOf(asTrack(entry.hit)), insertion) },
                                     onClick = { playLibraryHit(app, entry, visibleItems) },
-                                    onOptions = { menuEntry = entry },
+                                    onOptions = { menuPlaylistId = null; menuEntry = entry },
                                 )
                             }
                         } else {
@@ -715,6 +721,8 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(stringResource(R.string.library_delete)) }
             },
         )
+        dialog == "playlist-target" -> LibraryPlaylistCreationDialog(app,
+            onLocal = { dialog = "playlist" }, onDismiss = ::dismissSheet)
         dialog == "playlist" || dialog == "folder" || dialog == "rename-playlist" || dialog == "rename-folder" -> {
             val renaming = dialog.startsWith("rename-")
             val makingPlaylist = dialog == "playlist"
@@ -774,6 +782,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
             }
             GlassSheet(entry.hit.title, onDismissRequest = ::dismissSheet, showHeader = false) {
                 MediaActionContent(entry.hit, app.library, songs,
+                    onlinePlaylistId = menuPlaylistId,
                     onPlay = if (songs.isNotEmpty()) ({ app.player.playQueue(songs, 0); dismissSheet() }) else null,
                     onView = { dismissSheet(); openLibraryHit(entry.hit) },
                     onOpenRelated = if (entry.hit.kind == "song") ({ related ->
@@ -1029,13 +1038,14 @@ private fun PlaylistTrackRow(
     onUp: () -> Unit,
     onDown: () -> Unit,
     onRemove: () -> Unit,
+    onOptions: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val trailing: @Composable () -> Unit = {
         Box {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (track.hit.kind == "song") DownloadStatusMark(downloadStatus)
-                AmSongMoreButton(onClick = { menuOpen = true })
+                AmSongMoreButton(onClick = { if (onOptions != null) onOptions() else menuOpen = true })
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.library_row_view_details)) }, onClick = { menuOpen = false; onOpen() })

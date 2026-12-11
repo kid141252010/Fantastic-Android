@@ -27,6 +27,8 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.SheetAction
 import io.github.kid141252010.fantastic.ui.OnlineLibrarySongActions
+import io.github.kid141252010.fantastic.ui.OnlineLibraryResourceActions
+import io.github.kid141252010.fantastic.data.OnlineResourceKind
 import io.github.kid141252010.fantastic.ui.rememberLocalLibrarySources
 import io.github.kid141252010.fantastic.ui.SheetDivider
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
@@ -70,6 +72,13 @@ internal fun LibraryPlaylistActions(
         }
         return
     }
+    if (playlist?.isOnline == true) {
+        val source = playlist.source!!
+        val account = app.onlineLibraryAdapter(source).currentAccount()?.takeIf { it.accountId == playlist.accountId }
+        if (account != null) key(account, playlist.remoteId) {
+            OnlineLibraryResourceActions(app, account, OnlineResourceKind.Playlist, playlist.remoteId!!)
+        }
+    }
     if (editable) {
         SheetAction(AppText.get(R.string.library_menu_rename), Icons.Outlined.Edit, onClick = onRename)
         SheetAction(AppText.get(R.string.library_menu_move_to_folder), Icons.Outlined.Folder, onClick = onMove)
@@ -81,7 +90,7 @@ internal fun LibraryPlaylistActions(
         })
     }
     onlineTracks.forEach { (account, songs) ->
-        key(account) { OnlineLibrarySongActions(app, account, songs) }
+        key(account) { OnlineLibrarySongActions(app, account, songs, playlistOnly = playlist != null) }
     }
     if (localTracks.isNotEmpty() && destinations.isNotEmpty()) {
         SheetAction(
