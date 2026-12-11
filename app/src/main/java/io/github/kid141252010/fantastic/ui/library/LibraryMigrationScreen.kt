@@ -125,7 +125,9 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
     val account = remember(source, runtime, providers) { app.onlineLibraryAdapter(source).currentAccount() }
     val onlineDisk by app.onlineLibraryStore.snapshot.collectAsStateWithLifecycle()
     val cachedAccount = account?.let { expected -> onlineDisk.accounts.firstOrNull { it.account.sameAccount(expected) } }
-    val sourceSyncReady = cachedAccount?.let { it.policy.enabled && it.sync.status == OnlineSyncStatus.Complete } == true
+    val sourceSyncReady = cachedAccount?.let {
+        it.account == account && it.policy.enabled && it.hasCompleteMirror && it.sync.status == OnlineSyncStatus.Complete
+    } == true
     val tracks = remember(local) { app.libraryMigration.localTracks() }
     val sourceTracks = remember(tracks, source) { tracks.filter { it.source == source } }
     val sourceEntryCount = local.items.count { it.hit.source == source } +

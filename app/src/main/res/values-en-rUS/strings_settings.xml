@@ -59,6 +59,8 @@
     <string name="settings_crossfade_duration">Crossfade Duration</string>
     <string name="settings_default">Default</string>
     <string name="settings_reset">Reset to Default</string>
+    <string name="settings_add_playlist_songs">Add Playlist Songs</string>
+    <string name="settings_add_playlist_songs_summary">Show playlist songs in your library too. Off by default: playlist-only songs do not appear in Songs, Albums, Artists, or library search. Songs saved or favorited separately are not affected. This setting does not change your provider library.</string>
     <string name="settings_quality_qq">QQ Music Audio Quality</string>
     <string name="settings_quality_netease">NetEase Audio Quality</string>
     <string name="settings_quality_wifi">Apple Music · Wi-Fi Audio Quality</string>

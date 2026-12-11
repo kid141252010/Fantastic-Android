@@ -67,6 +67,15 @@ class Prefs(context: Context) {
     internal val serverState: StateFlow<FantasticServerConfig> = _serverState.asStateFlow()
     private val _storefrontState = MutableStateFlow(sp.getString("storefront", DEFAULT_STOREFRONT)!!)
     val storefrontState: StateFlow<String> = _storefrontState.asStateFlow()
+    private val _addPlaylistSongsState = MutableStateFlow(sp.getBoolean("addPlaylistSongs", false))
+    internal val addPlaylistSongsState: StateFlow<Boolean> = _addPlaylistSongsState.asStateFlow()
+    internal var addPlaylistSongs: Boolean
+        get() = _addPlaylistSongsState.value
+        set(value) {
+            sp.edit { putBoolean("addPlaylistSongs", value) }
+            _addPlaylistSongsState.value = value
+        }
+
     private val _appleSearchRegionOverrideState = MutableStateFlow(
         sp.getString("appleSearchRegionOverride", null).normalizedAppleCountry())
     internal val appleSearchRegionOverrideState: StateFlow<String?> = _appleSearchRegionOverrideState.asStateFlow()

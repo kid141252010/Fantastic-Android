@@ -98,6 +98,7 @@ fun SettingsScreen(
     val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
+    val addPlaylistSongs by prefs.addPlaylistSongsState.collectAsStateWithLifecycle()
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
     val phraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
     val lyricBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -319,6 +320,11 @@ fun SettingsScreen(
                             title = AppText.get(R.string.settings_show_sources),
                             summary = AppText.get(R.string.settings_sources_summary),
                             trailing = { Switch(checked = showLibrarySources, onCheckedChange = onShowLibrarySourcesChange) },
+                        )
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_add_playlist_songs),
+                            summary = AppText.get(R.string.settings_add_playlist_songs_summary),
+                            trailing = { Switch(checked = addPlaylistSongs, onCheckedChange = { prefs.addPlaylistSongs = it }) },
                         )
                         OnlineLibrarySettingsSection(app)
 

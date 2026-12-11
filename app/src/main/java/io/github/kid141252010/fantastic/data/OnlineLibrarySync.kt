@@ -56,7 +56,7 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
                         if (stored.account != account) {
                             try {
                                 if (adapter.currentAccount() == account) app.onlineLibraryStore.activate(account,
-                                    stored.policy.copy(account = account))
+                                    stored.policy.copy(account = account)) { adapter.currentAccount() == account }
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { continue }
                         }
@@ -111,25 +111,31 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
         scope.launch { launchRefresh(account.source, force = true, expected = account) }
     }
 
-    fun configure(source: Source, selected: OnlineSyncScope, enabled: Boolean = true) {
+    suspend fun setEnabled(policy: OnlineSyncPolicy, enabled: Boolean) {
+        update(policy) { isCurrent -> app.onlineLibraryStore.setEnabled(policy, enabled, isCurrent) }
+        if (enabled) launchRefresh(policy.account.source, force = true, expected = policy.account)
+    }
+
+    suspend fun saveBlocks(policy: OnlineSyncPolicy, edits: List<OnlineLibraryBlockRule>) {
+        update(policy) { isCurrent -> app.onlineLibraryStore.saveBlocks(policy, edits, isCurrent) }
+    }
+
+    suspend fun discover(policy: OnlineSyncPolicy) {
+        update(policy) { isCurrent ->
+            require(isCurrent()) { "Online library account changed" }
+            val result = app.onlineLibraryAdapter(policy.account.source).read(
+                policy.copy(scope = OnlineSyncScope(), enabled = true))
+            app.onlineLibraryStore.saveDiscovery(policy, result, isCurrent)
+        }
+    }
+
+    private suspend fun update(policy: OnlineSyncPolicy, mutation: suspend (() -> Boolean) -> Unit) {
         start()
-        val expected = app.onlineLibraryAdapter(source).currentAccount() ?: return
-        require(selected.type == OnlineSyncScopeType.All || selected.type == OnlineSyncScopeType.Favorites || selected.ids.isNotEmpty())
-        scope.launch {
-            val oldJob = gate.withLock { jobs.remove(source) }
-            oldJob?.cancelAndJoin()
-            val adapter = app.onlineLibraryAdapter(source)
-            if (adapter.currentAccount() != expected) return@launch
-            try {
-                val old = app.onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
-                val policy = OnlineSyncPolicy(expected, selected, (old?.policy?.revision ?: 0) + 1, enabled)
-                app.onlineLibraryStore.activate(expected, policy)
-                if (enabled) launchRefresh(source, force = true)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                app.onlineLibraryStore.markFailed(expected, OnlineSyncStatus.Failed,
-                    onlineLibraryDiagnostic(error, OnlineLibraryStage.Storage))
-            }
+        gate.withLock {
+            jobs.remove(policy.account.source)?.cancelAndJoin()
+            val adapter = app.onlineLibraryAdapter(policy.account.source)
+            mutation { adapter.currentAccount() == policy.account }
+            attempts[policy.account.source] = SystemClock.elapsedRealtime()
         }
     }
 
@@ -138,6 +144,7 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
         val account = adapter.currentAccount() ?: return
         if (expected != null && account != expected) return
         gate.withLock {
+            if (app.onlineLibraryStore.snapshot.value.storageError) return
             if (!foreground || adapter.currentAccount() != account) return
             val existing = jobs[source]
             if (existing?.isActive == true) {

@@ -59,6 +59,8 @@
     <string name="settings_crossfade_duration">交叉淡化時間</string>
     <string name="settings_default">預設</string>
     <string name="settings_reset">回復預設</string>
+    <string name="settings_add_playlist_songs">加入播放列表歌曲</string>
+    <string name="settings_add_playlist_songs_summary">播放列表中的歌曲也會顯示在資料庫。預設關閉，僅屬於播放列表的歌曲不會出現在歌曲、專輯、藝人或資料庫搜尋中；已單獨加入或喜歡的歌曲不受影響。此設定不會更改平台資料庫。</string>
     <string name="settings_quality_qq">QQ 音樂音訊品質</string>
     <string name="settings_quality_netease">網易雲音訊品質</string>
     <string name="settings_quality_wifi">Apple Music · Wi-Fi 音訊品質</string>
