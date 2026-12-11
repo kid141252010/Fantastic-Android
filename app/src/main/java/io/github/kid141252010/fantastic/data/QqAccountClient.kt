@@ -860,18 +860,24 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
             stage?.invoke(OnlineLibraryStage.PlaylistMetadata)
             playlistInfo(page, account, ownFavorites, expected = playlist)
-            stage?.invoke(OnlineLibraryStage.PlaylistPage)
+            stage?.invoke(OnlineLibraryStage.PlaylistPageTotal)
             val count = page.libraryTotal("total_song_num")
             if (total != null && total != count) incompleteLibrary()
             total = count
+            stage?.invoke(OnlineLibraryStage.PlaylistPage)
             val entries = page.array("songlist")
-            if (entries.size > LIBRARY_PAGE || songs.size + entries.size > count ||
-                page.libraryTotal("songlist_size") != entries.size) incompleteLibrary()
+            stage?.invoke(OnlineLibraryStage.PlaylistPageBounds)
+            if (entries.size > LIBRARY_PAGE || songs.size + entries.size > count) incompleteLibrary()
+            stage?.invoke(OnlineLibraryStage.PlaylistPageSize)
+            if (page.libraryTotal("songlist_size") != entries.size) incompleteLibrary()
+            stage?.invoke(OnlineLibraryStage.PlaylistPageProgress)
+            if (entries.isEmpty() && songs.size < count) incompleteLibrary()
             stage?.invoke(OnlineLibraryStage.PlaylistSong)
             songs.addAll(entries.map { librarySongObject(it.objectValue()) })
-            stage?.invoke(OnlineLibraryStage.PlaylistPage)
+            stage?.invoke(OnlineLibraryStage.PlaylistPageEnd)
             val more = if (page.containsKey("hasmore")) page.libraryFlag("hasmore") else songs.size < count
-            if (more != (songs.size < count) || (more && entries.isEmpty())) incompleteLibrary()
+            // A full count is complete even if the continuation hint remains set; an early end is not.
+            if (!more && songs.size < count) incompleteLibrary()
         } while (songs.size < total!!)
         return songs
     }
