@@ -13,6 +13,7 @@ import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.FantasticApi
+import io.github.kid141252010.fantastic.data.FantasticServerConfig
 import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseLyrics
 import io.github.kid141252010.fantastic.data.Prefs
@@ -34,6 +35,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -93,6 +95,7 @@ class LyricsController(
     private var loadJob: Job? = null
     private var loadedMediaId: String? = null
     private var loadedCountry: String? = null
+    private var loadedServer: FantasticServerConfig? = null
     private var pendingAppleRefreshId: String? = null
     private var syncJob: Job? = null
     private var lastSeekGeneration = -1
@@ -151,7 +154,7 @@ class LyricsController(
             var first = true
             var lastPlaying = false
             var lastGeneration = -1
-            player.state.collect { state ->
+            combine(player.state, prefs.serverState, prefs.storefrontState) { state, _, _ -> state }.collect { state ->
                 reconcileLoad(state)
                 if (first || state.isPlaying != lastPlaying || state.seekGeneration != lastGeneration) {
                     first = false
@@ -198,11 +201,13 @@ class LyricsController(
         val refresh = pendingAppleRefreshId != null
         val country = if (mediaId?.startsWith("apple:") == true)
             state.currentTrack?.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry() else null
+        val server = prefs.serverState.value
         if (loadedMediaId == mediaId && loadedOccurrence == state.trackOccurrence && loadedCountry == country &&
-            loadedRepeatGeneration == state.repeatGeneration && !(refresh && state.isPlaying)) return
+            loadedRepeatGeneration == state.repeatGeneration && loadedServer == server && !(refresh && state.isPlaying)) return
         loadedMediaId = mediaId
         loadedOccurrence = state.trackOccurrence
         loadedCountry = country
+        loadedServer = server
         loadedRepeatGeneration = state.repeatGeneration
         pendingAppleRefreshId = null
         load(mediaId, country = country)
@@ -229,9 +234,8 @@ class LyricsController(
         val result: Result<String?> = try {
             Result.success(when (source) {
                 "community" -> {
-                    val endpoint = apple.communityLyricsEndpoint()
-                    resolvedSource = endpoint.source
-                    apple.communitySongTtml(id, endpoint)
+                    resolvedSource = "AMLL"
+                    apple.communitySongTtml(id)
                 }
                 "1412" -> when (kind) {
                     "qq" -> api.qqLyricsLibrary(id)
@@ -341,6 +345,7 @@ class LyricsController(
     private fun load(mediaId: String?, country: String?) {
         val occurrence = loadedOccurrence
         val generation = ++loadGeneration
+        val server = prefs.serverState.value
         val matchingTrack = player.state.value.currentTrack?.takeIf { it.source == Source.Apple && mediaId == "apple:${it.id}" }
         loadJob?.cancel()
         _currentLyricMediaId.value = mediaId
@@ -362,8 +367,8 @@ class LyricsController(
         val options = if (kind == "apple") appleOptions else AppleLyricsOptions.DEFAULT
         val preferCommunity = kind == "apple"
         val cacheKey = lyricCacheKey(kind!!, id, options, preferCommunity, country)
-        fun isCurrentLoad() = generation == loadGeneration && isCurrent(mediaId, occurrence, country) &&
-            (kind != "apple" || options == appleOptions)
+        fun isCurrentLoad() = generation == loadGeneration && prefs.serverState.value == server &&
+            isCurrent(mediaId, occurrence, country) && (kind != "apple" || options == appleOptions)
         _status.value = Status.Loading
         note(mediaId, if (kind == "apple") BackendText.lyricParallelRequest("") else BackendText.lyricRequest(kind, "", ""))
         loadJob = scope.launch {
