@@ -94,6 +94,7 @@ class LyricsController(
     private var loadedServer: FantasticServerConfig? = null
     private var pendingAppleRefreshId: String? = null
     private var lastSeekGeneration = -1
+    private var lyricSeekTarget = Long.MIN_VALUE
     private var currentSong: LyricSong? = null
     private var displayedSong: LyricSong? = null
     private var surface: NativeLyricsView? = null
@@ -102,7 +103,10 @@ class LyricsController(
     private var pronunciation = false
 
     internal fun createView(context: Context): NativeLyricsView = NativeLyricsView(context).apply {
-        onSeek = player::seekLyric
+        onSeek = { target ->
+            lyricSeekTarget = target
+            player.seekLyric(target)
+        }
         playbackPosition = player::position
         setSong(visibleSong(currentSong))
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -111,6 +115,7 @@ class LyricsController(
                 setSong(visibleSong(currentSong))
                 showAnnotations(translation = this@LyricsController.translation, pronunciation = this@LyricsController.pronunciation)
                 lastSeekGeneration = -1
+                lyricSeekTarget = Long.MIN_VALUE
                 sync()
             }
 
@@ -449,6 +454,7 @@ class LyricsController(
         }
         surface?.setSong(visible)
         lastSeekGeneration = -1
+        lyricSeekTarget = Long.MIN_VALUE
         sync()
         _status.value = if (visible == null) Status.Missing else Status.Ready
     }
@@ -517,7 +523,13 @@ class LyricsController(
         val state = player.state.value
         val seek = state.seekGeneration != lastSeekGeneration
         lastSeekGeneration = state.seekGeneration
-        view.sync(player.position(), state.isPlaying, seek)
+        val reported = player.position()
+        val target = lyricSeekTarget
+        if (target != Long.MIN_VALUE && reported >= target) lyricSeekTarget = Long.MIN_VALUE
+        // A lyric tap adopts its target immediately and keeps that anchor until the player reports it,
+        // so a seek echo during the landing delay cannot pull the lyric clock back before the tapped row.
+        val position = if (target != Long.MIN_VALUE && reported < target) target else reported
+        view.sync(position, state.isPlaying, seek)
     }
 
 
