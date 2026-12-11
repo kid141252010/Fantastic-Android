@@ -87,6 +87,7 @@ internal fun NowPlayingContent(
     onLyricsDragBy: (Float) -> Boolean,
     onLyricsScrollEnd: (Float, Float) -> Boolean,
     pane: PlayerPane,
+    preferredPane: PlayerPane,
     onPaneChange: (PlayerPane) -> Unit,
     translation: Boolean,
     pronunciation: Boolean,
@@ -207,15 +208,9 @@ internal fun NowPlayingContent(
     val lyricsStatus by lyrics.status.collectAsStateWithLifecycle()
     val lyricsError by lyrics.error.collectAsStateWithLifecycle()
     val annotations by lyrics.annotations.collectAsStateWithLifecycle()
-    val lyricMediaId by lyrics.currentLyricMediaId.collectAsStateWithLifecycle()
-    LaunchedEffect(state.mediaId, lyricMediaId, lyricsStatus, pane) {
-        if (pane == PlayerPane.Lyrics && lyricMediaId == state.mediaId && lyricsStatus == LyricsController.Status.Missing) {
-            onPaneChange(PlayerPane.Cover)
-        }
-    }
     LaunchedEffect(translation, pronunciation) { lyrics.showAnnotations(translation, pronunciation) }
 
-    fun togglePane(target: PlayerPane) = onPaneChange(if (pane == target) PlayerPane.Cover else target)
+    fun togglePane(target: PlayerPane) = onPaneChange(if (preferredPane == target) PlayerPane.Cover else target)
     fun route() {
         val shown = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             MediaRouter2.getInstance(context).showSystemOutputSwitcher()
@@ -244,7 +239,7 @@ internal fun NowPlayingContent(
                         val inset = maxHeight * PlayerControlsHeight
                         val controls: @Composable (Modifier) -> Unit = { modifier ->
                             TransportControls(
-                                state, player, target == PlayerPane.Lyrics, target == PlayerPane.Queue,
+                                state, player, preferredPane == PlayerPane.Lyrics, preferredPane == PlayerPane.Queue,
                                 toggleLyrics = { if (interactive) togglePane(PlayerPane.Lyrics) },
                                 toggleQueue = { if (interactive) togglePane(PlayerPane.Queue) },
                                 onQuality = { if (interactive) changePanel(PlayerPanel.Quality) },
