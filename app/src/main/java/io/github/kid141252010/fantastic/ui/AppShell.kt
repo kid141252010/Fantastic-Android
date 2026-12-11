@@ -44,7 +44,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +70,7 @@ import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.playback.QueueActionFeedback
 import io.github.kid141252010.fantastic.ui.HomeScreen
@@ -112,7 +112,7 @@ fun AppShell(app: FantasticApp) {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     var nowPlaying by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    var playerPane by rememberSaveable {
+    var preferredPlayerPane by remember(app.prefs) {
         mutableStateOf(PlayerPane.entries.firstOrNull { it.name == app.prefs.lastPlayerPane } ?: PlayerPane.Cover)
     }
     var lyricTranslation by rememberSaveable { mutableStateOf(app.prefs.lyricTranslation) }
@@ -129,15 +129,11 @@ fun AppShell(app: FantasticApp) {
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val savedPane = rememberUpdatedState(playerPane)
     DisposableEffect(lifecycleOwner, app.prefs, playerConnection) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> playerConnection.connectIfNeeded()
-                Lifecycle.Event.ON_STOP -> {
-                    app.prefs.lastPlayerPane = savedPane.value.name
-                    playerConnection.disconnectIfIdle()
-                }
+                Lifecycle.Event.ON_STOP -> playerConnection.disconnectIfIdle()
                 else -> Unit
             }
         }
@@ -186,7 +182,14 @@ fun AppShell(app: FantasticApp) {
     val glassSheetVisibility = remember { { visible: Boolean -> glassSheetState.value = visible } }
     val onPlayerBackOwnershipChange = remember { { ownsBack: Boolean -> playerBackOwnership.value = ownsBack } }
     val libraryBackEnabled = !playerBackOwnership.value && catalog == null && !settings
-    remember { app.lyrics }
+    val lyrics = app.lyrics
+    val lyricMediaId by lyrics.currentLyricMediaId.collectAsStateWithLifecycle()
+    val lyricsStatus by lyrics.status.collectAsStateWithLifecycle()
+    // A song's availability changes the surface, never the user's saved selection.
+    val playerPane = if (preferredPlayerPane == PlayerPane.Lyrics && player.mediaId != null &&
+        lyricMediaId == player.mediaId && lyricsStatus == LyricsController.Status.Missing) {
+        PlayerPane.Cover
+    } else preferredPlayerPane
     val haze = remember { HazeState() }
     val hasTrack = player.mediaId != null
     if (playerExpanded && playerPane == PlayerPane.Lyrics && !settings && appleMedia == null && !glassSheetState.value) {
@@ -280,11 +283,15 @@ fun AppShell(app: FantasticApp) {
                 PlayerSheetHost(
                     state = player,
                     player = playerConnection,
-                    lyrics = app.lyrics,
+                    lyrics = lyrics,
                     library = app.library,
                     apple = app.apple,
                     pane = playerPane,
-                    onPaneChange = { playerPane = it },
+                    preferredPane = preferredPlayerPane,
+                    onPaneChange = {
+                        preferredPlayerPane = it
+                        app.prefs.lastPlayerPane = it.name
+                    },
                     translation = lyricTranslation,
                     pronunciation = lyricPronunciation,
                     onTranslationChange = { lyricTranslation = it; app.prefs.lyricTranslation = it },
@@ -296,10 +303,7 @@ fun AppShell(app: FantasticApp) {
                     },
                     onOpenSettings = { settings = true },
                     initiallyExpanded = nowPlaying,
-                    onExpandedChange = { isExpanded ->
-                        nowPlaying = isExpanded
-                        if (!isExpanded) app.prefs.lastPlayerPane = playerPane.name
-                    },
+                    onExpandedChange = { nowPlaying = it },
                     chromeVisible = !glassSheetState.value,
                     onBackOwnershipChange = onPlayerBackOwnershipChange,
                     bottomBar = { frame, chromeInteractive ->

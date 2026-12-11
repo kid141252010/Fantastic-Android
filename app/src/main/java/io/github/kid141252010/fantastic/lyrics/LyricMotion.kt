@@ -59,6 +59,7 @@ internal object LyricMotion {
     const val normalScale = .98f
     const val blurTransitionMs = 300L
     const val blurRestoreMs = 1000L
+    const val followRestoreMs = 3000L
     private const val damping = .93
     private const val omega = 5.0 // sqrt(25), unit mass
     private val frequency = omega * sqrt(1.0 - damping * damping)

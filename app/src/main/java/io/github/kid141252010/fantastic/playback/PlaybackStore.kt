@@ -36,8 +36,13 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         val saved = runCatching {
             json.decodeFromString<PlaybackSnapshot>(prefs.getString("queue", null).orEmpty())
         }.getOrDefault(PlaybackSnapshot())
-        val modes = PlaybackSnapshot(shuffle = saved.shuffle,
-            repeat = saved.repeat.takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF)
+        // Modes outlive queue snapshots, including session-only and invalidated queues.
+        val modes = PlaybackSnapshot(shuffle = prefs.getBoolean("shuffle", saved.shuffle),
+            repeat = prefs.getInt("repeat", saved.repeat)
+                .takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF)
+        if (!prefs.contains("shuffle") || !prefs.contains("repeat")) {
+            prefs.edit().putBoolean("shuffle", modes.shuffle).putInt("repeat", modes.repeat).apply()
+        }
         // Personal recommendation snapshots are session-only, never restored from disk.
         if (saved.songs.any { it.offlineDownloadFileId == null && it.track.providerAccountId != null }) return modes
         if (prefs.getString("server", null) != settings.baseUrl && saved.songs.any { it.offlineDownloadFileId == null }) return modes
@@ -55,6 +60,7 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
             sectionStart in saved.order.indices && sectionEnd in saved.order.indices && sectionStart <= sectionEnd
         return saved.copy(
             current = selected,
+            shuffle = modes.shuffle,
             repeat = modes.repeat,
             queueSectionStartIndex = if (validSection) sectionStart else -1,
             queueSectionEndIndex = if (validSection) sectionEnd else -1,
@@ -65,11 +71,12 @@ internal class PlaybackStore(context: Context, private val settings: Prefs) {
         prefs.getLong("position", 0).coerceAtLeast(0) else 0
 
     fun save(snapshot: PlaybackSnapshot, position: Long) {
+        val editor = prefs.edit().putBoolean("shuffle", snapshot.shuffle).putInt("repeat", snapshot.repeat)
         if (snapshot.songs.any { it.offlineDownloadFileId == null && it.track.providerAccountId != null }) {
-            prefs.edit().remove("queue").remove("positionUid").remove("position").apply()
+            editor.remove("queue").remove("positionUid").remove("position").apply()
             return
         }
-        prefs.edit().putString("server", settings.baseUrl).putString("storefront", settings.storefront)
+        editor.putString("server", settings.baseUrl).putString("storefront", settings.storefront)
             .putString("queue", json.encodeToString(PlaybackSnapshot.serializer(), snapshot))
             .putInt("positionUid", snapshot.current ?: -1).putLong("position", position).apply()
     }
