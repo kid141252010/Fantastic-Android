@@ -53,7 +53,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     ) {
         var retiring = false
         val blur = LyricBlurTransition()
-        val sweepState = LyricInkView.SweepState(lyric?.main?.tokens ?: emptyList())
+        val sweepState = LyricInkView.SweepState()
     }
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
@@ -1039,7 +1039,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 lastDelay = maxOf(lastDelay, delay)
                 moving = true
                 if (position != NO_POSITION) child.lineMoveNotBefore = now + delay
-                child.animate().translationY(0f).setInterpolator(LyricMotion.line)
+                child.animate().translationY(0f).setInterpolator { fraction -> LyricMotion.lineSpring(fraction) }
                     .setDuration(duration).setStartDelay(delay).start()
             }
         }

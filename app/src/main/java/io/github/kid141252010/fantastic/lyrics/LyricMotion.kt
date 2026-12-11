@@ -74,6 +74,17 @@ internal object LyricMotion {
         return (6.25f * (5 * n - (n + 1) * n / 2f)).roundToInt().toLong()
     }
 
+    // Critically damped line move: the row accelerates at once and settles without overshoot.
+    private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
+    private val lineSettleProgress = 1.0 - (1.0 + lineSettle) * exp(-lineSettle)
+
+    fun lineSpring(fraction: Float): Float {
+        if (fraction <= 0f) return 0f
+        if (fraction >= 1f) return 1f
+        val u = lineSettle * fraction.toDouble()
+        return ((1.0 - (1.0 + u) * exp(-u)) / lineSettleProgress).toFloat()
+    }
+
     internal inline fun sampleLiftSpring(
         elapsed: Long,
         withVelocity: Boolean,
