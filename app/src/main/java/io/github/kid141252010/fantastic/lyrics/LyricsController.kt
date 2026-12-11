@@ -107,7 +107,7 @@ class LyricsController(
             lyricSeekTarget = target
             player.seekLyric(target)
         }
-        playbackPosition = player::position
+        playbackPosition = { lyricPosition(player.position()) }
         setSong(visibleSong(currentSong))
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
@@ -524,12 +524,19 @@ class LyricsController(
         val seek = state.seekGeneration != lastSeekGeneration
         lastSeekGeneration = state.seekGeneration
         val reported = player.position()
-        val target = lyricSeekTarget
-        if (target != Long.MIN_VALUE && reported >= target) lyricSeekTarget = Long.MIN_VALUE
-        // A lyric tap adopts its target immediately and keeps that anchor until the player reports it,
-        // so a seek echo during the landing delay cannot pull the lyric clock back before the tapped row.
-        val position = if (target != Long.MIN_VALUE && reported < target) target else reported
+        val position = lyricPosition(reported)
         view.sync(position, state.isPlaying, seek)
+    }
+
+    /** A lyric tap adopts its target immediately; never report a position behind it until playback lands. */
+    private fun lyricPosition(reported: Long): Long {
+        val target = lyricSeekTarget
+        if (target == Long.MIN_VALUE) return reported
+        if (reported >= target) {
+            lyricSeekTarget = Long.MIN_VALUE
+            return reported
+        }
+        return target
     }
 
 
