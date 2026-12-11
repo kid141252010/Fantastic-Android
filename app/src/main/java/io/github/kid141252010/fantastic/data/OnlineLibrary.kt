@@ -205,6 +205,7 @@ internal data class OnlineLibraryAccountSnapshot(
     val occurrences: List<OnlinePlaylistOccurrence> = emptyList(),
     val blocks: List<OnlineLibraryBlockRule> = emptyList(),
     val sync: OnlineSyncState = OnlineSyncState(),
+    val mirrorComplete: Boolean = false,
 ) {
     init {
         require(policy.account == account)
@@ -212,6 +213,9 @@ internal data class OnlineLibraryAccountSnapshot(
         require(occurrences.size <= MAX_OCCURRENCES)
         require(blocks.size <= MAX_BLOCKS)
     }
+
+    val hasCompleteMirror: Boolean get() = mirrorComplete ||
+        (sync.status == OnlineSyncStatus.Complete && policy.scope.type == OnlineSyncScopeType.All)
 
     private companion object {
         const val MAX_RESOURCES = 100_000
@@ -322,9 +326,11 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
         }
     }
 
-    suspend fun activate(account: OnlineAccountKey, policy: OnlineSyncPolicy = OnlineSyncPolicy(account)) {
+    suspend fun activate(account: OnlineAccountKey, policy: OnlineSyncPolicy = OnlineSyncPolicy(account),
+        isCurrent: () -> Boolean = { true }) {
         require(policy.account == account)
         mutate { disk ->
+            require(isCurrent()) { "Online library account changed" }
             val exact = disk.accounts.firstOrNull { it.account == account }
             val old = exact ?: disk.accounts.firstOrNull { it.account.sameAccount(account) }
             if (exact != null) {
@@ -334,35 +340,66 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
                 account = account,
                 policy = policy,
                 blocks = old.blocks.map { it.copy(account = account) },
+                mirrorComplete = old.hasCompleteMirror,
                 sync = if (exact == null || old.policy != policy) OnlineSyncState() else old.sync,
             ) ?: OnlineLibraryAccountSnapshot(account, policy)
             disk.copy(accounts = disk.accounts.filterNot { it.account.sameAccount(account) } + next)
         }
     }
 
-    suspend fun updatePolicy(policy: OnlineSyncPolicy) {
+    suspend fun setEnabled(policy: OnlineSyncPolicy, enabled: Boolean, isCurrent: () -> Boolean) {
         mutate { disk ->
+            require(isCurrent()) { "Online library account changed" }
             val index = disk.accounts.indexOfFirst { it.account == policy.account }
             require(index >= 0) { "Online library account is not active" }
             val old = disk.accounts[index]
-            require(policy.revision > old.policy.revision || policy == old.policy) { "Stale online library policy" }
+            require(old.policy == policy) { "Online library policy changed" }
             disk.copy(accounts = disk.accounts.toMutableList().also {
-                it[index] = old.copy(policy = policy, sync = if (policy == old.policy) old.sync else OnlineSyncState())
+                it[index] = old.copy(policy = policy.copy(revision = policy.revision + 1, enabled = enabled),
+                    mirrorComplete = old.hasCompleteMirror)
             })
         }
     }
 
-    suspend fun setBlock(rule: OnlineLibraryBlockRule) = setBlock(rule, catalogId = null)
-
-    suspend fun setBlock(rule: OnlineLibraryBlockRule, catalogId: String?) {
-        val equivalentIds = setOfNotNull(rule.remoteId, catalogId)
+    suspend fun saveBlocks(policy: OnlineSyncPolicy, edits: List<OnlineLibraryBlockRule>, isCurrent: () -> Boolean) {
+        require(edits.all { it.account == policy.account })
         mutate { disk ->
-            val index = disk.accounts.indexOfFirst { it.account == rule.account }
+            require(isCurrent()) { "Online library account changed" }
+            val index = disk.accounts.indexOfFirst { it.account == policy.account }
             require(index >= 0) { "Online library account is not active" }
-            val account = disk.accounts[index]
-            val blocks = account.blocks.filterNot { it.kind == rule.kind && it.remoteId in equivalentIds }
-                .let { if (rule.enabled) it + rule else it }
-            disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = account.copy(blocks = blocks) })
+            var next = disk.accounts[index]
+            require(next.policy == policy && next.hasCompleteMirror) { "Online library mirror changed or incomplete" }
+            for (rule in edits) {
+                require(next.resources.any { it.kind == rule.kind && it.remoteId == rule.remoteId }) {
+                    "Online library resource changed"
+                }
+                next = next.withBlock(rule)
+            }
+            next = next.copy(policy = policy.copy(scope = OnlineSyncScope(), revision = policy.revision + 1),
+                mirrorComplete = true)
+            disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = next })
+        }
+    }
+
+    suspend fun saveDiscovery(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult, isCurrent: () -> Boolean) {
+        require(result.complete) { "Incomplete online library read cannot replace mirror" }
+        validateRead(result)
+        mutate { disk ->
+            require(isCurrent()) { "Online library account changed" }
+            val index = disk.accounts.indexOfFirst { it.account == policy.account }
+            require(index >= 0) { "Online library account is not active" }
+            val old = disk.accounts[index]
+            require(old.policy == policy) { "Online library policy changed during discovery" }
+            val now = System.currentTimeMillis()
+            val next = old.copy(
+                policy = policy.copy(revision = policy.revision + 1),
+                resources = result.resources.distinctBy { it.key },
+                occurrences = result.occurrences,
+                mirrorComplete = true,
+                sync = OnlineSyncState(OnlineSyncStatus.Complete, completedAtMs = now,
+                    remoteSnapshotHash = result.snapshotHash),
+            )
+            disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = next })
         }
     }
 
@@ -383,6 +420,7 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
                         ?: resource.observedAtMs.takeIf { it > 0 } ?: now)
                 },
                 occurrences = result.occurrences.distinctBy { "${it.playlistId}:${it.occurrenceId}" },
+                mirrorComplete = true,
                 sync = OnlineSyncState(
                     status = OnlineSyncStatus.Complete,
                     startedAtMs = old.sync.startedAtMs,
@@ -435,7 +473,10 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
     ): OnlineLibraryDiskSnapshot {
         val index = disk.accounts.indexOfFirst { it.account == account }
         if (index < 0) return disk
-        return disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = it[index].copy(sync = sync) })
+        return disk.copy(accounts = disk.accounts.toMutableList().also {
+            val old = it[index]
+            it[index] = old.copy(sync = sync, mirrorComplete = old.hasCompleteMirror)
+        })
     }
 
     private fun validateRead(result: OnlineLibraryReadResult) {
@@ -506,6 +547,7 @@ internal data class OnlineLibraryProjection(
     val account: OnlineAccountKey,
     val resources: List<OnlineLibraryResource>,
     val occurrences: List<OnlinePlaylistOccurrence>,
+    val songs: List<OnlineLibraryResource>,
 )
 
 /** Serializes each platform while rejecting account and policy changes at the commit boundary. */
@@ -521,10 +563,10 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
             }
             var stage = OnlineLibraryStage.Storage
             try {
-                store.activate(policy.account, policy)
+                store.activate(policy.account, policy) { adapter.currentAccount() == policy.account }
                 store.markStarted(policy.account)
                 stage = OnlineLibraryStage.Read
-                val result = adapter.read(policy)
+                val result = adapter.read(policy.copy(scope = OnlineSyncScope()))
                 when {
                     adapter.currentAccount() != policy.account -> {
                         val diagnostic = OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged).diagnostic
@@ -574,7 +616,19 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         } }
 }
 
-private fun OnlineLibraryAccountSnapshot.blockedIds(): Map<OnlineResourceKind, Set<String>> {
+/** Remote and catalog aliases share one explicit block; unchecked removes every known alias. */
+internal fun OnlineLibraryAccountSnapshot.withBlock(rule: OnlineLibraryBlockRule): OnlineLibraryAccountSnapshot {
+    val aliases = hashSetOf(rule.remoteId)
+    resources.asSequence().filter { it.kind == rule.kind && it.remoteId == rule.remoteId }
+        .mapNotNull { it.catalogId }.forEach(aliases::add)
+    resources.asSequence().filter { it.kind == rule.kind && (it.remoteId in aliases || it.catalogId in aliases) }
+        .forEach { aliases.add(it.remoteId); it.catalogId?.let(aliases::add) }
+    val remaining = blocks.filterNot { it.kind == rule.kind && it.remoteId in aliases }
+    return copy(blocks = if (rule.enabled) remaining + rule else remaining)
+}
+
+
+internal fun OnlineLibraryAccountSnapshot.blockedIds(): Map<OnlineResourceKind, Set<String>> {
     val ids = OnlineResourceKind.entries.associateWith { kind ->
         blocks.asSequence().filter { it.enabled && it.kind == kind }.mapTo(hashSetOf()) { it.remoteId }
     }
@@ -591,8 +645,8 @@ private fun OnlineLibraryAccountSnapshot.blockedIds(): Map<OnlineResourceKind, S
 }
 
 /** Filtering never changes the stored source snapshot; unblocking needs no new network request. */
-internal fun OnlineLibraryAccountSnapshot.project(): OnlineLibraryProjection {
-    if (!policy.enabled) return OnlineLibraryProjection(account, emptyList(), emptyList())
+internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = false): OnlineLibraryProjection {
+    if (!policy.enabled) return OnlineLibraryProjection(account, emptyList(), emptyList(), emptyList())
     val blocked = blockedIds()
     fun OnlineLibraryResource.matches(ids: Set<String>): Boolean = remoteId in ids || catalogId?.let { it in ids } == true
     fun OnlineLibraryResource.blocked(): Boolean = matches(blocked[kind].orEmpty()) ||
@@ -601,7 +655,7 @@ internal fun OnlineLibraryAccountSnapshot.project(): OnlineLibraryProjection {
             artistIds.any { it in blocked[OnlineResourceKind.Artist].orEmpty() } ||
             albumId in blocked[OnlineResourceKind.Album].orEmpty() || catalogAlbumId in blocked[OnlineResourceKind.Album].orEmpty())
     val candidates = resources.filter { it.state == OnlineResourceState.Present && !it.blocked() }
-    val scope = policy.scope
+    val scope = if (hasCompleteMirror) OnlineSyncScope() else policy.scope
     val selected = scope.ids.toHashSet()
     val playlists = candidates.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.filter {
         scope.type == OnlineSyncScopeType.All || scope.type == OnlineSyncScopeType.Playlists && it.matches(selected) ||
@@ -624,8 +678,12 @@ internal fun OnlineLibraryAccountSnapshot.project(): OnlineLibraryProjection {
         OnlineSyncScopeType.Favorites -> resource.favorite || resource.remoteId in playlistSongs ||
             resource.albumId in selectedAlbums || resource.catalogAlbumId in selectedAlbums
     } }
-    val artistIds = songs.flatMapTo(hashSetOf()) { it.artistIds + it.artistId + it.catalogArtistId }
-    val albumIds = songs.flatMapTo(hashSetOf()) { listOf(it.albumId, it.catalogAlbumId) }
+    // Playlist relationships retain their songs without making those songs top-level library members.
+    val librarySongs = if (addPlaylistSongs) songs else songs.filter {
+        it.libraryMember || it.favorite || it.remoteId !in allPlaylistSongs
+    }
+    val artistIds = librarySongs.flatMapTo(hashSetOf()) { it.artistIds + it.artistId + it.catalogArtistId }
+    val albumIds = librarySongs.flatMapTo(hashSetOf()) { listOf(it.albumId, it.catalogAlbumId) }
     val visible = candidates.filter { resource -> when (resource.kind) {
         OnlineResourceKind.Song -> false
         OnlineResourceKind.Playlist -> resource.remoteId in playlists
@@ -633,9 +691,9 @@ internal fun OnlineLibraryAccountSnapshot.project(): OnlineLibraryProjection {
             scope.type == OnlineSyncScopeType.Artists && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
         OnlineResourceKind.Album -> scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(albumIds) ||
             scope.type == OnlineSyncScopeType.Albums && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
-    } } + songs
+    } } + librarySongs
     val songIds = songs.mapTo(hashSetOf()) { it.remoteId }
-    return OnlineLibraryProjection(account, visible, occurrences.filter { it.playlistId in playlists && it.songId in songIds })
+    return OnlineLibraryProjection(account, visible, occurrences.filter { it.playlistId in playlists && it.songId in songIds }, songs)
 }
 
 internal fun OnlineLibraryResource.toTrack(account: OnlineAccountKey): Track? {

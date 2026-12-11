@@ -59,6 +59,8 @@
     <string name="settings_crossfade_duration">交叉淡化时长</string>
     <string name="settings_default">默认</string>
     <string name="settings_reset">恢复默认</string>
+    <string name="settings_add_playlist_songs">添加播放列表歌曲</string>
+    <string name="settings_add_playlist_songs_summary">播放列表中的歌曲也将显示在资料库。默认关闭，仅属于播放列表的歌曲不会出现在歌曲、专辑、艺人或资料库搜索中；已单独入库或喜欢的歌曲不受影响。此设置不更改平台资料库。</string>
     <string name="settings_quality_qq">QQ 音乐音质</string>
     <string name="settings_quality_netease">网易云音质</string>
     <string name="settings_quality_wifi">Apple Music · Wi-Fi 音质</string>

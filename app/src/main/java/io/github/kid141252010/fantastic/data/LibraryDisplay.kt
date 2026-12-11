@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 internal class LibraryDisplay(app: FantasticApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val snapshot = combine(app.library.snapshot, app.onlineLibraryStore.snapshot,
-        app.appleRuntime.state, app.providerAccounts.summaries) { local, online, _, _ ->
+        app.appleRuntime.state, app.providerAccounts.summaries, app.prefs.addPlaylistSongsState) { local, online, _, _, addPlaylistSongs ->
         val entries = LinkedHashMap<LibraryKey, LibraryEntry>()
         val playlists = LinkedHashMap<String, LibraryPlaylist>()
         val localSources = Source.entries.filterTo(hashSetOf(), app::canSaveLocally)
@@ -21,6 +21,12 @@ internal class LibraryDisplay(app: FantasticApp) {
             val tracks = playlist.tracks.filter { it.hit.source in localSources }
             if (tracks.isNotEmpty() || playlist.tracks.isEmpty()) {
                 playlists[playlist.id] = if (tracks.size == playlist.tracks.size) playlist else playlist.copy(tracks = tracks)
+                if (addPlaylistSongs) tracks.forEach { member ->
+                    if (member.hit.kind == "song") {
+                        val key = LibraryKey(member.hit.source, "song", member.hit.id)
+                        entries.putIfAbsent(key, LibraryEntry(member.hit, member.addedAt))
+                    }
+                }
             }
         }
 
@@ -29,9 +35,8 @@ internal class LibraryDisplay(app: FantasticApp) {
             val stored = online.accounts.firstOrNull { it.account == account }
                 ?: online.accounts.firstOrNull { it.account.sameAccount(account) }
                 ?: continue
-            val projection = stored.project()
-            val songsByRemoteId = projection.resources.asSequence()
-                .filter { it.kind == OnlineResourceKind.Song }
+            val projection = stored.project(addPlaylistSongs)
+            val songsByRemoteId = projection.songs.asSequence()
                 .associateBy { it.remoteId }
 
             for (resource in projection.resources) {

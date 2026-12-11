@@ -133,11 +133,11 @@ internal class LibraryMigrationCoordinator(
                     if (expected.source != selectedSource || !isCurrentAccount(expected)) {
                         throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
                     }
-                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account.sameAccount(expected) }
+                    val stored = onlineLibraryStore.loadedSnapshot().accounts.firstOrNull { it.account == expected }
                     if (stored == null || !stored.policy.enabled) {
                         throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
                     }
-                    if (stored.sync.status != OnlineSyncStatus.Complete || stored.sync.completedAtMs <= 0) {
+                    if (!stored.hasCompleteMirror || stored.sync.status != OnlineSyncStatus.Complete || stored.sync.completedAtMs <= 0) {
                         throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
                     }
                     backupLocked(clear = true, source = selectedSource)
