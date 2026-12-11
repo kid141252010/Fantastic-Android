@@ -53,7 +53,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     ) {
         var retiring = false
         val blur = LyricBlurTransition()
-        val sweepState = LyricInkView.SweepState()
+        val sweepState = LyricInkView.SweepState(lyric?.main?.tokens ?: emptyList())
     }
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
