@@ -60,8 +60,9 @@ internal object LyricMotion {
     const val blurTransitionMs = 300L
     const val blurRestoreMs = 1000L
     const val followRestoreMs = 3000L
+    // The word lift settles within about 0.45s, so its last whole-pixel step never lingers.
     private const val damping = .93
-    private const val omega = 5.0 // sqrt(25), unit mass
+    private const val omega = 11.0 // sqrt(121), unit mass
     private val frequency = omega * sqrt(1.0 - damping * damping)
 
     fun fraction(elapsed: Long, duration: Long): Float =
