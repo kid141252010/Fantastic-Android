@@ -42,15 +42,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val id: Int,
         val begin: Long,
         val end: Long,
-        val presentationAt: Long,
-        val duration: Long,
+        val presentationAt: Long = begin,
+        val duration: Long = 750L,
         val lyric: LyricLine? = null,
         val dots: Boolean = false,
         val credits: String = "",
         val attribution: String = "",
         val lyricIndex: Int = -1,
-        val cueBegin: Long = begin,
-        val cueEnd: Long = end,
         val gapBeforeOrdinal: Int = -1,
     ) {
         var retiring = false
@@ -83,9 +81,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var selectedTailId = NO_POSITION
     private var selectedDuration = 750L
     private val emphasizedLyricIds = SparseBooleanArray()
-    private val candidateLyricIds = SparseBooleanArray()
     private val activeSweepRows = ArrayList<Row>()
-    private var lastPreparedCueBegin = Long.MIN_VALUE
+    private var lineTimeline: LyricLineTimeline? = null
     private var nextGapId = 0
     private var instant = true
     private var snapScaleChanges = true
@@ -272,13 +269,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updateViewport()
         activeSweepRows.clear()
         rows = makeRows(value)
+        lineTimeline = value?.let { LyricLineTimeline(it.lines, it.timing == "Word") }
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
         selectedTailId = NO_POSITION
         selectedDuration = 750L
         emphasizedLyricIds.clear()
-        candidateLyricIds.clear()
-        lastPreparedCueBegin = Long.MIN_VALUE
         lastDispatched = Long.MIN_VALUE
         playbackClock.reset()
         followOutput = false
@@ -434,9 +430,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             snapScaleChanges = snapScaleChanges || instant || !animate
             activeSweepRows.clear()
             for (row in rows) row.sweepState.reset()
+            lineTimeline?.resetForSeek()
             emphasizedLyricIds.clear()
-            candidateLyricIds.clear()
-            lastPreparedCueBegin = Long.MIN_VALUE
             lastDispatched = Long.MIN_VALUE
             seekFollowRequested = true
             browsing = false
@@ -604,7 +599,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun updatePosition(force: Boolean = false, now: Long = SystemClock.uptimeMillis()) {
         currentTime = playbackClock.position(now, lastDispatched)
-        if (!force && currentTime == lastDispatched) return
+        if (!force && currentTime == lastDispatched &&
+            !(lineTimeline?.hasPending == true && pendingMovePosition == NO_POSITION &&
+                !pendingResize && now >= moveEndAt)) return
         val value = song ?: return
         if (isComputingLayout) return
         lastDispatched = currentTime
@@ -616,88 +613,43 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var targetId = if (emphasizedLyricIds.size() > 0) selectedId else NO_POSITION
         var tailId = if (targetId != NO_POSITION) selectedTailId else NO_POSITION
         var duration = if (targetId != NO_POSITION) selectedDuration else 750L
-        var latestPrepared: Row? = null
         var gap: Row? = null
         var credits: Row? = null
         var acceptedGroup = false
         val timed = hasPlaybackAnchor && value.timing != "None" && value.lines.isNotEmpty()
         if (timed) for (row in rows) {
-            if (row.lyric != null) {
-                val latest = latestPrepared
-                if (currentTime >= row.presentationAt && (latest == null || row.cueBegin > latest.cueBegin ||
-                    (row.cueBegin == latest.cueBegin && row.lyricIndex > latest.lyricIndex))) {
-                    latestPrepared = row
-                }
-            } else if (row.dots) {
+            if (row.dots) {
                 if (currentTime >= row.begin && currentTime < row.end + 200L) gap = row
-            } else if (currentTime >= row.presentationAt) credits = row
+            } else if (row.lyric == null && currentTime >= row.presentationAt) credits = row
         }
-        val prepared = latestPrepared
-        if (gap != null && prepared != null && prepared.id > gap.id) gap = null
+        val timeline = lineTimeline
+        val motionBusy = animate && (pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt)
+        val lineEvent = timed && timeline?.update(currentTime, playing, motionBusy) == true
+        val gapRow = gap
+        if (gapRow != null && timeline != null && rows.any {
+                it.lyric != null && it.id > gapRow.id && timeline.contains(it.lyricIndex)
+            }) gap = null
         val preparingGap = gap != null && currentTime >= gap.presentationAt
         val activeBlurGap = gap?.takeIf { preparingGap }
         if (blurGap !== activeBlurGap) {
             blurGap = activeBlurGap
             blurTargetsDirty = true
         }
-        val queryChanged = prepared != null && prepared.cueBegin != lastPreparedCueBegin
-        if (prepared != null && queryChanged) lastPreparedCueBegin = prepared.cueBegin
-        if (prepared != null && queryChanged && !preparingGap) {
-            candidateLyricIds.clear()
-            var hasBackground = false
-            for (row in rows) {
-                val lyric = row.lyric ?: continue
-                if (currentTime >= row.presentationAt && (row.cueBegin == prepared.cueBegin ||
-                    (row.cueBegin <= prepared.cueBegin && prepared.cueBegin < row.cueEnd))) {
-                    candidateLyricIds.put(row.id, true)
-                    if (lyric.background.text.isNotBlank() || lyric.background.tokens.isNotEmpty()) hasBackground = true
-                }
-            }
-            // The APK's backing-line branch also needs word IDs unavailable in the local parser.
-            if (value.timing == "Word" && hasBackground) {
-                for (i in candidateLyricIds.size() - 1 downTo 0) {
-                    val id = candidateLyricIds.keyAt(i)
-                    if (id != prepared.id && !emphasizedLyricIds[id]) candidateLyricIds.delete(id)
-                }
-                candidateLyricIds.put(prepared.id, true)
-            }
-            var first: Row? = null
-            var last: Row? = null
-            var oldTailIndex = -1
-            var previousIndex = -1
-            var contiguous = true
-            var intersects = false
-            var hasAddition = false
-            for (row in rows) {
-                if (emphasizedLyricIds[row.id]) oldTailIndex = row.lyricIndex
-                if (!candidateLyricIds[row.id]) continue
-                if (first == null) first = row
-                if (previousIndex >= 0 && row.lyricIndex != previousIndex + 1) contiguous = false
-                previousIndex = row.lyricIndex
-                last = row
-                if (emphasizedLyricIds[row.id]) intersects = true else hasAddition = true
-            }
-            val groupFirst = first
-            val groupLast = last
-            // Non-empty subsets (including equality) leave the accepted group and its animations intact.
-            if (hasAddition && groupFirst != null && groupLast != null) {
-                targetId = if (intersects && !contiguous && groupLast.lyricIndex > oldTailIndex) {
-                    groupLast.id
-                } else groupFirst.id
-                tailId = groupLast.id
-                duration = groupLast.duration
-                if (value.timing == "Word") {
-                    for (i in 0 until candidateLyricIds.size()) {
-                        val id = candidateLyricIds.keyAt(i)
-                        if (emphasizedLyricIds[id]) continue
-                        val row = rows[id - 1]
-                        if (row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) && !activeSweepRows.contains(row)) {
-                            activeSweepRows.add(row)
-                        }
-                    }
+        if (lineEvent && timeline != null) {
+            duration = timeline.duration
+            selectedDuration = duration
+            if (timeline.groupChanged && !preparingGap) {
+                for (row in rows) {
+                    if (row.lyric == null || !timeline.contains(row.lyricIndex) || emphasizedLyricIds[row.id]) continue
+                    if (value.timing == "Word" && row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) &&
+                        !activeSweepRows.contains(row)) activeSweepRows.add(row)
                 }
                 emphasizedLyricIds.clear()
-                for (i in 0 until candidateLyricIds.size()) emphasizedLyricIds.put(candidateLyricIds.keyAt(i), true)
+                for (row in rows) if (row.lyric != null && timeline.contains(row.lyricIndex)) {
+                    emphasizedLyricIds.put(row.id, true)
+                }
+                targetId = rows.firstOrNull { it.lyricIndex == timeline.anchor && it.lyric != null }?.id ?: NO_POSITION
+                tailId = rows.firstOrNull { it.lyricIndex == timeline.tail && it.lyric != null }?.id ?: NO_POSITION
                 blurTargetsDirty = true
                 acceptedGroup = true
             }
@@ -752,7 +704,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val targetIndex = if (targetId == NO_POSITION) NO_POSITION else displayed.indexOfFirst { it.id == targetId }
         if (timed && (acceptedGroup || topologyReflow || targetIndex != selected || instant || seekFollowRequested)) {
-            val visibleActive = isActiveVisible()
             val snap = instant || (topologyReflow && !topologySnapshotCaptured)
             selected = targetIndex
             selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
@@ -763,6 +714,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 moveTo(selected, snap, preserveCapturedPositions = topologySnapshotCaptured)
                 snapScaleChanges = snapScaleChanges || snap || !animate
                 seekFollowRequested = false
+            }
+        }
+        if (timed && value.timing == "Word" && timeline != null && (lineEvent || timeline.predictionsDirty)) {
+            val releaseAt = when {
+                pendingMovePosition != NO_POSITION || pendingResize -> Long.MAX_VALUE
+                !animate || now >= moveEndAt -> currentTime
+                !playing -> Long.MAX_VALUE
+                else -> currentTime + (moveEndAt - now).coerceAtLeast(0L)
+            }
+            timeline.predictDepartures(currentTime, releaseAt)
+            for (row in activeSweepRows) {
+                if (!emphasizedLyricIds[row.id]) continue
+                val departure = timeline.departureAt(row.lyricIndex)
+                row.sweepState.completeBy(if (departure == Long.MAX_VALUE) departure else departure + LyricMotion.wordLeadMs)
             }
         }
         updateSweepRows()
@@ -822,6 +787,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val deferRetirement = animate && !touch && !browsing && scrollState == SCROLL_STATE_IDLE &&
             (pendingMovePosition != NO_POSITION || now < view.lineMoveNotBefore)
         val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, deferRetirement)
+        if (row.lyric != null) {
+            lineTimeline?.bind(row.lyricIndex)
+            if (emphasized) lineTimeline?.observeMainWords(row.lyricIndex, currentTime + LyricMotion.wordLeadMs)
+        }
         if (emphasized) {
             if (row.retiring) {
                 row.retiring = false
@@ -1038,6 +1007,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         positionsBeforeMove.clear()
         moveEndAt = if (moving) now + duration + lastDelay else 0L
+        lineTimeline?.invalidatePredictions()
         if (moving) postInvalidateOnAnimation() else clearMoveSpace()
     }
 
@@ -1079,31 +1049,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun makeRows(song: LyricSong?): List<Row> = buildList {
         if (song == null) return@buildList
-        val cueBegins = LongArray(song.lines.size)
-        val cueEnds = LongArray(song.lines.size)
-        for ((index, lyric) in song.lines.withIndex()) {
-            val begin = lyric.paragraphBegin
-            val end = lyric.paragraphEnd
-            val paragraphTimed = begin != null && end != null && end > begin
-            cueBegins[index] = if (paragraphTimed) begin!! else lyric.begin
-            cueEnds[index] = if (paragraphTimed) end!! else lyric.end
-        }
-        val timingOrder = song.lines.indices.sortedWith(compareBy<Int> { cueBegins[it] }.thenBy { it })
-        val durations = LongArray(song.lines.size)
-        val presentationTimes = LongArray(song.lines.size)
-        var lead = 500L
-        for (order in timingOrder.indices) {
-            val index = timingOrder[order]
-            val nextIndex = timingOrder.getOrNull(order + 1)
-            durations[index] = if (song.timing == "Word") {
-                LyricMotion.lineDuration(if (nextIndex == null) 0L else cueBegins[nextIndex] - cueEnds[index])
-            } else 750L
-            if (order > 0 && song.timing == "Word") {
-                val previous = timingOrder[order - 1]
-                if (cueBegins[index] != cueBegins[previous]) lead = durations[previous]
-            }
-            presentationTimes[index] = (cueBegins[index] - lead).coerceAtLeast(0L)
-        }
         var end = 0L
         var id = 1
         for ((index, lyric) in song.lines.withIndex()) {
@@ -1112,8 +1057,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val gapPresentationAt = if (index == 0) end else end + 300L
                 add(Row(id++, end, lyric.begin, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
             }
-            add(Row(id++, lyric.begin, lyric.end, presentationTimes[index], durations[index], lyric,
-                lyricIndex = index, cueBegin = cueBegins[index], cueEnd = cueEnds[index]))
+            add(Row(id++, lyric.begin, lyric.end, lyric = lyric, lyricIndex = index))
             end = maxOf(end, lyric.end)
         }
         val creditNames = song.credits.filter { it.isNotBlank() }
