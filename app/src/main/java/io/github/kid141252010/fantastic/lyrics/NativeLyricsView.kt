@@ -859,9 +859,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
             val row = displayed.getOrNull(getChildAdapterPosition(view)) ?: continue
-            if (row.lyric != null && !row.retiring && (view.isLineEmphasized || view.hasActiveTextSweep(now))) {
-                nextBlurTextIds.put(row.id, true)
-            }
+            if (row.lyric != null && !row.retiring && view.hasActiveTextSweep(now)) nextBlurTextIds.put(row.id, true)
         }
         if (!sameIds(blurTextIds, nextBlurTextIds)) {
             copyIds(nextBlurTextIds, blurTextIds)
@@ -924,7 +922,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             LyricBlur.radius(if (relative < 0) relative else relative + 1)
         } else {
             if (blurFocus.size() == 0) return 0f
-            var nearest = 22f
+            var nearest = 18f
             for (i in 0 until blurFocus.size()) nearest = minOf(nearest, LyricBlur.radius(ordinal - blurFocus.keyAt(i)))
             nearest
         }

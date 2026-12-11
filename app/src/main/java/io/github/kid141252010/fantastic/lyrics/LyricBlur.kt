@@ -10,14 +10,14 @@ internal object LyricBlur {
     const val MAX_RADIUS = 32
 
     fun radius(distance: Int): Float = when {
-        distance <= -3 -> 22f
-        distance == -2 -> 17f
-        distance == -1 -> 13f
+        distance <= -3 -> 18f
+        distance == -2 -> 13f
+        distance == -1 -> 9f
         distance == 0 -> 0f
-        distance == 1 -> 8f
-        distance == 2 -> 13f
-        distance == 3 -> 17f
-        else -> 22f
+        distance == 1 -> 4f
+        distance == 2 -> 9f
+        distance == 3 -> 13f
+        else -> 18f
     }
 
     fun offset(radius: Float, offsetPx: Int): Float =
