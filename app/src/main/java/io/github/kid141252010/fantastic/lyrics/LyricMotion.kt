@@ -50,7 +50,7 @@ internal object LyricMotion {
     const val lineAlphaEnterDelayMs = 250L
     const val lineAlphaExitDelayMs = 0L
     const val lineAlphaEnterMs = 250L
-    const val lineAlphaExitMs = 33L
+    const val lineAlphaExitMs = 150L
     const val backingEnterDelayFraction = .85f
     const val backingEnterMs = 500L // scale + alpha
     const val backingExitScaleMs = 500L
@@ -83,15 +83,20 @@ internal object LyricMotion {
         return (6.25f * (5 * n - (n + 1) * n / 2f)).roundToInt().toLong()
     }
 
-    // Critically damped line move: the row accelerates at once and settles without overshoot.
-    private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
-    private val lineSettleProgress = 1.0 - (1.0 + lineSettle) * exp(-lineSettle)
+    // Underdamped line move: the row passes its target by about 5% and settles back.
+    private const val lineDamping = .7
+    private const val lineDecay = 6.908 // the envelope keeps 1e-3 of the distance at the end
+    private val lineFrequency = lineDecay * sqrt(1.0 - lineDamping * lineDamping) / lineDamping
+    private val lineSettleProgress = 1.0 - exp(-lineDecay) *
+        (cos(lineFrequency) + lineDecay / lineFrequency * sin(lineFrequency))
 
     fun lineSpring(fraction: Float): Float {
         if (fraction <= 0f) return 0f
         if (fraction >= 1f) return 1f
-        val u = lineSettle * fraction.toDouble()
-        return ((1.0 - (1.0 + u) * exp(-u)) / lineSettleProgress).toFloat()
+        val t = fraction.toDouble()
+        val remaining = exp(-lineDecay * t) *
+            (cos(lineFrequency * t) + lineDecay / lineFrequency * sin(lineFrequency * t))
+        return ((1.0 - remaining) / lineSettleProgress).toFloat()
     }
 
     internal inline fun sampleLiftSpring(
