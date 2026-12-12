@@ -114,6 +114,17 @@ internal class LyricInkView(context: Context) : View(context) {
             return maxOf(time, mapped, acceleratedThrough)
         }
 
+        /** Mask-clock slope for the word lift. Pure: it must track [maskTime] without touching its state. */
+        fun liftRate(time: Long): Double {
+            if (!active || naturalEnd == Long.MIN_VALUE || completionDeadline == Long.MAX_VALUE ||
+                naturalEnd <= completionDeadline) return 1.0
+            val start = maxOf(segmentRealStart, completionDeadline - (naturalEnd - completionDeadline))
+            if (time <= start || time >= completionDeadline) return 1.0
+            val span = (completionDeadline - start).toDouble()
+            if (span <= 0.0) return 1.0
+            return ((naturalEnd - maxOf(segmentMaskStart, start)).toDouble() / span).coerceIn(1.0, 4.0)
+        }
+
         fun observe(time: Long) {
             if (active) {
                 startedThrough = maxOf(startedThrough, time)
@@ -290,6 +301,11 @@ internal class LyricInkView(context: Context) : View(context) {
     private var alphaDuration = 0L
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
+    private var wordLiftClock = Long.MIN_VALUE
+    private var wordLiftSampleAt = Long.MIN_VALUE
+    private var wordLiftReturnElapsed = 0L
+    private var wordLiftReturnSampleAt = Long.MIN_VALUE
+    private var wordLiftReturnRate = 0.0
 
     private var appliedBlurRadius = -1
 
@@ -318,6 +334,11 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun resetWordLift() {
         wordLiftTime = Long.MIN_VALUE
         wordLiftReturnAt = Long.MIN_VALUE
+        wordLiftClock = Long.MIN_VALUE
+        wordLiftSampleAt = Long.MIN_VALUE
+        wordLiftReturnElapsed = 0L
+        wordLiftReturnSampleAt = Long.MIN_VALUE
+        wordLiftReturnRate = 0.0
     }
 
     private fun wordLiftAt(glyph: Glyph, time: Long): Float {
@@ -542,7 +563,12 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         } else if (emphasized != this.emphasized) {
             if (emphasized) resetWordLift()
-            else if (wordLiftTime != Long.MIN_VALUE) wordLiftReturnAt = now
+            else if (wordLiftTime != Long.MIN_VALUE) {
+                wordLiftReturnAt = now
+                wordLiftReturnSampleAt = now
+                wordLiftReturnElapsed = 0L
+                wordLiftReturnRate = 0.0
+            }
             scaleFrom = if (emphasized) LyricMotion.normalScale else 1f
             scaleTarget = target
             scaleAt = now + if (emphasized) LyricMotion.scaleEnterDelayMs else LyricMotion.scaleExitDelayMs
@@ -1550,24 +1576,38 @@ internal class LyricInkView(context: Context) : View(context) {
         val backingScale = currentBackingScale(now)
         val ink = currentAlpha(now)
         prepareWordMotion(ink)
+        val liftRate = sweepState?.liftRate(position + LyricMotion.wordLeadMs) ?: 1.0
         val returningLift = !reduceMotion && wordLiftReturnAt != Long.MIN_VALUE
         var remaining = 1f
         var settledBelowPx = 0f
         if (returningLift) {
-            val elapsed = now - wordLiftReturnAt
+            // The fall-back keeps wall-clock pacing so it still finishes while paused, but it inherits
+            // the compression of the sweep it retires from instead of drifting back to natural speed.
+            if (wordLiftReturnRate == 0.0) wordLiftReturnRate = liftRate
+            val wallDelta = if (wordLiftReturnSampleAt == Long.MIN_VALUE) 0L
+                else (now - wordLiftReturnSampleAt).coerceAtLeast(0L)
+            wordLiftReturnSampleAt = now
+            wordLiftReturnElapsed += (wallDelta * wordLiftReturnRate).toLong()
+            val elapsed = wordLiftReturnElapsed
             LyricMotion.sampleLiftSpring(elapsed, withVelocity = true) { remainingSample, velocityPerSecond ->
                 remaining = remainingSample.toFloat()
                 if (elapsed > 0L) {
                     settledBelowPx = minOf(
                         0.75 / abs(remainingSample),
-                        46.875 / abs(velocityPerSecond),
+                        46.875 / (abs(velocityPerSecond) * wordLiftReturnRate),
                     ).toFloat()
                 }
             }
         } else {
-            wordLiftTime = if (isWord && emphasized && !reduceMotion && ink > 0f) {
-                position + LyricMotion.wordLeadMs
-            } else Long.MIN_VALUE
+            val liftTime = position + LyricMotion.wordLeadMs
+            val delta = liftTime - wordLiftSampleAt
+            wordLiftClock = if (wordLiftSampleAt == Long.MIN_VALUE || delta < 0L || delta > 250L) {
+                liftTime
+            } else {
+                wordLiftClock + (delta * liftRate).toLong()
+            }
+            wordLiftSampleAt = liftTime
+            wordLiftTime = if (isWord && emphasized && !reduceMotion && ink > 0f) wordLiftClock else Long.MIN_VALUE
         }
         val scale = if (isStatic) 1f else currentScale(now)
         val saved = canvas.save()

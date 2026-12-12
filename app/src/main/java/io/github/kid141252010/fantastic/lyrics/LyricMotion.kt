@@ -3,6 +3,7 @@ package io.github.kid141252010.fantastic.lyrics
 import android.view.animation.PathInterpolator
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -60,9 +61,10 @@ internal object LyricMotion {
     const val blurTransitionMs = 300L
     const val blurRestoreMs = 1000L
     const val followRestoreMs = 3000L
-    // The word lift settles within about 0.45s, so its last whole-pixel step never lingers.
+    // The word lift envelope decays to 1% at liftSettleMs, so its last whole-pixel step lands at about 0.53s.
     private const val damping = .93
-    private const val omega = 11.0 // sqrt(121), unit mass
+    private const val liftSettleMs = 700L
+    private val omega = ln(100.0) / (damping * liftSettleMs / 1000.0) // unit mass
     private val frequency = omega * sqrt(1.0 - damping * damping)
 
     fun fraction(elapsed: Long, duration: Long): Float =
