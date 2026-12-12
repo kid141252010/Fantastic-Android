@@ -454,9 +454,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // First load snaps; an in-song seek retargets from the rows' current visible positions.
             instant = !hasPlaybackAnchor || !isLaidOut || !isAttachedToWindow
             snapScaleChanges = snapScaleChanges || instant || !animate
-            // A sync landing inside the move window only queues the new group; dropping the current
-            // display group here would retire the emphasized rows and re-enter them from full dark.
-            if (!(hasPlaybackAnchor && motionOwnsList(now))) {
+            // A sync landing while the list still owns what the rows show only queues the new group;
+            // dropping the current display group here would retire the emphasized rows and re-enter
+            // them from full dark.
+            if (!keepsDisplayGroup(now)) {
                 activeSweepRows.clear()
                 for (row in rows) row.sweepState.reset()
                 emphasizedLyricIds.clear()
@@ -478,6 +479,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     /** The queue gate shared by acceptance and by the seek reset, so both agree on who owns the list. */
     private fun motionOwnsList(now: Long): Boolean =
         animate && (pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt)
+
+    /** A layout pass rebuilds nothing, so the reset has to keep the display group until it is over. */
+    private fun keepsDisplayGroup(now: Long): Boolean =
+        hasPlaybackAnchor && (motionOwnsList(now) || isComputingLayout)
 
 
     override fun onAttachedToWindow() {
