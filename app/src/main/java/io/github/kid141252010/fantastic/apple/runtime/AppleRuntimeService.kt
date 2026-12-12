@@ -269,7 +269,9 @@ class AppleRuntimeService : Service() {
             is HiroPrompt.Sms -> AppleChallengeKind.SmsCode
         }
         val message = when (form) {
-            is HiroPrompt.Fallback -> if (form.failed) "failed" else ""
+            HiroPrompt.Fallback.Back -> ""
+            HiroPrompt.Fallback.Failed -> "failed"
+            HiroPrompt.Fallback.InitDenied -> "sms_init_denied"
             is HiroPrompt.Phones -> if (form.sentToFirst) "sent" else ""
             is HiroPrompt.Sms -> form.label
             HiroPrompt.Device -> ""

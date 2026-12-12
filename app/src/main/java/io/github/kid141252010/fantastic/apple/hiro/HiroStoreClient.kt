@@ -255,17 +255,19 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
                 failure.isEmpty() && result["customerMessage"] == "MZFinance.BadLogin.Configurator_message"
             if (challenge) {
                 if (code.isNotEmpty() || credential != null) throw HiroError("apple_verification_rejected")
-                var answer = verification(if (smsTried) HiroPrompt.Fallback(false) else HiroPrompt.Device)
+                var answer = verification(if (smsTried) HiroPrompt.Fallback.Back else HiroPrompt.Device)
                 if (answer.button == 1 && !smsTried) {
                     smsTried = true
-                    var failed = false
+                    var fallback = HiroPrompt.Fallback.Back
                     sms = try {
                         val device = currentProfile ?: HiroProvisioning.provisionStore(http, identity, loadBag(), region)
                             .also { currentProfile = it }
                         HiroSmsLogin(http, device, region, stage).authenticate(username, password, verification)
                     } catch (failure: HiroError) {
                         if (failure.diagnostic == "apple_login_cancelled") throw failure
-                        failed = true
+                        fallback = if (failure.diagnostic == "apple_sms_init_denied") {
+                            HiroPrompt.Fallback.InitDenied
+                        } else HiroPrompt.Fallback.Failed
                         if (failure.httpStatus in 100..599) stage("hiro_sms_http", failure.httpStatus)
                         null
                     }
@@ -276,7 +278,7 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
                         retried = false
                         continue
                     }
-                    answer = verification(HiroPrompt.Fallback(failed))
+                    answer = verification(fallback)
                 }
                 code = answer.code.filterNot { it.isWhitespace() }
                 if (code.length != 6 || code.any { it !in '0'..'9' }) throw HiroError("apple_verification_invalid")

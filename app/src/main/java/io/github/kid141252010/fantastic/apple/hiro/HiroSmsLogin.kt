@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 internal sealed interface HiroPrompt {
     object Device : HiroPrompt
-    class Fallback(val failed: Boolean) : HiroPrompt
+    enum class Fallback : HiroPrompt { Back, Failed, InitDenied }
     class Phones(val labels: List<String>, val sentToFirst: Boolean) : HiroPrompt
     class Sms(val label: String) : HiroPrompt
 }
@@ -50,8 +50,14 @@ internal class HiroSmsLogin(
             "Accept" to "*/*",
         )
         val response = http.request(url, headers = headers, method = "GET", maxBytes = 1_048_576)
-        if (response.status != 200) {
-            // Record the response class only. Never log cookies, URLs or server response text.
+        if (response.status != 200) reject(response, "hiro_sms_lookup_reply")
+        cookies.updateFromHeaders(url, response.headers)
+        return response
+    }
+
+    // Never expose text, headers, phone numbers or credentials in the login trace.
+    private fun reject(response: HiroHttpResponse, replyStage: String): Nothing {
+        try {
             val format = response.header("Content-Type").substringBefore(';').trim().lowercase()
             val kind = when {
                 response.body.isEmpty() -> 1
@@ -60,12 +66,17 @@ internal class HiroSmsLogin(
                 format.contains("json") -> 4
                 else -> 5
             }
+            stage(replyStage, kind)
+            if (kind == 3 || kind == 4) {
+                val doc = try { HiroPlist.decode(response.body) } catch (_: HiroError) { null }
+                val status = (doc?.get("Response").hiroMap() ?: doc)?.get("Status").hiroMap()
+                val code = (status?.get("ec") as? Number)?.toLong()
+                if (code != null && code in -99999L..99999L && code != 0L) stage("hiro_sms_error", code.toInt())
+            }
+        } finally {
             response.body.fill(0)
-            stage("hiro_sms_lookup_reply", kind)
-            throw HiroError(failure, response.status)
         }
-        cookies.updateFromHeaders(url, response.headers)
-        return response
+        throw HiroError(failure, response.status)
     }
 
     private fun request(
@@ -100,10 +111,7 @@ internal class HiroSmsLogin(
         val response = try {
             http.request(url, body, headers, method, maxBytes = 1_048_576)
         } finally { body.fill(0) }
-        if (response.status !in 200..201) {
-            response.body.fill(0)
-            throw HiroError(failure, response.status)
-        }
+        if (response.status !in 200..201) reject(response, "hiro_sms_auth_reply")
         cookies.updateFromHeaders(url, response.headers)
         return response
     }
@@ -168,7 +176,13 @@ internal class HiroSmsLogin(
                 stage("hiro_sms_missing_endpoint", missing)
                 throw HiroError(failure)
             }
-            val first = session(service, username, password)
+            val first = try {
+                session(service, username, password)
+            } catch (error: HiroError) {
+                // No trusted-phone request has been issued at this point.
+                if (error.httpStatus == 403) throw HiroError("apple_sms_init_denied", 403)
+                throw error
+            }
             val account = first["adsid"].hiroString()
             val auth = first["GsIdmsToken"].hiroString()
             require(account.isNotEmpty() && auth.isNotEmpty())

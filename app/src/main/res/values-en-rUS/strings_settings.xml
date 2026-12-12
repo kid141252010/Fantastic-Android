@@ -319,5 +319,6 @@
     <string name="apple_sms_sent">Enter the code sent by text to %1$s.</string>
     <string name="apple_sms_back">Use a trusted device instead</string>
     <string name="apple_sms_copy_diagnostics">Copy sign-in diagnostics</string>
+    <string name="apple_sms_init_denied">The request to start text verification was denied (403). No text was sent. Use a code from a trusted device.</string>
     <string name="apple_sms_fallback">Text verification could not be completed. Enter the code from a trusted device or cancel and sign in again.</string>
 </resources>

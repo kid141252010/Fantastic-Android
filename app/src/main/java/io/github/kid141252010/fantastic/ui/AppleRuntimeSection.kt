@@ -236,8 +236,10 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         }
                     }
                     AppleChallengeKind.SmsCode -> Text(AppText.get(R.string.apple_sms_sent, pending.message))
-                    AppleChallengeKind.DeviceOnly -> if (pending.message == "failed") {
-                        Text(AppText.get(R.string.apple_sms_fallback))
+                    AppleChallengeKind.DeviceOnly -> if (pending.message.isNotEmpty()) {
+                        val reason = if (pending.message == "sms_init_denied") R.string.apple_sms_init_denied
+                            else R.string.apple_sms_fallback
+                        Text(AppText.get(reason))
                         if (BuildConfig.DEBUG) CopyAppleLoginDiagnostics(app, R.string.apple_sms_copy_diagnostics)
                     }
                     else -> if (pending.message.isNotBlank()) Text(pending.message)

@@ -274,6 +274,7 @@
     <string name="apple_sms_sent">请输入发送至 %1$s 的短信验证码。</string>
     <string name="apple_sms_back">改用受信任设备验证码</string>
     <string name="apple_sms_copy_diagnostics">复制登录诊断</string>
+    <string name="apple_sms_init_denied">短信验证请求被拒绝（403），尚未发送短信。请使用受信任设备上的验证码。</string>
     <string name="apple_sms_fallback">这次未能完成短信验证。你仍可输入受信任设备上的验证码，或取消后重新登录。</string>
     <string name="settings_apple_runtime_verification">验证码</string>
     <string name="settings_apple_runtime_error_rejected">Apple 未接受这次登录。请确认账号信息并按提示完成账号验证。</string>
