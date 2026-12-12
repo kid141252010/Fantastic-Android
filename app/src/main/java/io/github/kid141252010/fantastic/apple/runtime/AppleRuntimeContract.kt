@@ -142,7 +142,9 @@ internal class AppleRuntimeChallenge private constructor(
 
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
-    "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
+    "hiro_store_switch" -> value == 1
+    "hiro_catalog_token", "hiro_music_token",
+    "hiro_bag", "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
     else -> false
 }
 
@@ -155,12 +157,16 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_login_service_unavailable", "apple_auth_action_unsupported",
     "apple_auth_credentials_failed", "apple_auth_protocol_failed", "apple_device_identifier_unavailable",
     "apple_session_migration_required", "apple_profile_provision_failed", "apple_sap_failed",
+    "apple_store_bag_failed", "apple_store_response_invalid", "apple_store_region_failed",
+    "apple_profile_challenge_unexpected", "apple_verification_rejected", "apple_store_session_rejected",
+    "apple_http_failed", "apple_http_redirect_invalid", "apple_http_url_invalid", "apple_http_body_invalid",
     "apple_store_login_failed", "apple_amp_token_failed", "apple_fps_failed", "apple_cbc_error",
 )
+private val APPLE_STORE_HTTP = Regex("apple_store_http_[1-5][0-9]{2}")
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
 internal fun isAppleLoginDiagnostic(value: String): Boolean =
-    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
+    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value) || APPLE_STORE_HTTP.matches(value)
 
 /** Non-secret identity retained for one authenticated runtime session. */
 internal class AppleDeviceSession internal constructor(

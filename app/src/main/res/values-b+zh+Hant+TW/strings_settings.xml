@@ -275,6 +275,13 @@
     <string name="settings_apple_runtime_error_migration">Apple 登入方式已更新，請重新登入一次。</string>
     <string name="settings_apple_runtime_error_provision">Apple 裝置佈建未完成，請檢查連線後重試。</string>
     <string name="settings_apple_runtime_error_sap">無法建立 Apple 安全工作階段，請檢查連線後重試。</string>
+    <string name="settings_apple_runtime_error_bag">無法取得 Apple 商店設定，請稍後再試。</string>
+    <string name="settings_apple_runtime_error_device">Apple 再次要求設定裝置。已保留原裝置資料，請稍後再試。</string>
+    <string name="settings_apple_runtime_error_region">Apple 商店地區切換未完成，請稍後重新登入。</string>
+    <string name="settings_apple_runtime_error_code">Apple 未接受驗證碼，請重新登入並使用最新的驗證碼。</string>
+    <string name="settings_apple_runtime_error_session">Apple 登入工作階段已失效，請重新登入。</string>
+    <string name="settings_apple_runtime_error_reply">無法讀取 Apple 的登入回應，請稍後再試。</string>
+    <string name="settings_apple_runtime_error_connection">Apple 登入要求未完成，請檢查網路連線或稍後再試。</string>
     <string name="settings_apple_runtime_error_store">Apple 帳號登入未完成，請確認帳號資訊後重試。</string>
     <string name="settings_apple_runtime_error_amp">Apple 音樂權杖暫未就緒。已保留加密登入工作階段，可稍後點檢查重試。</string>
     <string name="settings_apple_runtime_error_deferred">暫時無法唯讀驗證 Apple 工作階段，已保留加密記錄。請檢查連線後重試。</string>

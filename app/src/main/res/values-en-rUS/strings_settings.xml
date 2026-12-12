@@ -275,6 +275,13 @@
     <string name="settings_apple_runtime_error_migration">Apple sign-in has changed. Please sign in once again.</string>
     <string name="settings_apple_runtime_error_provision">Apple device provisioning did not complete. Check your connection and retry.</string>
     <string name="settings_apple_runtime_error_sap">Unable to establish an Apple secure session. Check your connection and retry.</string>
+    <string name="settings_apple_runtime_error_bag">Could not load Apple Store settings. Try again later.</string>
+    <string name="settings_apple_runtime_error_device">Apple requested device setup again. Existing device details were preserved. Try again later.</string>
+    <string name="settings_apple_runtime_error_region">Could not switch Apple Store regions. Sign in again later.</string>
+    <string name="settings_apple_runtime_error_code">Apple did not accept the verification code. Sign in again with the latest code.</string>
+    <string name="settings_apple_runtime_error_session">Your Apple session is no longer valid. Sign in again.</string>
+    <string name="settings_apple_runtime_error_reply">Could not read the Apple sign-in response. Try again later.</string>
+    <string name="settings_apple_runtime_error_connection">Apple sign-in request failed. Check your connection or try again later.</string>
     <string name="settings_apple_runtime_error_store">Apple Account sign-in did not complete. Check your account details and retry.</string>
     <string name="settings_apple_runtime_error_amp">Apple Music tokens are not ready. The encrypted store session is retained; use Check to retry later.</string>
     <string name="settings_apple_runtime_error_deferred">Read-only Apple session validation is unavailable. The encrypted record is retained; check your connection and retry.</string>

@@ -31,11 +31,8 @@ internal class HiroSapSession internal constructor(private val mac:ByteArray,pri
 }
 internal object HiroSap {
     private const val DIAG="apple_sap_failed"
-    fun open(http:HiroHttp,profile:HiroDeviceProfile,bag:Map<String,Any?>):HiroSapSession {
+    fun open(http:HiroHttp,headers:Map<String, String>,bag:Map<String,Any?>):HiroSapSession {
         try {
-            val headers=mapOf("User-Agent" to HiroProvisioning.STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist",
-                "Accept-Language" to "en-US","X-Apple-AMD-M" to profile.machineIdHeader(),"X-Apple-AMD" to profile.otpHeader(),
-                "X-Apple-Store-Front" to profile.storefront)
             val certResponse=http.request(hiroAppleUrl(bag["sign-sap-setup-cert"],DIAG),headers=headers,maxBytes=1_048_576)
             hiroCheck(certResponse.status==200,DIAG)
             val cert=hiroBinary(HiroPlist.decode(certResponse.body),"sign-sap-setup-cert",DIAG)

@@ -66,15 +66,38 @@ private fun cleanSubscription(raw: Map<String, Any?>): Map<String, Any?> = linke
     raw["music"].hiroMap()?.let { put("music", cleanSubscription(it)) }
 }
 
-internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfile) {
+// Store header includes a numeric region followed by an optional routing suffix.
+private val storeLanguages = mapOf(
+    "143441" to "en-US", "143442" to "fr-FR", "143443" to "de-DE", "143444" to "en-GB",
+    "143445" to "de-AT", "143446" to "nl-BE", "143447" to "fi-FI", "143448" to "el-GR",
+    "143449" to "en-IE", "143450" to "it-IT", "143451" to "fr-LU", "143452" to "nl-NL",
+    "143453" to "pt-PT", "143454" to "es-ES", "143455" to "en-CA", "143456" to "sv-SE",
+    "143457" to "nb-NO", "143458" to "da-DK", "143459" to "de-CH", "143460" to "en-AU",
+    "143461" to "en-NZ", "143462" to "ja-JP", "143463" to "zh-HK", "143464" to "en-SG",
+    "143465" to "zh-CN", "143466" to "ko-KR", "143467" to "en-IN", "143468" to "es-MX",
+    "143469" to "ru-RU", "143470" to "zh-TW", "143471" to "vi-VN", "143472" to "en-ZA",
+    "143473" to "ms-MY", "143474" to "en-PH", "143475" to "th-TH", "143476" to "id-ID",
+    "143478" to "pl-PL", "143479" to "ar-SA", "143480" to "tr-TR", "143481" to "ar-AE",
+    "143482" to "hu-HU", "143483" to "es-CL", "143489" to "cs-CZ", "143491" to "he-IL",
+    "143492" to "uk-UA", "143501" to "es-CO", "143503" to "pt-BR", "143505" to "es-AR",
+    "143507" to "es-PE", "143515" to "zh-MO", "143516" to "ar-EG", "143561" to "en-NG",
+)
+
+internal fun storeLanguage(storefront: String): String =
+    storeLanguages[storefront.substringBefore('-').substringBefore(',')] ?: "en-US"
+
+internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDeviceProfile?) {
+    var currentProfile = initialProfile
+        private set
+    val profile: HiroDeviceProfile get() = currentProfile ?: throw HiroError("apple_profile_provision_failed")
     var sap: HiroSapSession? = null
     private var bag: Map<String, Any?>? = null
-    private var storefront = "143441"
+    private var storefront = initialProfile?.storefront ?: "143441"
     internal fun cachedBagEndpoint(name: String): String? = bag?.get(name) as? String
 
     fun loadBag(): Map<String, Any?> {
         bag?.let { return it }
-        var url = "https://init.itunes.apple.com/bag.xml?ix=6"
+        var url = "https://init.itunes.apple.com/bag.xml?ix=6&format=json&locale=${storeLanguage(storefront)}"
         for (hop in 0..3) {
             val response = http.request(url, headers = mapOf("User-Agent" to HIRO_STORE_AGENT))
             if (response.status in HiroOkHttp.REDIRECTS) {
@@ -83,65 +106,124 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
                 continue
             }
             if (response.status != 200) throw HiroError("apple_store_bag_failed", response.status)
-            val document = HiroPlist.decode(response.body)
+            val document = try { HiroPlist.decode(response.body) } catch (_: HiroError) { throw HiroError("apple_store_bag_failed") }
             val loaded = document["urlBag"].hiroMap() ?: document
-            storefront = loaded["storeFrontId"].hiroString().let { id -> if (id.isEmpty()) "143441" else id + loaded["storefront-header-suffix"].hiroString() }
+            storefront = loaded["storeFrontId"].hiroString().let { id -> if (id.isEmpty()) storefront else id + loaded["storefront-header-suffix"].hiroString() }
             bag = loaded
             return loaded
         }
         throw HiroError("apple_store_bag_failed")
     }
 
-    private fun baseHeaders(): MutableMap<String, String> = linkedMapOf(
-        "User-Agent" to HIRO_STORE_AGENT, "Content-Type" to "application/x-apple-plist", "Accept-Language" to "en-US",
-        "X-Apple-Store-Front" to storefront, "X-Apple-AMD-M" to profile.machineIdHeader(), "X-Apple-AMD" to profile.otpHeader(),
-    )
+    fun baseHeaders(region: String = storefront): MutableMap<String, String> = linkedMapOf(
+        "User-Agent" to HIRO_STORE_AGENT,
+        "Content-Type" to "application/x-apple-plist",
+        "Accept-Language" to storeLanguage(region),
+        "X-Apple-Store-Front" to region,
+    ).apply {
+        currentProfile?.let {
+            put("X-Apple-AMD-M", it.machineIdHeader())
+            put("X-Apple-AMD", it.otpHeader())
+        }
+    }
 
-    fun login(username: String, password: String, verification: () -> String): HiroStoreSession {
+    fun login(
+        username: String,
+        password: String,
+        identity: HiroIdentity,
+        verification: () -> String,
+        stage: (String, Int) -> Unit,
+    ): HiroStoreSession {
         if (username.isEmpty() || password.isEmpty()) throw HiroError("apple_store_login_failed")
         val signer = sap ?: throw HiroError("apple_sap_failed")
-        var url = loadBag()["authenticateAccount"] as? String ?: throw HiroError("apple_store_login_failed")
+        var url = loadBag()["authenticateAccount"] as? String ?: throw HiroError("apple_store_bag_failed")
         HiroUrls.requireApple(url)
         val jar = HiroCookieJar()
         var code = ""
         var retried = false
-        var verificationRequested = false
+        var switched = false
         var redirects = 0
         while (true) {
-            val body = HiroPlist.encode(linkedMapOf("attempt" to if (code.isEmpty() && !retried) "1" else "2",
-                "appleId" to username, "password" to password + code, "rmp" to "0", "createSession" to "true", "why" to "signIn", "guid" to profile.guid))
-            val headers = baseHeaders()
-            jar.headerFor(url).takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
-            headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signer.sign(body))
-            val response = try { http.request(url, body, headers, "POST") } finally { body.fill(0) }
+            val body = HiroPlist.encode(linkedMapOf(
+                "attempt" to if (code.isEmpty() && !retried) "1" else "2",
+                "appleId" to username,
+                "password" to password + code,
+                "rmp" to "0",
+                "createSession" to "true",
+                "why" to "signIn",
+                "guid" to (currentProfile?.guid ?: identity.wrapperGuid),
+            ))
+            val response = try {
+                val headers = baseHeaders()
+                jar.headerFor(url).takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
+                headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signer.sign(body))
+                http.request(url, body, headers, "POST")
+            } finally { body.fill(0) }
             jar.updateFromHeaders(url, response.headers)
             if (response.status == 302 || response.status == 307) {
-                if (++redirects > 3) throw HiroError("apple_store_login_failed")
+                if (++redirects > 3) throw HiroError("apple_http_redirect_invalid")
                 url = HiroUrls.redirect(url, response.header("Location"))
                 continue
             }
-            if (response.status != 200) throw HiroError("apple_store_login_failed", response.status)
-            val result = try { HiroPlist.decode(response.body) } catch (_: HiroError) { throw HiroError("apple_store_login_failed") }
+            if (response.status != 200) throw HiroError("apple_store_http_${response.status}", response.status)
+            val result = try {
+                HiroPlist.decode(response.body)
+            } catch (_: HiroError) {
+                throw HiroError("apple_store_response_invalid")
+            } finally {
+                response.body.fill(0)
+            }
+            val next = response.header("x-set-apple-store-front").trim()
+            val region = next.ifEmpty { response.header("x-apple-store-front").trim() }.ifEmpty { storefront }
+            if (response.header("X-Apple-AMD-Action").trim().equals("SP", true) ||
+                result["customerMessage"].hiroString().startsWith("AMD-Action::SP")) {
+                // Never overwrite a provisioned identity, even if challenged again.
+                if (currentProfile != null || code.isNotEmpty()) throw HiroError("apple_profile_challenge_unexpected")
+                stage("hiro_provision", 1)
+                currentProfile = HiroProvisioning.provisionStore(http, identity, loadBag(), region, response.header("X-Apple-AMD-Data"))
+                storefront = region
+                stage("hiro_provision", 2)
+                continue
+            }
             val action = result["action"].hiroMap()
-            val allowed = result["m-allowed"] == true
+            val allowed = when (result["m-allowed"]) {
+                true, 1, 1L, "1", "true" -> true
+                else -> false
+            }
             val acceptedAction = action?.get("kind") == "SetUserAndReset" || result["action"] == null || action?.isEmpty() == true
             if (allowed && acceptedAction && result["dsPersonId"].hiroString().isNotEmpty() && result["passwordToken"].hiroString().isNotEmpty()) {
                 jar.mergeBodyCookies(url, result["cookies"])
-                val sf = response.header("x-set-apple-store-front").ifEmpty { response.header("x-apple-store-front") }.ifEmpty { storefront }
-                return HiroStoreSession(profile.guid, HIRO_STORE_AGENT, profile.machineIdHeader(), sf, jar, persistableAccount(result))
+                if (currentProfile == null) {
+                    // Some endpoints accept the account without an inline device challenge.
+                    stage("hiro_provision", 1)
+                    currentProfile = HiroProvisioning.provisionStore(http, identity, loadBag(), region)
+                    stage("hiro_provision", 2)
+                }
+                storefront = region
+                return HiroStoreSession(profile.guid, HIRO_STORE_AGENT, profile.machineIdHeader(), region, jar, persistableAccount(result))
             }
             val failure = result["failureType"].hiroString()
-            val challenge = result["errorCode"].hiroString() == "-22947" ||
+            val error = result["errorCode"].hiroString()
+            if (action?.get("kind") == "SetUserAndReset" && failure.isEmpty() && error.isEmpty() &&
+                next.isNotEmpty() && next != storefront) {
+                if (switched) throw HiroError("apple_store_region_failed")
+                switched = true
+                storefront = next
+                code = ""
+                stage("hiro_store_switch", 1)
+                continue
+            }
+            val challenge = error == "-22947" ||
                 failure.isEmpty() && result["customerMessage"] == "MZFinance.BadLogin.Configurator_message"
             if (challenge) {
-                if (verificationRequested) throw HiroError("apple_store_login_failed")
-                verificationRequested = true
+                if (code.isNotEmpty()) throw HiroError("apple_verification_rejected")
                 code = verification().filterNot { it.isWhitespace() }
-                if (code.length != 6 || code.any { it !in '0'..'9' }) throw HiroError("apple_auth_action_unsupported")
+                if (code.length != 6 || code.any { it !in '0'..'9' }) throw HiroError("apple_verification_invalid")
                 continue
             }
             if (failure == "-5000" && !retried && code.isEmpty()) { retried = true; continue }
-            throw HiroError("apple_store_login_failed")
+            val reason = error.toIntOrNull() ?: failure.toIntOrNull()
+            throw HiroError(if (reason == null) "apple_store_login_failed" else "apple_auth_rejected_$reason")
         }
     }
 
@@ -153,7 +235,7 @@ internal class HiroStoreClient(val http: HiroHttp, val profile: HiroDeviceProfil
         for (hop in 0..3) {
             HiroUrls.requireApple(target)
             if (session.dsid.isEmpty() || session.passwordToken.isEmpty()) throw HiroError("apple_store_request_failed")
-            val final = baseHeaders()
+            val final = baseHeaders(session.storefront)
             if (verb == "GET" && headers.keys.none { it.equals("Content-Type", true) }) final.remove("Content-Type")
             for ((name, value) in headers) {
                 if (name.lowercase(java.util.Locale.ROOT) !in SERVICE_HEADERS) {

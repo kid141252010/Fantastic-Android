@@ -283,6 +283,15 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
         diagnostic == "apple_session_migration_required" -> R.string.settings_apple_runtime_error_migration
         diagnostic == "apple_profile_provision_failed" -> R.string.settings_apple_runtime_error_provision
         diagnostic == "apple_sap_failed" -> R.string.settings_apple_runtime_error_sap
+        diagnostic == "apple_store_bag_failed" -> R.string.settings_apple_runtime_error_bag
+        diagnostic == "apple_profile_challenge_unexpected" -> R.string.settings_apple_runtime_error_device
+        diagnostic == "apple_store_region_failed" -> R.string.settings_apple_runtime_error_region
+        diagnostic == "apple_verification_rejected" -> R.string.settings_apple_runtime_error_code
+        diagnostic == "apple_store_session_rejected" -> R.string.settings_apple_runtime_error_session
+        diagnostic == "apple_store_response_invalid" || diagnostic == "apple_http_body_invalid" ->
+            R.string.settings_apple_runtime_error_reply
+        diagnostic.startsWith("apple_store_http_") || diagnostic.startsWith("apple_http_") ->
+            R.string.settings_apple_runtime_error_connection
         diagnostic == "apple_store_login_failed" -> R.string.settings_apple_runtime_error_store
         diagnostic == "apple_amp_token_failed" -> R.string.settings_apple_runtime_error_amp
         diagnostic == "apple_session_validation_deferred" -> R.string.settings_apple_runtime_error_deferred
