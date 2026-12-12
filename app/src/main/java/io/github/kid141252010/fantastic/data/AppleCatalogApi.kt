@@ -455,42 +455,37 @@ class AppleCatalogApi internal constructor(
 
     suspend fun playerMotionArtwork(track: Track): AppleMotionArtwork? {
         if (track.source != Source.Apple) return null
-        val source = captureSource()
         val storefront = track.country.normalizedAppleCountry() ?: prefs.storefront
         val knownAlbumId = track.albumId.takeIf(String::isMotionCatalogId)
-        motionDiagnostics.record("lookup start album_known=${knownAlbumId != null}")
+        motionDiagnostics.record("lookup start album_known=${knownAlbumId != null} scope=public")
         val songKey = if (knownAlbumId == null) {
             if (!track.id.isMotionCatalogId()) {
                 motionDiagnostics.record("lookup unavailable reason=invalid_song_id")
                 return null
             }
-            val key = motionArtworkKey(source.identity, storefront, "song", track.id)
+            val key = motionArtworkKey(APPLE_PUBLIC_MOTION_NAMESPACE, storefront, "song", track.id)
             readMotionArtwork(key)?.let { cached ->
-                ensureSource(source)
                 motionDiagnostics.record("lookup result=cache scope=song tall=${cached.tall != null} square=${cached.square != null}")
                 return cached
             }
             key
         } else null
         val albumId = knownAlbumId ?: run {
-            val song = entity(Entity.Song, track.id, storefront, source)
-            ensureSource(source)
+            val song = entity(Entity.Song, track.id, storefront)
             song.relationships["albums"]?.data?.firstOrNull { it.id.isMotionCatalogId() }?.id
         } ?: run {
             motionDiagnostics.record("lookup unavailable reason=album_id_missing")
             return null
         }
-        val albumKey = motionArtworkKey(source.identity, storefront, "album", albumId)
+        val albumKey = motionArtworkKey(APPLE_PUBLIC_MOTION_NAMESPACE, storefront, "album", albumId)
         val cachedAlbum = readMotionArtwork(albumKey)
-        ensureSource(source)
         if (cachedAlbum != null && songKey == null) {
             motionDiagnostics.record("lookup result=cache scope=album tall=${cachedAlbum.tall != null} square=${cachedAlbum.square != null}")
             return cachedAlbum
         }
 
         val artwork = cachedAlbum ?: run {
-            val album = entity(Entity.Album, albumId, storefront, source)
-            ensureSource(source)
+            val album = entity(Entity.Album, albumId, storefront)
             val editorial = album.attributes["editorialVideo"] as? JsonObject ?: run {
                 motionDiagnostics.record("lookup empty reason=editorial_video_missing")
                 return null
@@ -504,8 +499,7 @@ class AppleCatalogApi internal constructor(
             AppleMotionArtwork(tall, square)
         }
         motionDiagnostics.record("lookup result=available source=${if (cachedAlbum == null) "api" else "cache"} tall=${artwork.tall != null} square=${artwork.square != null}")
-        saveMotionArtwork(source, albumKey, songKey, artwork)
-        ensureSource(source)
+        saveMotionArtwork(albumKey, songKey, artwork)
         return artwork
     }
 
@@ -514,14 +508,12 @@ class AppleCatalogApi internal constructor(
     }
 
     private suspend fun saveMotionArtwork(
-        source: RequestSource,
         albumKey: String,
         songKey: String?,
         artwork: AppleMotionArtwork,
     ) = withContext(Dispatchers.IO) {
         motionArtworkMutex.withLock {
             ensureActive()
-            ensureSource(source)
             val entries = motionArtworkEntries()
             entries.putRecentMotionArtwork(albumKey, artwork)
             if (songKey != null) entries.putRecentMotionArtwork(songKey, artwork)
@@ -991,8 +983,10 @@ private data class CachedMotionArtwork(val key: String, val artwork: AppleMotion
 
 private const val MotionArtworkIndexCapacity = 128
 
-private fun motionArtworkKey(baseUrl: String, storefront: String, type: String, id: String): String {
-    val input = "$baseUrl\n$storefront\n$type\n$id".toByteArray(Charsets.UTF_8)
+private const val APPLE_PUBLIC_MOTION_NAMESPACE = "apple-public"
+
+private fun motionArtworkKey(namespace: String, storefront: String, type: String, id: String): String {
+    val input = "$namespace\n$storefront\n$type\n$id".toByteArray(Charsets.UTF_8)
     return Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(input), Base64.NO_WRAP)
 }
 
