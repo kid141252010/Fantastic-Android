@@ -4,6 +4,13 @@ package io.github.kid141252010.fantastic.lyrics
 internal class LyricLineTimeline(
     private val lines: List<LyricLine>,
     private val wordTimed: Boolean,
+    /**
+     * 该行在列表里的上一行是间奏呼吸点：呼吸点要先把自己的退场播完，这一行不得提前进组。
+     * 该行在列表里的下一行是间奏呼吸点或创作者信息行：没有可赶的后继歌词行，这一行不得提前离组。
+     * 两类行都不在 [lines] 里，由调用方按行顺序给出。
+     */
+    private val naturalBegin: BooleanArray,
+    private val naturalEnd: BooleanArray,
 ) {
     private val begins = LongArray(lines.size) { index ->
         val line = lines[index]
@@ -42,7 +49,9 @@ internal class LyricLineTimeline(
     val hasPending: Boolean get() = pending.isNotEmpty()
     fun contains(index: Int): Boolean = accepted[index]
     fun departureAt(index: Int): Long = departures[index]
-    fun holdAt(index: Int): Long =
+    /** 下一行是间奏呼吸点或创作者信息行：没有可赶的后继，扫亮按自然节奏走完。 */
+    fun hasNaturalEnd(index: Int): Boolean = naturalEnd[index]
+    fun holdAt(index: Int): Long = if (naturalEnd[index]) 0L else
         LyricMotion.sweepHold(if (index + 1 < lines.size) begins[index + 1] - ends[index] else -1L)
     fun invalidatePredictions() { predictionsDirty = true }
 
@@ -91,8 +100,8 @@ internal class LyricLineTimeline(
         var count = 0
         var nextBoundary = Long.MAX_VALUE
         for (index in lines.indices) {
-            val begin = begins[index] + offset
-            val end = ends[index] + offset
+            val begin = begins[index] + if (naturalBegin[index]) 0L else offset
+            val end = ends[index] + if (naturalEnd[index]) 0L else offset
             val inside = query >= begin && query < end
             val wasInside = previous >= begin && previous < end
             candidate[index] = inside
@@ -107,7 +116,8 @@ internal class LyricLineTimeline(
         previous = query
         pendingDelta = 0L
         if (changed) {
-            if (wordTimed && last >= 0) {
+            // 间奏后的间隔不是行间间隔，不让它改写全局提前量与位移时长。
+            if (wordTimed && last >= 0 && !naturalEnd[last]) {
                 val gap = if (last + 1 < lines.size) begins[last + 1] - ends[last] else -1L
                 duration = LyricMotion.lineDuration(gap)
                 val nextOffset = -LyricMotion.transitionLead(gap)
@@ -176,7 +186,7 @@ internal class LyricLineTimeline(
         predictionsDirty = false
         departures.fill(Long.MAX_VALUE)
         if (anchor < 0 || releaseAt == Long.MAX_VALUE) return
-        val next = forecast ?: LyricLineTimeline(lines, wordTimed).also { forecast = it }
+        val next = forecast ?: LyricLineTimeline(lines, wordTimed, naturalBegin, naturalEnd).also { forecast = it }
         accepted.copyInto(next.accepted)
         backgroundBound.copyInto(next.backgroundBound)
         mainWordsStarted.copyInto(next.mainWordsStarted)
@@ -194,8 +204,8 @@ internal class LyricLineTimeline(
         while (true) {
             var boundary = if (releaseAt >= cursor && (next.hasPending || next.pendingDelta != 0L)) releaseAt else Long.MAX_VALUE
             for (index in lines.indices) {
-                val begin = begins[index] + next.offset
-                val end = ends[index] + next.offset
+                val begin = begins[index] + if (naturalBegin[index]) 0L else next.offset
+                val end = ends[index] + if (naturalEnd[index]) 0L else next.offset
                 if (begin > cursor) boundary = minOf(boundary, begin)
                 if (end > cursor) boundary = minOf(boundary, end)
                 if (next.accepted[index] && next.backgroundBound[index]) {
