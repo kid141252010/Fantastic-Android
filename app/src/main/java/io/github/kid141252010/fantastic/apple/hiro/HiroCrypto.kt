@@ -17,7 +17,20 @@ import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
 /** Only fixed local diagnostics cross the service boundary. */
-internal class HiroError(val diagnostic: String, val httpStatus: Int = 0) : java.io.IOException(diagnostic)
+internal enum class HiroNetworkFailure(val stage: String) {
+    Certificate("hiro_sms_certificate"),
+    Tls("hiro_sms_tls"),
+    Dns("hiro_sms_dns"),
+    Timeout("hiro_sms_timeout"),
+    Connect("hiro_sms_connect"),
+    Io("hiro_sms_io"),
+}
+
+internal class HiroError(
+    val diagnostic: String,
+    val httpStatus: Int = 0,
+    val networkFailure: HiroNetworkFailure? = null,
+) : java.io.IOException(diagnostic)
 
 internal object HiroCrypto {
     private val random = SecureRandom()

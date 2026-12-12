@@ -116,11 +116,25 @@ internal class HiroSmsLogin(
     fun authenticate(username: String, password: String, prompt: (HiroPrompt) -> HiroAnswer): HiroSmsCredential? {
         try {
             stage("hiro_sms_session", 1)
-            val urls = request("https://gsa.apple.com/grandslam/GsService2/lookup").document()["urls"].hiroMap()
-                ?: throw HiroError(failure)
-            val service = urls["gsService"].hiroString()
-            val endpoint = urls["secondaryAuth"].hiroString().trimEnd('/')
-            require(service.isNotEmpty() && endpoint.isNotEmpty())
+            stage("hiro_sms_lookup", 1)
+            val lookup = request("https://gsa.apple.com/grandslam/GsService2/lookup")
+            stage("hiro_sms_lookup", 2)
+            stage("hiro_sms_decode", 1)
+            val document = lookup.document()
+            stage("hiro_sms_decode", 2)
+            val urls = document["urls"].hiroMap()
+            val service = urls?.get("gsService").hiroString()
+            val endpoint = urls?.get("secondaryAuth").hiroString().trimEnd('/')
+            if (service.isBlank() || endpoint.isBlank()) {
+                val missing = when {
+                    urls == null -> 1
+                    service.isBlank() && endpoint.isBlank() -> 2
+                    service.isBlank() -> 3
+                    else -> 4
+                }
+                stage("hiro_sms_missing_endpoint", missing)
+                throw HiroError(failure)
+            }
             val first = session(service, username, password)
             val account = first["adsid"].hiroString()
             val auth = first["GsIdmsToken"].hiroString()
@@ -164,6 +178,11 @@ internal class HiroSmsLogin(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HiroError) {
+            when {
+                error.networkFailure != null -> stage(error.networkFailure.stage, 1)
+                error.diagnostic == "apple_plist_invalid" -> stage("hiro_sms_invalid_response", 1)
+                error.diagnostic.startsWith("apple_http_") -> stage("hiro_sms_invalid_request", 1)
+            }
             throw error
         } catch (error: IllegalStateException) {
             if (error.message == "runtime_session_changed") throw error

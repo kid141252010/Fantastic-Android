@@ -151,7 +151,11 @@ internal class AppleRuntimeChallenge private constructor(
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
     "hiro_sms_error" -> value in -99999..99999 && value != 0
-    "hiro_sms_init", "hiro_sms_proof", "hiro_sms_confirm", "hiro_sms_session", "hiro_sms_phones", "hiro_sms_send", "hiro_sms_verify", "hiro_sms_store" -> value in 1..2
+    "hiro_sms_lookup", "hiro_sms_decode", "hiro_sms_init", "hiro_sms_proof", "hiro_sms_confirm",
+    "hiro_sms_session", "hiro_sms_phones", "hiro_sms_send", "hiro_sms_verify", "hiro_sms_store" -> value in 1..2
+    "hiro_sms_missing_endpoint" -> value in 1..4
+    "hiro_sms_certificate", "hiro_sms_tls", "hiro_sms_dns", "hiro_sms_timeout", "hiro_sms_connect",
+    "hiro_sms_io", "hiro_sms_invalid_response", "hiro_sms_invalid_request" -> value == 1
     "hiro_sms_http" -> value in 100..599
     "hiro_store_switch" -> value == 1
     "hiro_catalog_token", "hiro_music_token",
