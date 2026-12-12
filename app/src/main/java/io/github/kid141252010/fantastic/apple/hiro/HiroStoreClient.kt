@@ -83,6 +83,30 @@ private val storeLanguages = mapOf(
     "143507" to "es-PE", "143515" to "zh-MO", "143516" to "ar-EG", "143561" to "en-NG",
 )
 
+// Locale/time zone pairs follow Hiro auth/profile.py.
+private val storeZones = mapOf(
+    "en-US" to "America/New_York", "en-GB" to "Europe/London", "zh-CN" to "Asia/Shanghai",
+    "ja-JP" to "Asia/Tokyo", "zh-HK" to "Asia/Hong_Kong", "zh-MO" to "Asia/Macau",
+    "zh-TW" to "Asia/Taipei", "ko-KR" to "Asia/Seoul", "de-DE" to "Europe/Berlin",
+    "fr-FR" to "Europe/Paris", "en-AU" to "Australia/Sydney", "en-CA" to "America/Toronto",
+    "it-IT" to "Europe/Rome", "es-ES" to "Europe/Madrid", "nl-NL" to "Europe/Amsterdam",
+    "pt-BR" to "America/Sao_Paulo", "es-MX" to "America/Mexico_City", "en-IN" to "Asia/Kolkata",
+    "en-SG" to "Asia/Singapore", "en-NZ" to "Pacific/Auckland", "sv-SE" to "Europe/Stockholm",
+    "nb-NO" to "Europe/Oslo", "da-DK" to "Europe/Copenhagen", "fi-FI" to "Europe/Helsinki",
+    "de-AT" to "Europe/Vienna", "de-CH" to "Europe/Zurich", "nl-BE" to "Europe/Brussels",
+    "en-IE" to "Europe/Dublin", "pt-PT" to "Europe/Lisbon", "el-GR" to "Europe/Athens",
+    "fr-LU" to "Europe/Luxembourg", "tr-TR" to "Europe/Istanbul", "ru-RU" to "Europe/Moscow",
+    "vi-VN" to "Asia/Ho_Chi_Minh", "en-ZA" to "Africa/Johannesburg", "ms-MY" to "Asia/Kuala_Lumpur",
+    "en-PH" to "Asia/Manila", "th-TH" to "Asia/Bangkok", "id-ID" to "Asia/Jakarta",
+    "pl-PL" to "Europe/Warsaw", "ar-SA" to "Asia/Riyadh", "ar-AE" to "Asia/Dubai",
+    "hu-HU" to "Europe/Budapest", "es-CL" to "America/Santiago", "cs-CZ" to "Europe/Prague",
+    "he-IL" to "Asia/Jerusalem", "uk-UA" to "Europe/Kyiv", "es-CO" to "America/Bogota",
+    "es-AR" to "America/Argentina/Buenos_Aires", "es-PE" to "America/Lima", "ar-EG" to "Africa/Cairo",
+    "en-NG" to "Africa/Lagos",
+)
+
+internal fun storeTimeZone(locale: String): String = storeZones[locale] ?: storeZones.getValue("en-US")
+
 internal fun storeLanguage(storefront: String): String =
     storeLanguages[storefront.substringBefore('-').substringBefore(',')] ?: "en-US"
 
@@ -238,7 +262,7 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
                     sms = try {
                         val device = currentProfile ?: HiroProvisioning.provisionStore(http, identity, loadBag(), region)
                             .also { currentProfile = it }
-                        HiroSmsLogin(http, device, stage).authenticate(username, password, verification)
+                        HiroSmsLogin(http, device, region, stage).authenticate(username, password, verification)
                     } catch (failure: HiroError) {
                         if (failure.diagnostic == "apple_login_cancelled") throw failure
                         failed = true

@@ -238,6 +238,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     AppleChallengeKind.SmsCode -> Text(AppText.get(R.string.apple_sms_sent, pending.message))
                     AppleChallengeKind.DeviceOnly -> if (pending.message == "failed") {
                         Text(AppText.get(R.string.apple_sms_fallback))
+                        if (BuildConfig.DEBUG) CopyAppleLoginDiagnostics(app, R.string.apple_sms_copy_diagnostics)
                     }
                     else -> if (pending.message.isNotBlank()) Text(pending.message)
                 }
@@ -353,7 +354,6 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
 @Composable
 private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot) {
     val loginTrace by app.appleRuntime.loginTrace.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
     var expanded by remember { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
         Text(AppText.get(R.string.settings_apple_runtime_debug_details))
@@ -376,12 +376,18 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
                 else -> R.string.settings_apple_runtime_code_not_requested
             }), style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(buildString {
-                    appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
-                    append(app.appleRuntime.loginDiagnostics())
-                }))
-            }) { Text(AppText.get(R.string.settings_playback_copy)) }
+            CopyAppleLoginDiagnostics(app, R.string.settings_playback_copy)
         }
     }
+}
+
+@Composable
+private fun CopyAppleLoginDiagnostics(app: FantasticApp, @androidx.annotation.StringRes label: Int) {
+    val clipboard = LocalClipboardManager.current
+    TextButton(onClick = {
+        clipboard.setText(AnnotatedString(buildString {
+            appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
+            append(app.appleRuntime.loginDiagnostics())
+        }))
+    }) { Text(AppText.get(label)) }
 }

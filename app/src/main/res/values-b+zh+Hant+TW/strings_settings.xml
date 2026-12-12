@@ -309,5 +309,6 @@
     <string name="apple_sms_send">傳送簡訊至 %1$s</string>
     <string name="apple_sms_sent">請輸入傳送至 %1$s 的簡訊驗證碼。</string>
     <string name="apple_sms_back">改用受信任裝置驗證碼</string>
+    <string name="apple_sms_copy_diagnostics">複製登入診斷</string>
     <string name="apple_sms_fallback">這次未能完成簡訊驗證。你仍可輸入受信任裝置上的驗證碼，或取消後重新登入。</string>
 </resources>

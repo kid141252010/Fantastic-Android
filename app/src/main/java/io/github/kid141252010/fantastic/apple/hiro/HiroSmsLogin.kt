@@ -21,23 +21,52 @@ internal class HiroSmsCredential(val dsid: String, val token: String)
 internal class HiroSmsLogin(
     private val http: HiroHttp,
     private val device: HiroDeviceProfile,
+    private val storefront: String,
     private val stage: (String, Int) -> Unit,
 ) {
     private class Phone(val id: Int, val label: String)
     private val cookies = HiroCookieJar()
     private val failure = "apple_sms_session_failed"
 
-    private fun identityHeaders() = mapOf(
-        "X-Apple-I-MD" to device.otpHeader(),
-        "X-Apple-I-MD-M" to device.machineIdHeader(),
-        "X-Apple-I-MD-LU" to HiroCrypto.b64(device.deviceId.toByteArray()),
-        "X-Apple-I-MD-RINFO" to "17106176",
+    private val locale = storeLanguage(storefront)
+    private val localUser = HiroCrypto.hex(HiroCrypto.sha256(device.deviceId.toByteArray()))
+
+    private fun clientHeaders() = mapOf(
+        "X-Apple-I-MD-LU" to localUser,
         "X-Mme-Device-Id" to device.deviceId,
-        "X-MMe-Client-Info" to "<Pixel 8> <Android;14;UQ1A.240205.004> <com.apple.android.music/4.9.6>",
+        "X-MMe-Client-Info" to "<Pixel 8> <Android;14;UQ1A.240205.004> <com.apple.AuthKit/1 (com.apple.android.music/6.0)>",
         "X-Apple-I-Client-Time" to Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
-        "X-Apple-I-TimeZone" to "UTC",
-        "X-Apple-Locale" to storeLanguage(device.storefront).replace('-', '_'),
+        "X-Apple-I-TimeZone" to storeTimeZone(locale),
+        "X-Apple-Locale" to locale.replace('-', '_'),
     )
+
+    // Service discovery uses the Android control request, not an authenticated plist exchange.
+    private fun lookup(): HiroHttpResponse {
+        val url = "https://gsa.apple.com/grandslam/GsService2/lookup"
+        val headers = clientHeaders() + mapOf(
+            "User-Agent" to "AppleMusic/6.0",
+            "X-Apple-Client-App-Name" to "Music",
+            "Content-Type" to "application/x-www-form-urlencoded",
+            "Accept" to "*/*",
+        )
+        val response = http.request(url, headers = headers, method = "GET", maxBytes = 1_048_576)
+        if (response.status != 200) {
+            // Record the response class only. Never log cookies, URLs or server response text.
+            val format = response.header("Content-Type").substringBefore(';').trim().lowercase()
+            val kind = when {
+                response.body.isEmpty() -> 1
+                format == "text/html" -> 2
+                format.contains("plist") || format.contains("xml") -> 3
+                format.contains("json") -> 4
+                else -> 5
+            }
+            response.body.fill(0)
+            stage("hiro_sms_lookup_reply", kind)
+            throw HiroError(failure, response.status)
+        }
+        cookies.updateFromHeaders(url, response.headers)
+        return response
+    }
 
     private fun request(
         url: String,
@@ -49,7 +78,11 @@ internal class HiroSmsLogin(
         val target = HiroUrls.requireApple(url)
         require(target.host.endsWith(".apple.com"))
         require(method != "PUT" || (token != null && target.encodedPath.endsWith("/verify/phone")))
-        val identity = identityHeaders()
+        val identity = clientHeaders() + mapOf(
+            "X-Apple-I-MD" to device.otpHeader(),
+            "X-Apple-I-MD-M" to device.machineIdHeader(),
+            "X-Apple-I-MD-RINFO" to "17106176",
+        )
         val headers = identity.toMutableMap()
         headers["User-Agent"] = HIRO_STORE_AGENT
         headers["X-Apple-Client-App-Name"] = "Music"
@@ -117,7 +150,7 @@ internal class HiroSmsLogin(
         try {
             stage("hiro_sms_session", 1)
             stage("hiro_sms_lookup", 1)
-            val lookup = request("https://gsa.apple.com/grandslam/GsService2/lookup")
+            val lookup = lookup()
             stage("hiro_sms_lookup", 2)
             stage("hiro_sms_decode", 1)
             val document = lookup.document()
