@@ -208,7 +208,12 @@ internal fun NowPlayingContent(
     val lyricsStatus by lyrics.status.collectAsStateWithLifecycle()
     val lyricsError by lyrics.error.collectAsStateWithLifecycle()
     val annotations by lyrics.annotations.collectAsStateWithLifecycle()
+    val lyricCandidates by lyrics.candidates.collectAsStateWithLifecycle()
+    val lyricCandidatesLoading by lyrics.candidatesLoading.collectAsStateWithLifecycle()
+    val lyricManualSelection by lyrics.manualSelection.collectAsStateWithLifecycle()
+    val lyricCandidateSheetVisible by lyrics.candidateSheetVisible.collectAsStateWithLifecycle()
     LaunchedEffect(translation, pronunciation) { lyrics.showAnnotations(translation, pronunciation) }
+    LaunchedEffect(state.mediaId) { lyrics.hideCandidateSheet() }
 
     fun togglePane(target: PlayerPane) = onPaneChange(if (preferredPane == target) PlayerPane.Cover else target)
     fun route() {
@@ -330,6 +335,16 @@ internal fun NowPlayingContent(
             qualityState = state,
             onOpenSettings = { changePanel(null); onOpenSettings() }
         )
+        if (lyricCandidateSheetVisible) {
+            LyricCandidateSheet(
+                candidates = lyricCandidates,
+                loading = lyricCandidatesLoading,
+                manualSelection = lyricManualSelection,
+                onApply = { candidate -> lyrics.applyCandidate(candidate) },
+                onRestoreAuto = { lyrics.restoreAutoSelection() },
+                onDismiss = { lyrics.hideCandidateSheet() },
+            )
+        }
     }
 }
 

@@ -307,19 +307,35 @@ internal fun LyricsPlayerPane(
             enter = ControlsFadeIn, exit = ControlsFadeOut) {
             controls(Modifier.fillMaxSize().panelTouchBoundary())
         }
-        controlsTransition.AnimatedVisibility(visible = { it && (translationAvailable || pronunciationAvailable) },
+        val showAnnotations = translationAvailable || pronunciationAvailable
+        val showCandidates = status == LyricsController.Status.Ready
+        controlsTransition.AnimatedVisibility(visible = { it && (showAnnotations || showCandidates) },
             modifier = Modifier.align(Alignment.BottomStart).padding(bottom = controlsHeight + 27.dp).then(contentFade),
             enter = ControlsFadeIn, exit = ControlsFadeOut) {
-            LyricsAnnotationLauncher(
-                translation = translation,
-                pronunciation = pronunciation,
-                translationAvailable = translationAvailable,
-                pronunciationAvailable = pronunciationAvailable,
-                onTranslationChange = onTranslationChange,
-                onPronunciationChange = onPronunciationChange,
-                expanded = popupExpanded && interactive,
-                onExpandedChange = { if (interactive) popupExpanded = it },
-            )
+            // 注解入口与歌词来源入口并排，起点与底边间距沿用既有布局。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showAnnotations) {
+                    LyricsAnnotationLauncher(
+                        translation = translation,
+                        pronunciation = pronunciation,
+                        translationAvailable = translationAvailable,
+                        pronunciationAvailable = pronunciationAvailable,
+                        onTranslationChange = onTranslationChange,
+                        onPronunciationChange = onPronunciationChange,
+                        expanded = popupExpanded && interactive,
+                        onExpandedChange = { if (interactive) popupExpanded = it },
+                    )
+                }
+                if (showCandidates) {
+                    HeaderAction(
+                        symbol = PlayerSymbol.More,
+                        description = stringResource(R.string.player_lyrics_candidates),
+                        padding = PaddingValues(start = if (showAnnotations) 4.dp else 32.dp, end = 10.dp, top = 10.dp),
+                        tint = PlayerSecondary,
+                        exactHitTarget = true,
+                    ) { if (interactive) lyrics.showCandidateSheet() }
+                }
+            }
         }
     }
 }

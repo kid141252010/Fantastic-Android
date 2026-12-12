@@ -1,0 +1,149 @@
+package io.github.kid141252010.fantastic.lyrics
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** QRC 密文解密，以及原始 QRC 文本到主歌词的解析。 */
+internal object QrcCodec {
+    private val KEY = "!@#)(*$%123ZXC!@!@#)(NHL".toByteArray(Charsets.UTF_8)
+    private const val MAX_PLAINTEXT_BYTES = 4 * 1024 * 1024
+    private const val MAX_ROWS = 768
+    private const val MAX_SEGMENTS = 256
+    private val qrcRow = Regex("\\[([0-9]+),([0-9]+)]")
+    private val marker = Regex("\\(([^()]*)\\)")
+    private val tuple = Regex("([0-9]+),([0-9]+)")
+
+    /** 十六进制密文 → 原文；依次尝试 zlib、原始 deflate、gzip，都失败时按明文判定。 */
+    fun decrypt(hex: String): String {
+        val encrypted = hexToBytes(hex)
+        val plain = QrcDes.decrypt(encrypted, KEY)
+        inflate(plain)?.let { return it }
+        val text = plain.toString(Charsets.UTF_8)
+        if (text.contains('[') || text.contains('<')) return text
+        throw DirectLyricFailure("qq", "decrypt", DirectLyricFailure.Kind.Decode, "QRC 解密结果不可识别")
+    }
+
+    /** 原始 QRC 主歌词；逐词标记缺失时退化为逐行。 */
+    suspend fun parseMainLyrics(text: String): ParsedSong {
+        val context = currentCoroutineContext()
+        val rows = ArrayList<ParsedLine>()
+        val matches = qrcRow.findAll(text).iterator()
+        var next = if (matches.hasNext()) matches.next() else null
+        var lastEnd = 0L
+        while (next != null && rows.size < MAX_ROWS) {
+            context.ensureActive()
+            val row = next
+            next = if (matches.hasNext()) matches.next() else null
+            val begin = row.groupValues[1].toLongOrNull()?.takeIf { it.valid() } ?: continue
+            val length = row.groupValues[2].toLongOrNull()?.takeIf { it.valid() } ?: continue
+            val end = begin + length
+            if (!end.valid()) continue
+            val body = text.substring(row.range.last + 1, next?.range?.first ?: text.length)
+            val tokens = ArrayList<ParsedToken>()
+            val parts = StringBuilder(body.length)
+            var cursor = 0
+            for (match in marker.findAll(body)) {
+                val segment = body.substring(cursor, match.range.first)
+                parts.append(segment)
+                val value = match.groupValues[1]
+                val timing = tuple.matchEntire(value)
+                if (timing != null) {
+                    val start = timing.groupValues[1].toLongOrNull()?.takeIf { it.valid() }
+                    val duration = timing.groupValues[2].toLongOrNull()?.takeIf { it.valid() }
+                    if (start != null && duration != null && (start + duration).valid() &&
+                        tokens.size <= MAX_SEGMENTS && segment.isNotBlank()
+                    ) {
+                        tokens.add(
+                            ParsedToken(
+                                start,
+                                start + duration,
+                                segment,
+                                spaceAfter = segment.lastOrNull()?.isLyricSpace() == true,
+                            ),
+                        )
+                    }
+                } else if (',' !in value) {
+                    parts.append(match.value)
+                }
+                cursor = match.range.last + 1
+            }
+            val tail = body.substring(cursor)
+            parts.append(tail)
+            if (tokens.isNotEmpty() && tail.isNotEmpty()) {
+                val last = tokens.last()
+                tokens[tokens.lastIndex] = last.copy(text = last.text + tail)
+            }
+            val value = parts.toString().collapseLyricSpace().trimLyricSpace()
+            if (value.isEmpty()) continue
+            val kept = if (tokens.size > MAX_SEGMENTS) emptyList() else tokens
+            rows.add(ParsedLine(begin, end, ParsedVoice(value, kept)))
+            lastEnd = maxOf(lastEnd, end)
+        }
+        rows.sortBy { it.begin }
+        val timing = if (rows.any { it.main.tokens.isNotEmpty() }) "Word" else "Line"
+        return ParsedSong(timing, lastEnd, rows)
+    }
+
+    private fun Long.valid(): Boolean = this in 0..MAX_SAFE_LYRIC_INTEGER
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val trimmed = hex.trim()
+        if (trimmed.isEmpty() || trimmed.length % 2 != 0) {
+            throw DirectLyricFailure("qq", "decrypt", DirectLyricFailure.Kind.Decode, "QRC 密文长度无效")
+        }
+        val bytes = ByteArray(trimmed.length / 2)
+        for (index in bytes.indices) {
+            val high = Character.digit(trimmed[index * 2], 16)
+            val low = Character.digit(trimmed[index * 2 + 1], 16)
+            if (high < 0 || low < 0) {
+                throw DirectLyricFailure("qq", "decrypt", DirectLyricFailure.Kind.Decode, "QRC 密文不是十六进制")
+            }
+            bytes[index] = ((high shl 4) or low).toByte()
+        }
+        return bytes
+    }
+
+    private fun inflate(data: ByteArray): String? {
+        if (data.isEmpty()) return null
+        val zlib = attempt { InflaterInputStream(ByteArrayInputStream(data)) }
+        if (zlib != null) return zlib
+        val rawInflater = Inflater(true)
+        val raw = try {
+            attempt { InflaterInputStream(ByteArrayInputStream(data), rawInflater) }
+        } finally {
+            rawInflater.end()
+        }
+        if (raw != null) return raw
+        return attempt { GZIPInputStream(ByteArrayInputStream(data)) }
+    }
+
+    private inline fun attempt(open: () -> InputStream): String? = try {
+        readAll(open()).takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)
+    } catch (failure: DirectLyricFailure) {
+        throw failure
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun readAll(stream: InputStream): ByteArray = stream.use { source ->
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = source.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > MAX_PLAINTEXT_BYTES) {
+                throw DirectLyricFailure("qq", "decrypt", DirectLyricFailure.Kind.Oversize, "QRC 明文超过大小上限")
+            }
+            output.write(buffer, 0, read)
+        }
+        output.toByteArray()
+    }
+}
