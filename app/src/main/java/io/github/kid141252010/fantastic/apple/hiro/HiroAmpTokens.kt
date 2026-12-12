@@ -41,15 +41,18 @@ internal object HiroAmpTokens {
     private val JWT = Regex("""eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
     private val DEFAULT_HEADERS = listOf("x-apple-store-front", "x-apple-client-application", "x-request-timestamp", "x-apple-amd-m", "x-dsid")
 
-    fun acquire(client: HiroStoreClient, session: HiroStoreSession): HiroTokenState {
+    fun acquire(client: HiroStoreClient, session: HiroStoreSession, stage: (String, Int) -> Unit): HiroTokenState {
         val now = System.currentTimeMillis()
         try {
             val bag = client.loadBag()
+            stage("hiro_catalog_token", 1)
             val developer = try { exchangeApiToken(client, session, bag) }
             catch (failure: HiroError) {
                 if (failure.diagnostic in setOf("apple_login_cancelled", "apple_store_session_rejected")) throw failure
                 scrapeDeveloperToken(client.http)
             }
+            stage("hiro_catalog_token", 2)
+            stage("hiro_music_token", 1)
             val endpoint = (bag["createMusicToken"] as? String) ?: MUSIC_TOKEN
             HiroUrls.requireApple(endpoint)
             val body = JSONObject().put("guid", session.guid).put("assertion", developer).put("tcc-acceptance-date", now.toString())
@@ -65,6 +68,7 @@ internal object HiroAmpTokens {
             val media = (document["token"] as? String)?.takeIf { it.isNotEmpty() }
                 ?: document.entries.firstNotNullOfOrNull { (key, value) -> (value as? String)?.takeIf { key.endsWith("_token") && it.isNotEmpty() } }
                 ?: throw HiroError("apple_amp_token_failed")
+            stage("hiro_music_token", 2)
             return HiroTokenState(developer, expiry(developer), media, now)
         } catch (failure: HiroError) {
             if (failure.diagnostic in setOf("apple_login_cancelled", "apple_store_session_rejected")) throw failure

@@ -35,37 +35,48 @@ internal fun hiroDocument(value: Any?, diagnostic: String): Map<String, Any?> {
 }
 internal object HiroProvisioning {
     private const val DIAG = "apple_profile_provision_failed"
-    const val STORE_USER_AGENT = "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
-    fun provisionStore(http: HiroHttp, identity: HiroIdentity): HiroDeviceProfile {
+    fun provisionStore(
+        http: HiroHttp,
+        identity: HiroIdentity,
+        bag: Map<String, Any?>,
+        storefront: String,
+        challenge: String? = null,
+    ): HiroDeviceProfile {
         try {
-            val adiHeaders = mapOf("User-Agent" to STORE_USER_AGENT,"Content-Type" to "application/x-apple-plist","Accept-Language" to "en-US")
-            val control = mapOf("User-Agent" to "akd/1.0","Content-Type" to "application/x-www-form-urlencoded",
-                "X-Mme-Device-Id" to identity.deviceId,"X-Apple-I-MD-LU" to HiroCrypto.b64(identity.deviceId.toByteArray(Charsets.UTF_8)),
-                "X-Apple-Client-App-Name" to "akd","X-Apple-I-Client-Time" to DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC).format(Instant.now()),
-                "X-Apple-I-TimeZone" to "UTC","X-Apple-Locale" to "en_US",
-                "X-MMe-Client-Info" to "<MacBookPro18,3> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
+            val adiHeaders = mapOf("User-Agent" to HIRO_STORE_AGENT,"Content-Type" to "application/x-apple-plist","Accept-Language" to storeLanguage(storefront))
             fun request(url:String, headers:Map<String,String>, body:ByteArray=byteArrayOf(), method:String="GET"): Map<String,Any?> {
                 val response=http.request(hiroAppleUrl(url,DIAG),body,headers,method,maxBytes=1_048_576)
                 hiroCheck(response.status == 200,DIAG)
                 return HiroPlist.decode(response.body)
             }
-            val bag=request("https://init.itunes.apple.com/bag.xml?ix=6",adiHeaders)
-            val lookup=request("https://gsa.apple.com/grandslam/GsService2/lookup",control)
-            val urls=hiroDocument(lookup["urls"],DIAG)
-            val startUrl=hiroAppleUrl(urls["midStartProvisioning"],DIAG)
-            val finishUrl=hiroAppleUrl(bag["amd-finish-provisioning"],DIAG)
-            val started=hiroDocument(request(startUrl,control,HiroPlist.encode(mapOf("Header" to emptyMap<String,Any?>(),"Request" to emptyMap<String,Any?>())),"POST")["Response"],DIAG)
-            val status=started["Status"] as? Map<*,*>
-            val errorCode=status?.get("ec") ?: 0
-            hiroCheck(errorCode is Number && errorCode.toLong()==0L,DIAG)
-            val exchange=HiroStoreProvisionExchange(hiroBinary(started,"spim",DIAG),identity.hardwareHash)
+            val finishUrl = hiroAppleUrl(bag["amd-finish-provisioning"], DIAG)
+            val spim = if (challenge != null) {
+                hiroCheck(challenge.isNotBlank(), DIAG)
+                HiroCrypto.unb64(challenge)
+            } else {
+                // Legacy endpoint accepted the account without an inline challenge.
+                val control = mapOf("User-Agent" to "akd/1.0","Content-Type" to "application/x-www-form-urlencoded",
+                    "X-Mme-Device-Id" to identity.deviceId,"X-Apple-I-MD-LU" to HiroCrypto.b64(identity.deviceId.toByteArray(Charsets.UTF_8)),
+                    "X-Apple-Client-App-Name" to "akd","X-Apple-I-Client-Time" to DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC).format(Instant.now()),
+                    "X-Apple-I-TimeZone" to "UTC","X-Apple-Locale" to "en_US",
+                    "X-MMe-Client-Info" to "<MacBookPro18,3> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
+                val lookup = request("https://gsa.apple.com/grandslam/GsService2/lookup", control)
+                val urls = hiroDocument(lookup["urls"], DIAG)
+                val startUrl = hiroAppleUrl(urls["midStartProvisioning"], DIAG)
+                val body = HiroPlist.encode(mapOf("Header" to emptyMap<String, Any?>(), "Request" to emptyMap<String, Any?>()))
+                val started = hiroDocument(request(startUrl, control, body, "POST")["Response"], DIAG)
+                val errorCode = (started["Status"] as? Map<*, *>)?.get("ec") ?: 0
+                hiroCheck(errorCode is Number && errorCode.toLong() == 0L, DIAG)
+                hiroBinary(started, "spim", DIAG)
+            }
+            val exchange = HiroStoreProvisionExchange(spim, identity.hardwareHash)
             try {
                 val finished=request(finishUrl,adiHeaders,HiroPlist.encode(mapOf("clientData" to HiroCrypto.b64(exchange.packet),"guid" to identity.storeGuid)),"POST")
                 val trust=hiroBinary(finished,"transportKey",DIAG)
                 try {
                     hiroCheck(trust.size == 16,DIAG)
                     val state=exchange.finish(hiroBinary(finished,"settingInfo",DIAG),trust)
-                    return HiroDeviceProfile(identity.androidId,identity.wrapperGuid,state,storeGuid=identity.storeGuid,deviceId=identity.deviceId)
+                    return HiroDeviceProfile(identity.androidId,identity.wrapperGuid,state,storefront,storeGuid=identity.storeGuid,deviceId=identity.deviceId)
                 } finally { trust.fill(0) }
             } finally { exchange.close() }
         } catch (e:HiroError) {

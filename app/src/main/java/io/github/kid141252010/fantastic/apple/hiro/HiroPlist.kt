@@ -82,6 +82,7 @@ internal object HiroPlist {
                 list
             }
             "string" -> parser.nextText()
+            "date" -> java.time.Instant.parse(parser.nextText().trim()).toString()
             "data" -> HiroCrypto.unb64(parser.nextText().filterNot { it.isWhitespace() })
             "integer" -> parser.nextText().trim().let { value ->
                 val integer = if (value.startsWith("0x", true)) java.math.BigInteger(value.substring(2), 16) else java.math.BigInteger(value)

@@ -46,11 +46,11 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
         val generation = cancellation.get()
         val target = HiroUrls.requireApple(url)
         val verb = method.uppercase(java.util.Locale.ROOT)
-        if (verb !in setOf("GET", "HEAD", "POST")) throw HiroError("apple_http_method_invalid")
+        if (verb !in setOf("GET", "HEAD", "POST", "PUT")) throw HiroError("apple_http_method_invalid")
         val call = try {
             val builder = Request.Builder().url(target)
             headers.forEach { (name, value) -> builder.header(name, value) }
-            builder.method(verb, if (verb == "POST") body.toRequestBody(null) else null)
+            builder.method(verb, if (verb == "POST" || verb == "PUT") body.toRequestBody(null) else null)
             client.newCall(builder.build())
         } catch (_: IllegalArgumentException) {
             throw HiroError("apple_http_request_invalid")
@@ -88,8 +88,21 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
             }
         } catch (failure: HiroError) {
             throw failure
-        } catch (_: IOException) {
-            throw HiroError(if (call.isCanceled() || generation != cancellation.get()) "apple_login_cancelled" else "apple_http_failed")
+        } catch (failure: IOException) {
+            if (call.isCanceled() || generation != cancellation.get()) throw HiroError("apple_login_cancelled")
+            // Classify locally. Never forward a URL, exception message or certificate chain.
+            val causes = generateSequence<Throwable>(failure) { it.cause }.take(8).toList()
+            val category = when {
+                causes.any { it is java.security.cert.CertificateException ||
+                    it is java.security.cert.CertPathValidatorException ||
+                    it is javax.net.ssl.SSLPeerUnverifiedException } -> HiroNetworkFailure.Certificate
+                causes.any { it is java.net.UnknownHostException } -> HiroNetworkFailure.Dns
+                causes.any { it is java.io.InterruptedIOException } -> HiroNetworkFailure.Timeout
+                causes.any { it is javax.net.ssl.SSLException } -> HiroNetworkFailure.Tls
+                causes.any { it is java.net.ConnectException } -> HiroNetworkFailure.Connect
+                else -> HiroNetworkFailure.Io
+            }
+            throw HiroError("apple_http_failed", networkFailure = category)
         } finally {
             calls.remove(call)
         }

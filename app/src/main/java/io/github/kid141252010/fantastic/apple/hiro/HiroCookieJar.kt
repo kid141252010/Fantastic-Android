@@ -95,6 +95,11 @@ internal class HiroCookieJar {
 
         private fun cookieTime(value: String): Long? {
             if (value.isBlank()) return null
+            if (value.first().isDigit()) {
+                return try { java.time.Instant.parse(value).toEpochMilli() }
+                catch (_: java.time.DateTimeException) { null }
+                catch (_: ArithmeticException) { null }
+            }
             for (format in arrayOf("EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy")) {
                 val result = try {
                     SimpleDateFormat(format, Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT"); isLenient = false }.parse(value)?.time

@@ -275,6 +275,13 @@
     <string name="settings_apple_runtime_error_migration">Apple sign-in has changed. Please sign in once again.</string>
     <string name="settings_apple_runtime_error_provision">Apple device provisioning did not complete. Check your connection and retry.</string>
     <string name="settings_apple_runtime_error_sap">Unable to establish an Apple secure session. Check your connection and retry.</string>
+    <string name="settings_apple_runtime_error_bag">Could not load Apple Store settings. Try again later.</string>
+    <string name="settings_apple_runtime_error_device">Apple requested device setup again. Existing device details were preserved. Try again later.</string>
+    <string name="settings_apple_runtime_error_region">Could not switch Apple Store regions. Sign in again later.</string>
+    <string name="settings_apple_runtime_error_code">Apple did not accept the verification code. Sign in again with the latest code.</string>
+    <string name="settings_apple_runtime_error_session">Your Apple session is no longer valid. Sign in again.</string>
+    <string name="settings_apple_runtime_error_reply">Could not read the Apple sign-in response. Try again later.</string>
+    <string name="settings_apple_runtime_error_connection">Apple sign-in request failed. Check your connection or try again later.</string>
     <string name="settings_apple_runtime_error_store">Apple Account sign-in did not complete. Check your account details and retry.</string>
     <string name="settings_apple_runtime_error_amp">Apple Music tokens are not ready. The encrypted store session is retained; use Check to retry later.</string>
     <string name="settings_apple_runtime_error_deferred">Read-only Apple session validation is unavailable. The encrypted record is retained; check your connection and retry.</string>
@@ -303,4 +310,15 @@
     <string name="settings_apple_region_manual">Selected region · %1$s</string>
     <string name="settings_apple_region_account_unavailable">The Apple Account region is unavailable. You can choose a search region manually.</string>
     <string name="settings_apple_region_list_unavailable">Apple Music regions are unavailable. Check the network and try again.</string>
+    <string name="apple_sms_missing">Didn’t get a code?</string>
+    <string name="apple_sms_notice">Switching verifies your account with Apple again. Apple may send a text when checking trusted numbers.</string>
+    <string name="apple_sms_switch">Use a text message</string>
+    <string name="apple_sms_choose">Choose a trusted phone number.</string>
+    <string name="apple_sms_existing">Use the code already sent to %1$s</string>
+    <string name="apple_sms_send">Text %1$s</string>
+    <string name="apple_sms_sent">Enter the code sent by text to %1$s.</string>
+    <string name="apple_sms_back">Use a trusted device instead</string>
+    <string name="apple_sms_copy_diagnostics">Copy sign-in diagnostics</string>
+    <string name="apple_sms_init_denied">The request to start text verification was denied (403). No text was sent. Use a code from a trusted device.</string>
+    <string name="apple_sms_fallback">Text verification could not be completed. Enter the code from a trusted device or cancel and sign in again.</string>
 </resources>

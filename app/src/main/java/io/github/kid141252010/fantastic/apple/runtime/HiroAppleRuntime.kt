@@ -40,29 +40,32 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         return try { check(); action().also { check() } } finally { fence = { throw HiroError("apple_login_cancelled") } }
     }
     fun cancel() = rawHttp.cancel()
-    fun login(username: String, password: String, verification: () -> String, stage: (String, Int) -> Unit): AppleHiroPersistedSession {
+    fun login(username: String, password: String, verification: (HiroPrompt) -> HiroAnswer, stage: (String, Int) -> Unit): AppleHiroPersistedSession {
         fence()
         val identity = HiroIdentity.fromUsername(username)
         val reusable = profile?.takeIf { it.androidId == identity.androidId && it.guid == identity.wrapperGuid }
         if (reusable != null) profile = null
         close()
-        stage("hiro_provision", 1)
-        val device = reusable ?: HiroProvisioning.provisionStore(http, identity)
-        fence()
-        profile = device
-        stage("hiro_provision", 2)
-        val store = HiroStoreClient(http, device)
+        profile = reusable
+        val store = HiroStoreClient(http, reusable)
         client = store
+        stage("hiro_bag", 1)
         val bag = store.loadBag()
+        stage("hiro_bag", 2)
         stage("hiro_sap", 1)
-        store.sap = HiroSap.open(http, device, bag)
+        store.sap = HiroSap.open(http, store.baseHeaders(), bag)
         stage("hiro_sap", 2)
         stage("hiro_store_login", 1)
-        val authenticated = store.login(username, password) { fence(); verification().also { fence() } }
+        val authenticated = try {
+            store.login(username, password, identity, { form -> fence(); verification(form).also { fence() } }, stage)
+        } finally {
+            // A later verification failure must not discard a newly established device.
+            profile = store.currentProfile
+        }
         fence()
         session = authenticated
         stage("hiro_store_login", 2)
-        return AppleHiroPersistedSession.authenticated(device, authenticated)
+        return AppleHiroPersistedSession.authenticated(store.profile, authenticated)
     }
     fun restore(stored: AppleHiroPersistedSession): AppleSessionValidation {
         close()
@@ -73,7 +76,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         client = store
         return try {
             val bag = store.loadBag()
-            store.sap = HiroSap.open(http, stored.profile, bag)
+            store.sap = HiroSap.open(http, store.baseHeaders(stored.storefront), bag)
             val result = AppleSessionValidator.validate(store, stored.storeSession)
             entitlement = result.second
             result.first
@@ -86,7 +89,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         val store = client ?: throw HiroError("apple_auth_account_missing")
         val account = session ?: throw HiroError("apple_auth_account_missing")
         stage("hiro_amp", 1)
-        tokens = HiroAmpTokens.acquire(store, account)
+        tokens = HiroAmpTokens.acquire(store, account, stage)
         fence()
         stage("hiro_amp", 2)
         return persisted().validated(System.currentTimeMillis())

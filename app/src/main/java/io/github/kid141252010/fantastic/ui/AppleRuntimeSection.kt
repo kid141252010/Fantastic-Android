@@ -191,11 +191,19 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     challenge?.let { pending ->
         var values by remember(pending) { mutableStateOf(pending.fields.map { it.initialValue }) }
         var answering by remember(pending) { mutableStateOf(false) }
-        val isVerification = pending.kind == AppleChallengeKind.Verification
+        val isSms = pending.kind == AppleChallengeKind.SmsCode
+        val isPhones = pending.kind == AppleChallengeKind.TrustedPhones
+        val isVerification = isSms || pending.kind == AppleChallengeKind.Verification ||
+            pending.kind == AppleChallengeKind.DeviceOnly
+        var showOptions by remember(pending) { mutableStateOf(false) }
         val isProtocol = pending.kind == AppleChallengeKind.Protocol
         fun answer(selectedButton: Int, dismissed: Boolean = false) {
             if (answering || runtime.challenge.value !== pending) return
-            val submitted = if (dismissed) emptyList() else values
+            val submitted = when {
+                dismissed -> emptyList()
+                isVerification && selectedButton == 1 -> listOf("")
+                else -> values
+            }
             if (!pending.accepts(selectedButton, submitted, dismissed)) return
             answering = true
             values = pending.fields.map { "" }
@@ -216,7 +224,26 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             } },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (pending.message.isNotBlank()) Text(pending.message)
+                when (pending.kind) {
+                    AppleChallengeKind.TrustedPhones -> {
+                        Text(AppText.get(R.string.apple_sms_choose))
+                        pending.buttons.dropLast(1).forEachIndexed { index, button ->
+                            TextButton(enabled = !answering, onClick = { answer(index) }) {
+                                val label = if (index == 0 && pending.message == "sent") R.string.apple_sms_existing
+                                    else R.string.apple_sms_send
+                                Text(AppText.get(label, button.title))
+                            }
+                        }
+                    }
+                    AppleChallengeKind.SmsCode -> Text(AppText.get(R.string.apple_sms_sent, pending.message))
+                    AppleChallengeKind.DeviceOnly -> if (pending.message.isNotEmpty()) {
+                        val reason = if (pending.message == "sms_init_denied") R.string.apple_sms_init_denied
+                            else R.string.apple_sms_fallback
+                        Text(AppText.get(reason))
+                        if (BuildConfig.DEBUG) CopyAppleLoginDiagnostics(app, R.string.apple_sms_copy_diagnostics)
+                    }
+                    else -> if (pending.message.isNotBlank()) Text(pending.message)
+                }
                 if (isProtocol) Text(AppText.get(R.string.settings_apple_runtime_dialog_notice),
                     modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
@@ -243,6 +270,23 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     if (invalidCode) Text(AppText.get(R.string.settings_apple_runtime_code_six_digits),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                if (pending.kind == AppleChallengeKind.Verification) {
+                    if (!showOptions) {
+                        TextButton(enabled = !answering, onClick = { showOptions = true }) {
+                            Text(AppText.get(R.string.apple_sms_missing))
+                        }
+                    } else {
+                        Text(AppText.get(R.string.apple_sms_notice), style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = !answering, onClick = { answer(1) }) {
+                            Text(AppText.get(R.string.apple_sms_switch))
+                        }
+                    }
+                }
+                if (isSms || isPhones) {
+                    TextButton(enabled = !answering, onClick = { answer(pending.buttons.lastIndex) }) {
+                        Text(AppText.get(R.string.apple_sms_back))
+                    }
+                }
                 if (pending.buttons.any { !it.supported })
                     Text(AppText.get(R.string.settings_apple_runtime_action_unsupported), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
@@ -250,14 +294,14 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             } },
             confirmButton = { Column {
                 pending.buttons.forEachIndexed { index, button ->
-                    if (isProtocol || index == 0) TextButton(
+                    if (!isPhones && (isProtocol || index == 0)) TextButton(
                         enabled = !answering && pending.accepts(index, values, dismissed = false),
                         onClick = { answer(index) },
                     ) { Text(button.title.ifBlank { AppText.get(R.string.settings_apple_runtime_submit) }) }
                 }
             } },
             dismissButton = { TextButton(enabled = !answering, onClick = { answer(-1, dismissed = true) }) {
-                Text(if (!isProtocol) pending.buttons[1].title.ifBlank { AppText.get(R.string.settings_apple_runtime_cancel) }
+                Text(if (!isProtocol && !isPhones) pending.buttons[1].title.ifBlank { AppText.get(R.string.settings_apple_runtime_cancel) }
                     else AppText.get(R.string.settings_apple_runtime_cancel))
             } })
     }
@@ -283,6 +327,15 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
         diagnostic == "apple_session_migration_required" -> R.string.settings_apple_runtime_error_migration
         diagnostic == "apple_profile_provision_failed" -> R.string.settings_apple_runtime_error_provision
         diagnostic == "apple_sap_failed" -> R.string.settings_apple_runtime_error_sap
+        diagnostic == "apple_store_bag_failed" -> R.string.settings_apple_runtime_error_bag
+        diagnostic == "apple_profile_challenge_unexpected" -> R.string.settings_apple_runtime_error_device
+        diagnostic == "apple_store_region_failed" -> R.string.settings_apple_runtime_error_region
+        diagnostic == "apple_verification_rejected" -> R.string.settings_apple_runtime_error_code
+        diagnostic == "apple_store_session_rejected" -> R.string.settings_apple_runtime_error_session
+        diagnostic == "apple_store_response_invalid" || diagnostic == "apple_http_body_invalid" ->
+            R.string.settings_apple_runtime_error_reply
+        diagnostic.startsWith("apple_store_http_") || diagnostic.startsWith("apple_http_") ->
+            R.string.settings_apple_runtime_error_connection
         diagnostic == "apple_store_login_failed" -> R.string.settings_apple_runtime_error_store
         diagnostic == "apple_amp_token_failed" -> R.string.settings_apple_runtime_error_amp
         diagnostic == "apple_session_validation_deferred" -> R.string.settings_apple_runtime_error_deferred
@@ -303,7 +356,6 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
 @Composable
 private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot) {
     val loginTrace by app.appleRuntime.loginTrace.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
     var expanded by remember { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
         Text(AppText.get(R.string.settings_apple_runtime_debug_details))
@@ -326,12 +378,18 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
                 else -> R.string.settings_apple_runtime_code_not_requested
             }), style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(buildString {
-                    appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
-                    append(app.appleRuntime.loginDiagnostics())
-                }))
-            }) { Text(AppText.get(R.string.settings_playback_copy)) }
+            CopyAppleLoginDiagnostics(app, R.string.settings_playback_copy)
         }
     }
+}
+
+@Composable
+private fun CopyAppleLoginDiagnostics(app: FantasticApp, @androidx.annotation.StringRes label: Int) {
+    val clipboard = LocalClipboardManager.current
+    TextButton(onClick = {
+        clipboard.setText(AnnotatedString(buildString {
+            appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
+            append(app.appleRuntime.loginDiagnostics())
+        }))
+    }) { Text(AppText.get(label)) }
 }

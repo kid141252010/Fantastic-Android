@@ -89,7 +89,7 @@ internal data class AppleRuntimeSnapshot(
 }
 
 internal enum class AppleChallengeKind(val wire: Int) {
-    Credentials(1), Verification(2), Protocol(3);
+    Credentials(1), Verification(2), Protocol(3), TrustedPhones(4), SmsCode(5), DeviceOnly(6);
 }
 
 /** Ephemeral form contents: never log, serialize to preferences, or use saveable UI state. */
@@ -119,7 +119,10 @@ internal class AppleRuntimeChallenge private constructor(
         if (selectedButton !in buttons.indices || !buttons[selectedButton].supported || values.size != fields.size) return false
         return when (kind) {
             AppleChallengeKind.Credentials -> selectedButton == 0 && values[0].isNotBlank() && values[1].isNotEmpty()
-            AppleChallengeKind.Verification -> selectedButton == 0 && values[0].length == 6 && values[0].all { it in '0'..'9' }
+            AppleChallengeKind.TrustedPhones -> values.isEmpty()
+            AppleChallengeKind.Verification, AppleChallengeKind.SmsCode, AppleChallengeKind.DeviceOnly ->
+                if (selectedButton == 1) kind != AppleChallengeKind.DeviceOnly && values.single().isEmpty()
+                else selectedButton == 0 && values.single().length == 6 && values.single().all { it in '0'..'9' }
             AppleChallengeKind.Protocol -> true
         }
     }
@@ -132,7 +135,12 @@ internal class AppleRuntimeChallenge private constructor(
             require(id > 0 && labels.size == keyboards.size && labels.size == secure.size && labels.size == values.size)
             require(choices.size == actions.size)
             require(formKind != AppleChallengeKind.Credentials || (labels.size == 2 && choices.size == 2))
-            require(formKind != AppleChallengeKind.Verification || (labels.size == 1 && choices.size == 2))
+            when (formKind) {
+                AppleChallengeKind.Verification, AppleChallengeKind.SmsCode, AppleChallengeKind.DeviceOnly ->
+                    require(labels.size == 1 && choices.size == 2)
+                AppleChallengeKind.TrustedPhones -> require(labels.isEmpty() && choices.size in 2..33)
+                else -> Unit
+            }
             return AppleRuntimeChallenge(id, formKind, title, message,
                 labels.indices.map { AppleChallengeField(labels[it], keyboards[it], secure[it], values[it]) },
                 choices.indices.map { AppleChallengeButton(choices[it], actions[it]) }, epoch, generation)
@@ -142,7 +150,17 @@ internal class AppleRuntimeChallenge private constructor(
 
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
-    "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
+    "hiro_sms_error" -> value in -99999..99999 && value != 0
+    "hiro_sms_lookup", "hiro_sms_decode", "hiro_sms_init", "hiro_sms_proof", "hiro_sms_confirm",
+    "hiro_sms_session", "hiro_sms_phones", "hiro_sms_send", "hiro_sms_verify", "hiro_sms_store" -> value in 1..2
+    "hiro_sms_lookup_reply", "hiro_sms_auth_reply" -> value in 1..5
+    "hiro_sms_missing_endpoint" -> value in 1..4
+    "hiro_sms_certificate", "hiro_sms_tls", "hiro_sms_dns", "hiro_sms_timeout", "hiro_sms_connect",
+    "hiro_sms_io", "hiro_sms_invalid_response", "hiro_sms_invalid_request" -> value == 1
+    "hiro_sms_http" -> value in 100..599
+    "hiro_store_switch" -> value == 1
+    "hiro_catalog_token", "hiro_music_token",
+    "hiro_bag", "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2
     else -> false
 }
 
@@ -155,12 +173,16 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_login_service_unavailable", "apple_auth_action_unsupported",
     "apple_auth_credentials_failed", "apple_auth_protocol_failed", "apple_device_identifier_unavailable",
     "apple_session_migration_required", "apple_profile_provision_failed", "apple_sap_failed",
+    "apple_store_bag_failed", "apple_store_response_invalid", "apple_store_region_failed",
+    "apple_profile_challenge_unexpected", "apple_verification_rejected", "apple_store_session_rejected",
+    "apple_http_failed", "apple_http_redirect_invalid", "apple_http_url_invalid", "apple_http_body_invalid",
     "apple_store_login_failed", "apple_amp_token_failed", "apple_fps_failed", "apple_cbc_error",
 )
+private val APPLE_STORE_HTTP = Regex("apple_store_http_[1-5][0-9]{2}")
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
 
 internal fun isAppleLoginDiagnostic(value: String): Boolean =
-    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value)
+    value in APPLE_LOGIN_DIAGNOSTICS || APPLE_AUTH_REJECTION_CODE.matches(value) || APPLE_STORE_HTTP.matches(value)
 
 /** Non-secret identity retained for one authenticated runtime session. */
 internal class AppleDeviceSession internal constructor(
