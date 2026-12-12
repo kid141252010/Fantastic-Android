@@ -169,13 +169,21 @@ internal class DirectLyricBackup(
     }
 
     private suspend fun parseQq(payload: QqLyricPayload): LyricSong? = parseOnWorker {
+        val qrc = payload.qrc?.let { QrcCodec.unwrapEnvelope(it) }?.takeUnless { it.isBlank() }
+        val lrc = payload.lrc?.let { QrcCodec.unwrapEnvelope(it) }?.takeUnless { it.isBlank() }
         val parsed = when {
-            !payload.qrc.isNullOrBlank() -> QrcCodec.parseMainLyrics(payload.qrc)
-            !payload.lrc.isNullOrBlank() -> parseNativeTimedText(payload.lrc, word = false)
-            else -> return@parseOnWorker null
-        }
-        if (parsed.lines.isEmpty()) return@parseOnWorker null
-        applyQrcAnnotations(parsed, payload.romanization, payload.translation)
+            // 逐词文本解析不出行（剥壳后没有行头或只剩噪声）时，依次退到逐行解析与次级逐行文本。
+            qrc != null -> QrcCodec.parseMainLyrics(qrc).takeIf { it.lines.isNotEmpty() }
+                ?: parseNativeTimedText(qrc, word = false).takeIf { it.lines.isNotEmpty() }
+                ?: lrc?.let { parseNativeTimedText(it, word = false) }
+            lrc != null -> parseNativeTimedText(lrc, word = false)
+            else -> null
+        } ?: return@parseOnWorker null
+        applyQrcAnnotations(
+            parsed,
+            payload.romanization?.let { QrcCodec.unwrapEnvelope(it) },
+            payload.translation?.let { QrcCodec.unwrapEnvelope(it) },
+        )
         parsed.toLyricSong()
     }
 

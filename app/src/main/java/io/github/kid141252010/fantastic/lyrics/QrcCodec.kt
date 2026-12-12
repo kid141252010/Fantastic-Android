@@ -18,6 +18,8 @@ internal object QrcCodec {
     private val qrcRow = Regex("\\[([0-9]+),([0-9]+)]")
     private val marker = Regex("\\(([^()]*)\\)")
     private val tuple = Regex("([0-9]+),([0-9]+)")
+    private val cdata = Regex("<!\\[CDATA\\[([\\s\\S]*?)]]>")
+    private val tag = Regex("<[^>]*>")
 
     /** 十六进制密文 → 原文；依次尝试 zlib、原始 deflate、gzip，都失败时按明文判定。 */
     fun decrypt(hex: String): String {
@@ -29,11 +31,27 @@ internal object QrcCodec {
         throw DirectLyricFailure("qq", "decrypt", DirectLyricFailure.Kind.Decode, "QRC 解密结果不可识别")
     }
 
+    /**
+     * XML 包裹体 → 纯 QRC 文本；不是包裹体时原样返回。
+     *
+     * 包裹体形如 `<QrcInfos><LyricInfo …><Lyric_1 LyricContent="…"/></LyricInfo></QrcInfos>`，
+     * 也可能是 `LyricContent="…"></Lyric_1>`、CDATA 或直接写在元素文本里；残留标签一律不进入歌词。
+     */
+    fun unwrapEnvelope(text: String): String {
+        if (!text.trimStart().startsWith("<")) return text
+        cdata.find(text)?.let { return it.groupValues[1] }
+        val raw = lyricContentRaw(text) ?: return decodeEntities(tag.replace(text, " "))
+        // 截断在反转义之前，歌词里以实体写的 `<` 不受影响。
+        val cut = raw.indexOf('<')
+        return decodeEntities(if (cut >= 0) raw.substring(0, cut) else raw)
+    }
+
     /** 原始 QRC 主歌词；逐词标记缺失时退化为逐行。 */
     suspend fun parseMainLyrics(text: String): ParsedSong {
+        val source = unwrapEnvelope(text)
         val context = currentCoroutineContext()
         val rows = ArrayList<ParsedLine>()
-        val matches = qrcRow.findAll(text).iterator()
+        val matches = qrcRow.findAll(source).iterator()
         var next = if (matches.hasNext()) matches.next() else null
         var lastEnd = 0L
         while (next != null && rows.size < MAX_ROWS) {
@@ -44,7 +62,7 @@ internal object QrcCodec {
             val length = row.groupValues[2].toLongOrNull()?.takeIf { it.valid() } ?: continue
             val end = begin + length
             if (!end.valid()) continue
-            val body = text.substring(row.range.last + 1, next?.range?.first ?: text.length)
+            val body = source.substring(row.range.last + 1, next?.range?.first ?: source.length)
             val tokens = ArrayList<ParsedToken>()
             val parts = StringBuilder(body.length)
             var cursor = 0

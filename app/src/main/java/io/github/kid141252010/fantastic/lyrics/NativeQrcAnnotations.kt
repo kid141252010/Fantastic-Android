@@ -23,7 +23,7 @@ private fun useful(value: String): String = value.collapseLyricSpace().takeUnles
 private fun ParsedToken.visible(): Boolean = text.trimLyricSpace().let { it.isNotEmpty() && it != "//" }
 private fun ParsedToken.timed(): Boolean = isTimed && visible() && begin.valid() && end.valid() && end >= begin
 
-private fun decodeEntities(value: String): String = entities.replace(value) { match ->
+internal fun decodeEntities(value: String): String = entities.replace(value) { match ->
     val name = match.value.substring(1, match.value.lastIndex).lowercase()
     when (name) {
         "amp" -> "&"
@@ -39,20 +39,25 @@ private fun decodeEntities(value: String): String = entities.replace(value) { ma
     }
 }
 
-private fun lyricContent(value: String): String {
-    val attribute = lyricContentAttribute.find(value) ?: return value
+/** `LyricContent` 属性的原始内容（未反转义）；没有该属性时返回 null。 */
+internal fun lyricContentRaw(value: String): String? {
+    val attribute = lyricContentAttribute.find(value) ?: return null
     val start = attribute.range.last + 1
     val quote = attribute.groupValues[1].single()
     var cursor = start
     while (true) {
         val end = value.indexOf(quote, cursor)
-        if (end < 0) return decodeEntities(value.substring(start))
+        if (end < 0) return value.substring(start)
         cursor = end + 1
         var tagEnd = cursor
         while (tagEnd < value.length && value[tagEnd].isLyricSpace()) tagEnd++
-        if (cursor == value.length || value.startsWith("/>", tagEnd)) return decodeEntities(value.substring(start, end))
+        // 自闭合 `/>` 与非自闭合 `>` 都算属性结束，歌词正文里自带的引号不会被误判。
+        val closed = tagEnd < value.length && (value[tagEnd] == '>' || value.startsWith("/>", tagEnd))
+        if (cursor == value.length || closed) return value.substring(start, end)
     }
 }
+
+private fun lyricContent(value: String): String = lyricContentRaw(value)?.let(::decodeEntities) ?: value
 
 private class Bounds(val begin: Long, val end: Long)
 private fun MatchResult.bounds(): Bounds? {

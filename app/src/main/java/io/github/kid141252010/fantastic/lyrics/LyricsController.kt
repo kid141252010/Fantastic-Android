@@ -305,6 +305,7 @@ class LyricsController(
         options: AppleLyricsOptions,
         matchingTrack: Track?,
         country: String?,
+        isCurrentLoad: () -> Boolean,
     ): ParsedLyrics? {
         if (kind == "apple" && (source == "qq" || source == "ncm") && matchingTrack == null) return null
         if (isDirectSlot(source, kind)) {
@@ -312,13 +313,15 @@ class LyricsController(
             if (seed != null) {
                 val resolution = directBackup.resolve(seed)
                 if (resolution != null) {
-                    recordSourceDiagnostic("decision=6")
-                    pendingDirectKey = "${resolution.winner.platform}:${resolution.winner.platformId}"
-                    publishCandidates(seed, resolution.scored, resolution.formats, pendingDirectKey)
+                    if (isCurrentLoad()) {
+                        recordSourceDiagnostic("decision=6")
+                        pendingDirectKey = "${resolution.winner.platform}:${resolution.winner.platformId}"
+                        publishCandidates(seed, resolution.scored, resolution.formats, pendingDirectKey)
+                    }
                     return resolution.parsed
                 }
             }
-            recordSourceDiagnostic("decision=7")
+            if (isCurrentLoad()) recordSourceDiagnostic("decision=7")
         }
         val response = requestLyrics(source, id, options, matchingTrack, country, kind)
         val payload = response.result.getOrThrow()?.takeUnless { it.isBlank() } ?: return null
@@ -354,7 +357,15 @@ class LyricsController(
 
     private fun lyricSourceCode(source: String): Int = when (source) {
         "1412" -> 1; "community", "AMLL" -> 2; "qq" -> 3; "ncm" -> 4
-        "qqDirect" -> 6; "ncmDirect" -> 7; "manual" -> 8; else -> 5
+        "qqDirect" -> 6; "ncmDirect" -> 7; "manual" -> 8; "apple" -> 9; else -> 5
+    }
+
+    /** 仲裁用的声明格式；与直连层内部选候选用同一套阶梯，缺逐词时间的按逐行计。 */
+    private fun declaredLyricFormat(source: String): String = when (source) {
+        "1412", "community", "AMLL", "apple" -> "ttml"
+        "qq", "qqDirect" -> "qrc"
+        "ncm", "ncmDirect" -> "yrc"
+        else -> ""
     }
 
     /** 直连层只在备份槽位里运行：Apple 曲目走 qq 槽位，平台曲目走自身槽位。 */
@@ -441,7 +452,6 @@ class LyricsController(
                 }
                 recordSourceDiagnostic("decision=8")
                 recordSourceDiagnostic(BackendText.lyricManualFallback)
-                _manualSelection.value = false
             }
             var cachePublished = false
             val cached = cacheKey?.let { cache.find(it) }
@@ -456,16 +466,22 @@ class LyricsController(
             }
             val sources = LyricsSourceLoader(
                 timeoutMs = api.client.callTimeoutMillis.toLong(),
-                request = { source -> requestCandidate(source, kind, id, options, matchingTrack, country) },
+                request = { source ->
+                    requestCandidate(source, kind, id, options, matchingTrack, country, ::isCurrentLoad)
+                },
                 report = { source, result, error ->
                     if (isCurrentLoad()) reportSourceResult(source, result, error)
                 },
                 reportDecision = { source, decision ->
                     if (isCurrentLoad()) reportSourceDecision(source, decision)
                 },
+                rank = { value ->
+                    lyricFormatRank(effectiveLyricFormat(declaredLyricFormat(value.source), value.song))
+                },
             )
             val publishResolved: suspend (ParsedLyrics) -> Unit = { value ->
                 if (isActive && isCurrentLoad()) {
+                    if (value.source == "1412") pendingDirectKey = null
                     currentSourceKey = if (value.source.endsWith("Direct")) pendingDirectKey else null
                     refreshCandidates()
                     if (value.song != currentSong) publishSong(value.song) else _status.value = Status.Ready
@@ -616,15 +632,16 @@ class LyricsController(
     /** 重新检索两个直连平台的候选；只更新候选列表，不发布歌词。 */
     fun reloadCandidates() {
         val track = player.state.value.currentTrack ?: return
-        if (loadedMediaId == null) return
+        val mediaId = loadedMediaId ?: return
+        val generation = loadGeneration
         scope.launch {
             _candidatesLoading.value = true
             try {
                 val inspection = directBackup.inspect(track)
-                if (!isActive) return@launch
+                if (!isActive || generation != loadGeneration || loadedMediaId != mediaId) return@launch
                 publishCandidates(track, inspection.scored, inspection.formats, inspection.bestKey)
             } finally {
-                _candidatesLoading.value = false
+                if (generation == loadGeneration) _candidatesLoading.value = false
             }
         }
     }

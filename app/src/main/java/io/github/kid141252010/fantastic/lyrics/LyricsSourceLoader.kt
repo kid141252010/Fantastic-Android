@@ -17,12 +17,16 @@ internal data class ParsedLyrics(
     val chars: Int,
 )
 
-/** Isolates parallel sources and serializes publication: first backup wins until 1412 arrives. */
+/**
+ * Isolates parallel sources and serializes publication: the first backup wins until 1412 arrives,
+ * and a strictly better-ranked backup may replace the published one.
+ */
 internal class LyricsSourceLoader(
     private val timeoutMs: Long,
     private val request: suspend (String) -> ParsedLyrics?,
     private val report: (source: String, result: Int, error: Exception?) -> Unit,
     private val reportDecision: (source: String, decision: Int) -> Unit = { _, _ -> },
+    private val rank: (ParsedLyrics) -> Int = { 0 },
 ) {
     suspend fun candidate(source: String): ParsedLyrics? = try {
         withTimeout(timeoutMs) {
@@ -78,11 +82,15 @@ internal class LyricsSourceLoader(
                 currentCoroutineContext().ensureActive()
                 if (!isCurrent()) return@supervisorScope null
                 if (resolved != null) {
-                    val accepted = resolved.source == "1412" || (!authoritative && best == null)
-                    // 1: primary accepted; 2: first backup; 3: primary locked; 4: backup already selected.
+                    val current = best
+                    val better = current == null || rank(resolved) < rank(current)
+                    val accepted = resolved.source == "1412" || (!authoritative && better)
+                    // 1: primary accepted; 2: first backup; 3: primary locked; 4: backup already selected;
+                    // 5: strictly better rank replaced the published backup.
                     reportDecision(resolved.source, when {
                         accepted && resolved.source == "1412" -> 1
-                        accepted -> 2
+                        accepted && current == null -> 2
+                        accepted -> 5
                         authoritative -> 3
                         else -> 4
                     })
