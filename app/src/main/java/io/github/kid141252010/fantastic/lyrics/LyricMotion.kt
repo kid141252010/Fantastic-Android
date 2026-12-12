@@ -60,7 +60,7 @@ internal object LyricMotion {
     const val normalScale = .98f
     const val blurTransitionMs = 300L
     const val blurRestoreMs = 1000L
-    const val followRestoreMs = 3000L
+    const val followRestoreMs = 2500L
     // The word lift envelope decays to 1% at liftSettleMs, so its last whole-pixel step lands at about 0.53s.
     private const val damping = .93
     private const val liftSettleMs = 700L

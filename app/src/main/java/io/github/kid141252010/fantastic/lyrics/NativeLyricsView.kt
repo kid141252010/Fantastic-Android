@@ -90,9 +90,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var positionCorrectionRequested = false
     private var browsing = false
     private var touch = false
-    private var interactionActive = false
+    private var explicitJump = false
     private val restoreFollow = Runnable {
-        if (touch || interactionActive || scrollState != SCROLL_STATE_IDLE || !isAttachedToWindow) return@Runnable
+        // Paused playback has nothing to follow, so the list stays where the user left it.
+        if (!playing || touch || scrollState != SCROLL_STATE_IDLE || !isAttachedToWindow) return@Runnable
         browsing = false
         positionCorrectionRequested = true
         updatePosition(force = true)
@@ -170,7 +171,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         controlsVisibility = fraction
         if (insetChanged) {
             updateViewport()
-            if (selected != NO_POSITION && !browsing) layout.scrollToPositionWithOffset(selected, 0)
+            if (selected != NO_POSITION && mayMoveList()) layout.scrollToPositionWithOffset(selected, 0)
         } else updateBottomFade()
         invalidate()
     }
@@ -289,6 +290,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         snapScaleChanges = true
         hasPlaybackAnchor = false
         positionCorrectionRequested = false
+        explicitJump = false
         browsing = false
         touch = false
         nextGapId = 0
@@ -390,21 +392,21 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         invalidate()
     }
 
-    internal fun setInteractionActive(active: Boolean) {
-        if (interactionActive == active) return
-        interactionActive = active
-        if (active) pauseFollowing() else scheduleFollowRestore()
-    }
-
     private fun pauseFollowing() {
         removeCallbacks(restoreFollow)
         browsing = true
         finishMoves()
     }
 
+    /** A finger, a fling or the post-interaction hold owns the list; only an explicit jump may move it. */
+    private fun userOwnsList(): Boolean = touch || browsing || scrollState != SCROLL_STATE_IDLE
+
+    /** Automatic follow only runs while playing; an explicit jump still positions the list while paused. */
+    private fun mayMoveList(): Boolean = !userOwnsList() && (playing || explicitJump)
+
     private fun scheduleFollowRestore() {
         removeCallbacks(restoreFollow)
-        if (browsing && !touch && !interactionActive && scrollState == SCROLL_STATE_IDLE && isAttachedToWindow) {
+        if (playing && browsing && !touch && scrollState == SCROLL_STATE_IDLE && isAttachedToWindow) {
             postDelayed(restoreFollow, LyricMotion.followRestoreMs)
         }
     }
@@ -465,6 +467,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             lineTimeline?.resetForSeek()
             lastDispatched = Long.MIN_VALUE
             positionCorrectionRequested = true
+            // A seek, a track change, a published document or a fresh surface positions the list even while paused.
+            explicitJump = true
             removeCallbacks(restoreFollow)
             browsing = false
             stopScroll()
@@ -473,6 +477,18 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         hasPlaybackAnchor = true
         updatePosition(force = true, now = now)
         scheduleBlurRestore()
+        if (playing) scheduleFollowRestore() else removeCallbacks(restoreFollow)
+        if (playing && isAttachedToWindow) postInvalidateOnAnimation()
+    }
+
+    /** The pane became visible again: follow without waiting for any pointer event inside the player. */
+    internal fun onSurfaceVisible() {
+        refreshAnimationScale()
+        if (touch || scrollState != SCROLL_STATE_IDLE) return
+        removeCallbacks(restoreFollow)
+        browsing = false
+        positionCorrectionRequested = true
+        updatePosition(force = true)
         if (playing && isAttachedToWindow) postInvalidateOnAnimation()
     }
 
@@ -518,7 +534,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         phraseJob?.cancel()
         cancelBlurRestore()
         removeCallbacks(restoreFollow)
-        interactionActive = false
+        browsing = false
+        explicitJump = false
         blurBrowsing = blurBrowsing || touch || scrollState != SCROLL_STATE_IDLE
         touch = false
         removeCallbacks(applyPendingFonts)
@@ -625,7 +642,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         updateViewport()
-        if (selected != NO_POSITION && !browsing) layout.scrollToPositionWithOffset(selected, 0)
+        if (selected != NO_POSITION && mayMoveList()) layout.scrollToPositionWithOffset(selected, 0)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -755,7 +772,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             selected = targetIndex
             selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
             selectedDuration = if (targetIndex == NO_POSITION) 750L else duration
-            if (selected != NO_POSITION && !touch && !interactionActive && !browsing && scrollState == SCROLL_STATE_IDLE) {
+            if (selected != NO_POSITION && mayMoveList()) {
                 val anchor = layout.findViewByPosition(selected)
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
                     (anchor.layoutParams as LayoutParams).topMargin == paddingTop
@@ -782,6 +799,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         updateSweepRows()
         positionCorrectionRequested = false
+        explicitJump = false
         instant = false
         updateScrollBarVisibility()
         if (force) invalidate()

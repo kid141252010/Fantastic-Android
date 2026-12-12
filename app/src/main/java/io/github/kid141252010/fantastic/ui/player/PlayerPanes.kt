@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -214,7 +213,6 @@ internal fun LyricsPlayerPane(
     var pointerDown by remember { mutableStateOf(false) }
     var headerHeight by remember { mutableIntStateOf(0) }
     val touchExploration = touchExplorationActive()
-    val currentPopupExpanded by rememberUpdatedState(popupExpanded)
     val controlsVisible = controlsMode == LyricsControlsMode.Shown || status != LyricsController.Status.Ready || touchExploration
     val controlsTransition = updateTransition(controlsVisible, label = "Lyrics controls")
     val controlsMaskVisibility by controlsTransition.animateFloat(
@@ -234,12 +232,15 @@ internal fun LyricsPlayerPane(
             controlsMode = LyricsControlsMode.HiddenByTimeout
         }
     }
+    // A pane that becomes interactive again follows on its own; no pointer event inside the player is required.
+    LaunchedEffect(interactive, status) {
+        if (interactive && status == LyricsController.Status.Ready) lyrics.attachedView?.onSurfaceVisible()
+    }
     BoxWithConstraints(Modifier.fillMaxSize().pointerInput(lyrics) {
         // Pause the auto-hide timer while the user is touching the lyrics, buttons or scrubber.
         awaitPointerEventScope {
             while (true) {
                 pointerDown = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
-                lyrics.attachedView?.setInteractionActive(pointerDown || currentPopupExpanded)
             }
         }
     }) {
@@ -267,7 +268,6 @@ internal fun LyricsPlayerPane(
                             }
                             view.setControlsInset(controlInsetPx, controlsMaskVisibility)
                             view.onUserScroll = onLyricsScroll
-                            view.setInteractionActive(pointerDown || popupExpanded)
                             // Only timeout-hidden transport takes priority over lower-zone lyric touches.
                             // After user scrolling, the same tap may reveal transport without blocking the row.
                             view.setControlsTapTarget((tapTargetY - headerHeight).coerceAtLeast(0),
