@@ -48,9 +48,9 @@ internal object LyricMotion {
     const val scaleExitMs = 350L
     const val wordAlphaEnterDelayMs = 0L
     const val lineAlphaEnterDelayMs = 250L
-    const val lineAlphaExitDelayMs = 250L
+    const val lineAlphaExitDelayMs = 0L
     const val lineAlphaEnterMs = 250L
-    const val lineAlphaExitMs = 350L
+    const val lineAlphaExitMs = 33L
     const val backingEnterDelayFraction = .85f
     const val backingEnterMs = 500L // scale + alpha
     const val backingExitScaleMs = 500L
@@ -71,6 +71,12 @@ internal object LyricMotion {
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)
 
     fun lineDuration(gap: Long): Long = (480 + (gap.coerceIn(200, 750) - 200) * (270f / 550)).roundToInt().toLong()
+
+    /** Group-change lead before the next line starts, decoupled from the row move duration. */
+    fun transitionLead(gap: Long): Long = (480 + (gap.coerceIn(200, 750) - 200) * (220f / 550)).roundToInt().toLong()
+
+    /** Least time a finished sweep stays active before its row departs; wider gaps rest longer. */
+    fun sweepHold(gap: Long): Long = (70 + (gap.coerceIn(200, 750) - 200) * (110f / 550)).roundToInt().toLong()
 
     fun stagger(distance: Int): Long {
         val n = distance.coerceIn(0, 4)

@@ -42,6 +42,8 @@ internal class LyricLineTimeline(
     val hasPending: Boolean get() = pending.isNotEmpty()
     fun contains(index: Int): Boolean = accepted[index]
     fun departureAt(index: Int): Long = departures[index]
+    fun holdAt(index: Int): Long =
+        LyricMotion.sweepHold(if (index + 1 < lines.size) begins[index + 1] - ends[index] else -1L)
     fun invalidatePredictions() { predictionsDirty = true }
 
     fun bind(index: Int) {
@@ -108,7 +110,7 @@ internal class LyricLineTimeline(
             if (wordTimed && last >= 0) {
                 val gap = if (last + 1 < lines.size) begins[last + 1] - ends[last] else -1L
                 duration = LyricMotion.lineDuration(gap)
-                val nextOffset = -duration
+                val nextOffset = -LyricMotion.transitionLead(gap)
                 if (offset != nextOffset) {
                     val delta = nextOffset - offset
                     offset = nextOffset
