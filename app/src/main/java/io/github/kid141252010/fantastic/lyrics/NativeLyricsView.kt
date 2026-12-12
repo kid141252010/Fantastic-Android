@@ -1064,13 +1064,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             finishMoves()
             return
         }
-        val tailIndex = displayed.indexOfFirst { it.id == selectedTailId }
-        val staggerFrom = if (tailIndex == NO_POSITION) selected else tailIndex
         var fallback = 0
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val key = positionsBeforeMove.indexOfKey(getChildViewHolder(child).itemId.toInt())
             if (key >= 0) { fallback = positionsBeforeMove.valueAt(key) - child.top; break }
+        }
+        // The topmost moving row leads; every row below it starts later.
+        var staggerFrom = NO_POSITION
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val p = getChildAdapterPosition(child)
+            if (p == NO_POSITION) continue
+            val offset = positionsBeforeMove.get(getChildViewHolder(child).itemId.toInt(), child.top + fallback) - child.top
+            if (offset != 0 && (staggerFrom == NO_POSITION || p < staggerFrom)) staggerFrom = p
         }
         val now = SystemClock.uptimeMillis()
         var lastDelay = 0L

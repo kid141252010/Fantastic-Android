@@ -50,7 +50,7 @@ internal object LyricMotion {
     const val lineAlphaEnterDelayMs = 250L
     const val lineAlphaExitDelayMs = 0L
     const val lineAlphaEnterMs = 250L
-    const val lineAlphaExitMs = 33L
+    const val lineAlphaExitMs = 150L
     const val backingEnterDelayFraction = .85f
     const val backingEnterMs = 500L // scale + alpha
     const val backingExitScaleMs = 500L
@@ -78,10 +78,8 @@ internal object LyricMotion {
     /** Least time a finished sweep stays active before its row departs; wider gaps rest longer. */
     fun sweepHold(gap: Long): Long = (70 + (gap.coerceIn(200, 750) - 200) * (110f / 550)).roundToInt().toLong()
 
-    fun stagger(distance: Int): Long {
-        val n = distance.coerceIn(0, 4)
-        return (6.25f * (5 * n - (n + 1) * n / 2f)).roundToInt().toLong()
-    }
+    /** Rows further down start later, so the list trails behind the row above it. */
+    fun stagger(distance: Int): Long = 70L * distance.coerceAtLeast(0)
 
     // Critically damped line move: the row accelerates at once and settles without overshoot.
     private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
