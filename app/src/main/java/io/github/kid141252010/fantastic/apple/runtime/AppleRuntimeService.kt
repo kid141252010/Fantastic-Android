@@ -12,6 +12,8 @@ import android.os.RemoteCallbackList
 import android.os.RemoteException
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.apple.hiro.HiroError
+import io.github.kid141252010.fantastic.apple.hiro.HiroPrompt
+import io.github.kid141252010.fantastic.apple.hiro.HiroAnswer
 import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 import java.util.UUID
@@ -39,7 +41,7 @@ class AppleRuntimeService : Service() {
     private val recovery by lazy { AppleSessionRecovery(AppleAccountSessionStore(this)) }
     private val runtime by lazy { HiroAppleRuntime(this) }
     private var challenge: AppleRuntimeChallenge? = null
-    private var answer: CompletableFuture<String>? = null
+    private var answer: CompletableFuture<HiroAnswer>? = null
     private var activeLoginRequest: String? = null
     private var loggingOut = false
     private val cancelledLoginRequests = mutableSetOf<String>()
@@ -122,7 +124,7 @@ class AppleRuntimeService : Service() {
                 blocking {
                     ready = true
                     runtime.operation({ checkGeneration(g) }) {
-                        val stored = runtime.login(username, password, { requestVerification(g) }, { stage, value -> loginStage(stage, value, g) })
+                        val stored = runtime.login(username, password, { requestVerification(g, it) }, { stage, value -> loginStage(stage, value, g) })
                         // Preserve the verifiable store session even when AMP is temporarily unavailable.
                         synchronized(lock) { checkGeneration(g); recovery.saveIfRevision(stored, captured.second, false) }
                         val complete = runtime.acquireTokens { stage, value -> loginStage(stage, value, g) }
@@ -158,10 +160,7 @@ class AppleRuntimeService : Service() {
                     epoch.get() != expectedEpoch || generation.get() != expectedGeneration ||
                     !pending.accepts(selectedButton, values.asList(), dismissed)) return false
                 if (dismissed) { invalidate(8); return true }
-                if (pending.kind != AppleChallengeKind.Verification || selectedButton != 0) {
-                    future.completeExceptionally(HiroError("apple_auth_action_unsupported")); return true
-                }
-                val completed = future.complete(values[0])
+                val completed = future.complete(HiroAnswer(selectedButton, values.singleOrNull().orEmpty()))
                 if (completed) { closeChallenge(expectedGeneration); publish(state.copy(login = AppleLoginState.Authenticating)) }
                 completed
             }
@@ -262,14 +261,30 @@ class AppleRuntimeService : Service() {
         super.onDestroy()
     }
     private fun sendState() { val snapshot = current(); notifications.execute { broadcast { send(it, snapshot) } } }
-    private fun requestVerification(g: Long): String {
+    private fun requestVerification(g: Long, form: HiroPrompt): HiroAnswer {
+        val kind = when (form) {
+            HiroPrompt.Device -> AppleChallengeKind.Verification
+            is HiroPrompt.Fallback -> AppleChallengeKind.DeviceOnly
+            is HiroPrompt.Phones -> AppleChallengeKind.TrustedPhones
+            is HiroPrompt.Sms -> AppleChallengeKind.SmsCode
+        }
+        val message = when (form) {
+            is HiroPrompt.Fallback -> if (form.failed) "failed" else ""
+            is HiroPrompt.Phones -> if (form.sentToFirst) "sent" else ""
+            is HiroPrompt.Sms -> form.label
+            HiroPrompt.Device -> ""
+        }
+        val count = if (form is HiroPrompt.Phones) 0 else 1
+        val buttons = if (form is HiroPrompt.Phones) (form.labels + "").toTypedArray() else arrayOf("", "")
         val pending = synchronized(lock) {
             checkGeneration(g)
-            val future = CompletableFuture<String>()
+            val future = CompletableFuture<HiroAnswer>()
             answer = future
-            val prompt = AppleRuntimeChallenge.fromWire(challengeSequence.incrementAndGet(), AppleChallengeKind.Verification.wire,
-                "", "", arrayOf(""), intArrayOf(2), booleanArrayOf(true), arrayOf(""), arrayOf("", ""),
-                arrayOf("native", "native"), epoch.get(), g)
+            val prompt = AppleRuntimeChallenge.fromWire(
+                challengeSequence.incrementAndGet(), kind.wire, "", message,
+                Array(count) { "" }, IntArray(count) { 2 }, BooleanArray(count) { true }, Array(count) { "" },
+                buttons, Array(buttons.size) { "native" }, epoch.get(), g,
+            )
             challenge = prompt
             publish(state.copy(login = AppleLoginState.Challenge))
             notifications.execute {
@@ -280,8 +295,13 @@ class AppleRuntimeService : Service() {
             }
             future
         }
-        loginStage("hiro_verification", 1, g)
-        return try { pending.get().also { checkGeneration(g); loginStage("hiro_verification", 2, g) } }
+        if (count == 1) loginStage("hiro_verification", 1, g)
+        return try {
+            pending.get().also {
+                checkGeneration(g)
+                if (it.code.isNotEmpty()) loginStage("hiro_verification", 2, g)
+            }
+        }
         catch (failure: ExecutionException) { throw failure.cause ?: failure }
         finally { synchronized(lock) { closeChallenge(g) } }
     }

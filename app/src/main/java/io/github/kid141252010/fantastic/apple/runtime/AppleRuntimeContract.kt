@@ -89,7 +89,7 @@ internal data class AppleRuntimeSnapshot(
 }
 
 internal enum class AppleChallengeKind(val wire: Int) {
-    Credentials(1), Verification(2), Protocol(3);
+    Credentials(1), Verification(2), Protocol(3), TrustedPhones(4), SmsCode(5), DeviceOnly(6);
 }
 
 /** Ephemeral form contents: never log, serialize to preferences, or use saveable UI state. */
@@ -119,7 +119,10 @@ internal class AppleRuntimeChallenge private constructor(
         if (selectedButton !in buttons.indices || !buttons[selectedButton].supported || values.size != fields.size) return false
         return when (kind) {
             AppleChallengeKind.Credentials -> selectedButton == 0 && values[0].isNotBlank() && values[1].isNotEmpty()
-            AppleChallengeKind.Verification -> selectedButton == 0 && values[0].length == 6 && values[0].all { it in '0'..'9' }
+            AppleChallengeKind.TrustedPhones -> values.isEmpty()
+            AppleChallengeKind.Verification, AppleChallengeKind.SmsCode, AppleChallengeKind.DeviceOnly ->
+                if (selectedButton == 1) kind != AppleChallengeKind.DeviceOnly && values.single().isEmpty()
+                else selectedButton == 0 && values.single().length == 6 && values.single().all { it in '0'..'9' }
             AppleChallengeKind.Protocol -> true
         }
     }
@@ -132,7 +135,12 @@ internal class AppleRuntimeChallenge private constructor(
             require(id > 0 && labels.size == keyboards.size && labels.size == secure.size && labels.size == values.size)
             require(choices.size == actions.size)
             require(formKind != AppleChallengeKind.Credentials || (labels.size == 2 && choices.size == 2))
-            require(formKind != AppleChallengeKind.Verification || (labels.size == 1 && choices.size == 2))
+            when (formKind) {
+                AppleChallengeKind.Verification, AppleChallengeKind.SmsCode, AppleChallengeKind.DeviceOnly ->
+                    require(labels.size == 1 && choices.size == 2)
+                AppleChallengeKind.TrustedPhones -> require(labels.isEmpty() && choices.size in 2..33)
+                else -> Unit
+            }
             return AppleRuntimeChallenge(id, formKind, title, message,
                 labels.indices.map { AppleChallengeField(labels[it], keyboards[it], secure[it], values[it]) },
                 choices.indices.map { AppleChallengeButton(choices[it], actions[it]) }, epoch, generation)
@@ -142,6 +150,9 @@ internal class AppleRuntimeChallenge private constructor(
 
 /** Fixed vocabulary only; protocol stage values contain no remote response text. */
 internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stage) {
+    "hiro_sms_error" -> value in -99999..99999 && value != 0
+    "hiro_sms_init", "hiro_sms_proof", "hiro_sms_confirm", "hiro_sms_session", "hiro_sms_phones", "hiro_sms_send", "hiro_sms_verify", "hiro_sms_store" -> value in 1..2
+    "hiro_sms_http" -> value in 100..599
     "hiro_store_switch" -> value == 1
     "hiro_catalog_token", "hiro_music_token",
     "hiro_bag", "hiro_provision", "hiro_sap", "hiro_store_login", "hiro_verification", "hiro_amp" -> value in 1..2

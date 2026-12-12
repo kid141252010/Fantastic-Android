@@ -40,7 +40,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         return try { check(); action().also { check() } } finally { fence = { throw HiroError("apple_login_cancelled") } }
     }
     fun cancel() = rawHttp.cancel()
-    fun login(username: String, password: String, verification: () -> String, stage: (String, Int) -> Unit): AppleHiroPersistedSession {
+    fun login(username: String, password: String, verification: (HiroPrompt) -> HiroAnswer, stage: (String, Int) -> Unit): AppleHiroPersistedSession {
         fence()
         val identity = HiroIdentity.fromUsername(username)
         val reusable = profile?.takeIf { it.androidId == identity.androidId && it.guid == identity.wrapperGuid }
@@ -57,7 +57,7 @@ internal class HiroAppleRuntime(context: Context) : AutoCloseable {
         stage("hiro_sap", 2)
         stage("hiro_store_login", 1)
         val authenticated = try {
-            store.login(username, password, identity, { fence(); verification().also { fence() } }, stage)
+            store.login(username, password, identity, { form -> fence(); verification(form).also { fence() } }, stage)
         } finally {
             // A later verification failure must not discard a newly established device.
             profile = store.currentProfile

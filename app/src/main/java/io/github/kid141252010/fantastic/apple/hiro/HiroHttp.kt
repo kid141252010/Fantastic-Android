@@ -46,11 +46,11 @@ internal class HiroOkHttp(private val checkActive: () -> Unit) : HiroHttp {
         val generation = cancellation.get()
         val target = HiroUrls.requireApple(url)
         val verb = method.uppercase(java.util.Locale.ROOT)
-        if (verb !in setOf("GET", "HEAD", "POST")) throw HiroError("apple_http_method_invalid")
+        if (verb !in setOf("GET", "HEAD", "POST", "PUT")) throw HiroError("apple_http_method_invalid")
         val call = try {
             val builder = Request.Builder().url(target)
             headers.forEach { (name, value) -> builder.header(name, value) }
-            builder.method(verb, if (verb == "POST") body.toRequestBody(null) else null)
+            builder.method(verb, if (verb == "POST" || verb == "PUT") body.toRequestBody(null) else null)
             client.newCall(builder.build())
         } catch (_: IllegalArgumentException) {
             throw HiroError("apple_http_request_invalid")

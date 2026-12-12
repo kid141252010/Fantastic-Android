@@ -301,4 +301,13 @@
     <string name="settings_apple_region_manual">手動選擇 · %1$s</string>
     <string name="settings_apple_region_account_unavailable">暫時無法取得 Apple 帳號地區；可以手動選擇搜尋地區。</string>
     <string name="settings_apple_region_list_unavailable">暫時無法從 Apple Music 取得可選地區，請檢查網路後重試。</string>
+    <string name="apple_sms_missing">沒有收到驗證碼？</string>
+    <string name="apple_sms_notice">切換時會向 Apple 重新驗證帳號。查詢受信任號碼時，Apple 可能直接傳送一則簡訊。</string>
+    <string name="apple_sms_switch">改用簡訊驗證碼</string>
+    <string name="apple_sms_choose">選擇接收驗證碼的受信任手機號碼。</string>
+    <string name="apple_sms_existing">輸入已傳送至 %1$s 的驗證碼</string>
+    <string name="apple_sms_send">傳送簡訊至 %1$s</string>
+    <string name="apple_sms_sent">請輸入傳送至 %1$s 的簡訊驗證碼。</string>
+    <string name="apple_sms_back">改用受信任裝置驗證碼</string>
+    <string name="apple_sms_fallback">這次未能完成簡訊驗證。你仍可輸入受信任裝置上的驗證碼，或取消後重新登入。</string>
 </resources>

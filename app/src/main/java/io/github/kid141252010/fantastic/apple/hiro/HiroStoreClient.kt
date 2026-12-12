@@ -131,30 +131,40 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
         username: String,
         password: String,
         identity: HiroIdentity,
-        verification: () -> String,
+        verification: (HiroPrompt) -> HiroAnswer,
         stage: (String, Int) -> Unit,
     ): HiroStoreSession {
         if (username.isEmpty() || password.isEmpty()) throw HiroError("apple_store_login_failed")
         val signer = sap ?: throw HiroError("apple_sap_failed")
-        var url = loadBag()["authenticateAccount"] as? String ?: throw HiroError("apple_store_bag_failed")
-        HiroUrls.requireApple(url)
+        val loginUrl = loadBag()["authenticateAccount"] as? String ?: throw HiroError("apple_store_bag_failed")
+        HiroUrls.requireApple(loginUrl)
+        var url = loginUrl
         val jar = HiroCookieJar()
         var code = ""
+        var sms: HiroSmsCredential? = null
+        var smsTried = false
         var retried = false
         var switched = false
         var redirects = 0
         while (true) {
-            val body = HiroPlist.encode(linkedMapOf(
+            val credential = sms
+            val payload = linkedMapOf<String, Any>(
                 "attempt" to if (code.isEmpty() && !retried) "1" else "2",
                 "appleId" to username,
-                "password" to password + code,
+                "password" to (credential?.token ?: (password + code)),
                 "rmp" to "0",
                 "createSession" to "true",
                 "why" to "signIn",
                 "guid" to (currentProfile?.guid ?: identity.wrapperGuid),
-            ))
+            )
+            if (credential != null) {
+                payload["credentialSource"] = 5
+                payload["isSilentAuthentication"] = false
+            }
+            val body = HiroPlist.encode(payload)
             val response = try {
                 val headers = baseHeaders()
+                if (credential != null) headers["X-DSID"] = credential.dsid
                 jar.headerFor(url).takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
                 headers["X-Apple-ActionSignature"] = HiroCrypto.b64(signer.sign(body))
                 http.request(url, body, headers, "POST")
@@ -192,6 +202,10 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
             }
             val acceptedAction = action?.get("kind") == "SetUserAndReset" || result["action"] == null || action?.isEmpty() == true
             if (allowed && acceptedAction && result["dsPersonId"].hiroString().isNotEmpty() && result["passwordToken"].hiroString().isNotEmpty()) {
+                if (credential != null) {
+                    hiroCheck(result["dsPersonId"].hiroString() == credential.dsid, "apple_store_login_failed")
+                    stage("hiro_sms_store", 2)
+                }
                 jar.mergeBodyCookies(url, result["cookies"])
                 if (currentProfile == null) {
                     // Some endpoints accept the account without an inline device challenge.
@@ -216,12 +230,35 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
             val challenge = error == "-22947" ||
                 failure.isEmpty() && result["customerMessage"] == "MZFinance.BadLogin.Configurator_message"
             if (challenge) {
-                if (code.isNotEmpty()) throw HiroError("apple_verification_rejected")
-                code = verification().filterNot { it.isWhitespace() }
+                if (code.isNotEmpty() || credential != null) throw HiroError("apple_verification_rejected")
+                var answer = verification(if (smsTried) HiroPrompt.Fallback(false) else HiroPrompt.Device)
+                if (answer.button == 1 && !smsTried) {
+                    smsTried = true
+                    var failed = false
+                    sms = try {
+                        val device = currentProfile ?: HiroProvisioning.provisionStore(http, identity, loadBag(), region)
+                            .also { currentProfile = it }
+                        HiroSmsLogin(http, device, stage).authenticate(username, password, verification)
+                    } catch (failure: HiroError) {
+                        if (failure.diagnostic == "apple_login_cancelled") throw failure
+                        failed = true
+                        if (failure.httpStatus in 100..599) stage("hiro_sms_http", failure.httpStatus)
+                        null
+                    }
+                    if (sms != null) {
+                        stage("hiro_sms_store", 1)
+                        jar.clear()
+                        url = loginUrl
+                        retried = false
+                        continue
+                    }
+                    answer = verification(HiroPrompt.Fallback(failed))
+                }
+                code = answer.code.filterNot { it.isWhitespace() }
                 if (code.length != 6 || code.any { it !in '0'..'9' }) throw HiroError("apple_verification_invalid")
                 continue
             }
-            if (failure == "-5000" && !retried && code.isEmpty()) { retried = true; continue }
+            if (credential == null && failure == "-5000" && !retried && code.isEmpty()) { retried = true; continue }
             val reason = error.toIntOrNull() ?: failure.toIntOrNull()
             throw HiroError(if (reason == null) "apple_store_login_failed" else "apple_auth_rejected_$reason")
         }
