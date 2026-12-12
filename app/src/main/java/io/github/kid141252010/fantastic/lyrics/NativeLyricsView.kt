@@ -454,10 +454,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // First load snaps; an in-song seek retargets from the rows' current visible positions.
             instant = !hasPlaybackAnchor || !isLaidOut || !isAttachedToWindow
             snapScaleChanges = snapScaleChanges || instant || !animate
-            activeSweepRows.clear()
-            for (row in rows) row.sweepState.reset()
+            // A sync landing inside the move window only queues the new group; dropping the current
+            // display group here would retire the emphasized rows and re-enter them from full dark.
+            if (!(hasPlaybackAnchor && motionOwnsList(now))) {
+                activeSweepRows.clear()
+                for (row in rows) row.sweepState.reset()
+                emphasizedLyricIds.clear()
+            }
             lineTimeline?.resetForSeek()
-            emphasizedLyricIds.clear()
             lastDispatched = Long.MIN_VALUE
             positionCorrectionRequested = true
             removeCallbacks(restoreFollow)
@@ -470,6 +474,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         scheduleBlurRestore()
         if (playing && isAttachedToWindow) postInvalidateOnAnimation()
     }
+
+    /** The queue gate shared by acceptance and by the seek reset, so both agree on who owns the list. */
+    private fun motionOwnsList(now: Long): Boolean =
+        animate && (pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt)
 
 
     override fun onAttachedToWindow() {
@@ -656,7 +664,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             } else if (row.lyric == null && currentTime >= row.presentationAt) credits = row
         }
         val timeline = lineTimeline
-        val motionBusy = animate && (pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt)
+        val motionBusy = motionOwnsList(now)
         val lineEvent = timed && timeline?.update(currentTime, playing, motionBusy) == true
         val gapRow = gap
         if (gapRow != null && timeline != null && rows.any {
