@@ -91,7 +91,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var browsing = false
     private var touch = false
     private var explicitJump = false
+    private var followRestorePending = false
     private val restoreFollow = Runnable {
+        // The callback is consumed even when it bails out, so a later call may queue it again.
+        followRestorePending = false
         // Paused playback has nothing to follow, so the list stays where the user left it.
         if (!playing || touch || scrollState != SCROLL_STATE_IDLE || !isAttachedToWindow) return@Runnable
         browsing = false
@@ -264,7 +267,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun setSong(value: LyricSong?) {
         generation++
         cancelBlurRestore()
-        removeCallbacks(restoreFollow)
+        cancelFollowRestore()
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
         blurFocus.clear()
         blurTextIds.clear()
@@ -393,9 +396,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun pauseFollowing() {
-        removeCallbacks(restoreFollow)
+        cancelFollowRestore()
         browsing = true
         finishMoves()
+    }
+
+    private fun cancelFollowRestore() {
+        removeCallbacks(restoreFollow)
+        followRestorePending = false
     }
 
     /** A finger, a fling or the post-interaction hold owns the list; only an explicit jump may move it. */
@@ -405,9 +413,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun mayMoveList(): Boolean = !userOwnsList() && (playing || explicitJump)
 
     private fun scheduleFollowRestore() {
-        removeCallbacks(restoreFollow)
+        // A queued restore keeps its own deadline; a later call must not extend the hold.
+        if (followRestorePending) return
         if (playing && browsing && !touch && scrollState == SCROLL_STATE_IDLE && isAttachedToWindow) {
-            postDelayed(restoreFollow, LyricMotion.followRestoreMs)
+            followRestorePending = postDelayed(restoreFollow, LyricMotion.followRestoreMs)
         }
     }
 
@@ -469,7 +478,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             positionCorrectionRequested = true
             // A seek, a track change, a published document or a fresh surface positions the list even while paused.
             explicitJump = true
-            removeCallbacks(restoreFollow)
+            cancelFollowRestore()
             browsing = false
             stopScroll()
             if (instant) finishMoves()
@@ -477,7 +486,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         hasPlaybackAnchor = true
         updatePosition(force = true, now = now)
         scheduleBlurRestore()
-        if (playing) scheduleFollowRestore() else removeCallbacks(restoreFollow)
+        if (playing) scheduleFollowRestore() else cancelFollowRestore()
         if (playing && isAttachedToWindow) postInvalidateOnAnimation()
     }
 
@@ -485,7 +494,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     internal fun onSurfaceVisible() {
         refreshAnimationScale()
         if (touch || scrollState != SCROLL_STATE_IDLE) return
-        removeCallbacks(restoreFollow)
+        cancelFollowRestore()
         browsing = false
         positionCorrectionRequested = true
         updatePosition(force = true)
@@ -533,7 +542,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     override fun onDetachedFromWindow() {
         phraseJob?.cancel()
         cancelBlurRestore()
-        removeCallbacks(restoreFollow)
+        cancelFollowRestore()
         browsing = false
         explicitJump = false
         blurBrowsing = blurBrowsing || touch || scrollState != SCROLL_STATE_IDLE
@@ -564,13 +573,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touch = true
-                pauseFollowing()
+                tapTargetDown = onControlsTap != null && tapTargetStartY >= 0 && event.y >= tapTargetStartY
+                // A press that may only reveal the transport must not suspend following; a drag still does.
+                if (!tapTargetDown) pauseFollowing()
                 beginBlurBrowsing()
                 sheetTouchTracker?.recycle()
                 sheetTouchTracker = if (isNestedScrollingEnabled && onSheetDragBy != null) VelocityTracker.obtain() else null
                 lastRawTouchY = event.rawY
                 trackSheetTouch(event)
-                tapTargetDown = onControlsTap != null && tapTargetStartY >= 0 && event.y >= tapTargetStartY
                 tapTargetMoved = false
                 tapTargetDownX = event.x
                 tapTargetDownY = event.y
@@ -623,6 +633,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) tapTargetDown = false
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scheduleBlurRestore()
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scheduleFollowRestore()
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            // A line change during the press updated the selection without moving; re-check the alignment now.
+            positionCorrectionRequested = true
+            invalidate()
+        }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             if (pendingFontSnapshot != null) post(applyPendingFonts)
         }
