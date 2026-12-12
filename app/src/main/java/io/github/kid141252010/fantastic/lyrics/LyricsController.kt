@@ -533,10 +533,23 @@ class LyricsController(
         view.sync(position, state.isPlaying, seek)
     }
 
-    /** A lyric tap adopts its target immediately; never report a position behind it, and release the anchor once playback reports it. */
+    /**
+     * A lyric tap adopts its target immediately and never reports a position behind it. A forward tap
+     * releases the anchor once playback reaches the target. A backward tap cannot use that test: the
+     * position captured at the tap is already ahead of the target, so releasing there would report the
+     * pre-tap position and drag the lyric clock back. It holds the target until playback reports a
+     * position behind the captured one, then adopts the landed position instead of clamping it.
+     */
     private fun lyricPosition(reported: Long): Long {
         val target = lyricSeekTarget
         if (target == Long.MIN_VALUE) return reported
+        val echo = lyricSeekEchoPosition
+        if (echo >= 0L && target < echo) {
+            if (reported >= echo) return target
+            lyricSeekTarget = Long.MIN_VALUE
+            lyricSeekEchoPosition = -1L
+            return reported
+        }
         if (reported >= target) {
             lyricSeekTarget = Long.MIN_VALUE
             lyricSeekEchoPosition = -1L
