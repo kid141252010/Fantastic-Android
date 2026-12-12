@@ -19,7 +19,7 @@ internal object LyricMotion {
     const val rushMs = 500L
     const val featherDp = 30f
     const val glowDp = 5f
-    const val liftDp = -2f
+    const val liftDp = -.75f
     const val foreground = 240
     const val background = 89
     const val waiting = 46
@@ -61,7 +61,7 @@ internal object LyricMotion {
     const val blurTransitionMs = 300L
     const val blurRestoreMs = 1000L
     const val followRestoreMs = 2500L
-    // The word lift envelope decays to 1% at liftSettleMs, so its last whole-pixel step lands at about 0.53s.
+    // The word lift envelope decays to 1% at liftSettleMs; baseline snapping leaves only a few whole-pixel steps.
     private const val damping = .93
     private const val liftSettleMs = 700L
     private val omega = ln(100.0) / (damping * liftSettleMs / 1000.0) // unit mass
